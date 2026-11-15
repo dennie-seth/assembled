@@ -309,19 +309,30 @@ describe("the probed five_hour reading reaches the real admission decision, not 
 
     const fiveHourDecision = caught.admission.windows.five_hour;
     // The bug: with the reading lost between the poller's probe and the admission read, this
-    // window holds NO_MEASURED_READING -- the admission formula never even saw a number. The fix:
-    // the SAME probed reading (utilization 0.37) reaches `evaluateAdmission`, so the window clears
-    // the "is there a reading at all" gate and holds for a DIFFERENT, already-known, out-of-scope
-    // reason instead (no USD-to-utilization conversion has shipped yet -- T-0402; the per-window
-    // formula itself is out of scope for this card -- see admissionDecision.js's own
-    // `holdDecision`, which never threads `observedRemainingCapacity` through a
-    // units-not-comparable hold, so that field is not a usable signal here either way).
-    expect(fiveHourDecision.holdReason).not.toBe(HOLD_REASON.NO_MEASURED_READING);
-    expect(fiveHourDecision.holdReason).toBe(HOLD_REASON.UNITS_NOT_COMPARABLE);
+    // window holds NO_MEASURED_READING -- the admission formula never even saw a number.
+    //
+    // T-0438 2026-11-15 merge-reconciliation update: this test was originally written (fix round
+    // 4) before T-0402's USD-to-utilization conversion existed, so back then the window cleared
+    // the "is there a reading at all" gate but still held on the always-true-at-the-time
+    // UNITS_NOT_COMPARABLE. T-0402 has since landed on develop and merged into this branch
+    // (`resolveUnitConversionForAdmission`'s real, versioned `DEFAULT_USD_UTILIZATION_CONVERSION`
+    // is now threaded into `buildLaunchDecideFn` -- see cardLaunch.js), so the SAME probed
+    // five_hour reading (utilization 0.37) now clears the full formula and the window genuinely
+    // ADMITS -- an even stronger proof that the probed reading (not a placeholder) reached the
+    // real admission read than an intermediate hold reason ever was. The overall launch still
+    // holds (`capacityFitHold: true` below) because `seven_day` has no measured reading at all
+    // (T-0402/T-0438 both leave that window's own unavailability untouched -- see
+    // docs/usage-telemetry.md), which still vetoes the aggregate per `evaluateAdmission`'s
+    // every-window-must-admit rule.
+    expect(fiveHourDecision.holdReason).toBeNull();
+    expect(fiveHourDecision.admitted).toBe(true);
     // The raw per-window reading `evaluateAdmission` was actually handed -- this is the direct
     // proof the probe's own number (not a placeholder) reached the admission read.
     expect(caught.telemetryReadings.five_hour.classification).toBe(READING_STATUS.MEASURED);
     expect(caught.telemetryReadings.five_hour.utilization).toBe(0.37);
+    // The aggregate hold now comes from `seven_day`'s own, separately-known unavailability, not
+    // from a lost five_hour reading.
+    expect(caught.admission.windows.seven_day.holdReason).toBe(HOLD_REASON.NO_MEASURED_READING);
 
     // Confirms the trigger this launch went through is still the auto-launch poller's own, not a
     // manual override silently taking over the assertion above.

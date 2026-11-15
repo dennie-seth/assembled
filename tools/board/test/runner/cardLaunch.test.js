@@ -532,6 +532,21 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
     expect(passedUnitConversion).toEqual(customConversion);
   });
 
+  it("T-0438/T-0402 integration: a single launch decision carries BOTH the probed telemetryReadingsHint and the resolved unitConversion to buildLaunchDecideFn -- neither feature's wiring can be dropped without this failing", async () => {
+    const orchestrator = makeAdvisoryOrchestrator([makeTask({ agent: "infra" })]);
+    const hint = { five_hour: { classification: "measured", utilization: 0.37 } };
+    let passedArgs = null;
+    const buildLaunchDecideFn = vi.fn((args) => {
+      passedArgs = args;
+      return async () => ({ estimate: { value: null, unit: "usd" }, telemetryReadings: {}, reason: "stub", admission: null });
+    });
+    await launchCardRun({ orchestrator, id: "T-0001", buildLaunchDecideFn, telemetryReadingsHint: hint });
+    expect(passedArgs.unitConversion).toEqual(resolveUnitConversionForAdmission());
+    expect(passedArgs.unitConversion).not.toBeNull();
+    expect(passedArgs.telemetryReadingsHint).toEqual(hint);
+    expect(passedArgs.telemetryReadingsHint).not.toBeNull();
+  });
+
   it("two simultaneous controlled launches (different cards) cannot reserve the same remaining capacity -- each gets its own lease, and the sum reflects both", async () => {
     // Held in flight (CI + startup follow-up, 2026-09-14): see the identical note on the
     // single-launch test above -- a run that finishes and releases its lease before this
