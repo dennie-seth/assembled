@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, it, expect, vi } from "vitest";
+import { createDrafts } from "../../src/client/drafts.js";
 import { createApp } from "../../src/client/app.js";
 
 function task(overrides = {}) {
@@ -40,6 +41,7 @@ function makeApp(overrides = {}) {
   const removeAttachmentImpl = overrides.removeAttachmentImpl ?? vi.fn().mockResolvedValue({});
   const fetchPollerStatusImpl = overrides.fetchPollerStatusImpl ?? null;
   const app = createApp({
+    drafts: overrides.drafts,
     boardRoot,
     detailRoot,
     consoleRoot,
@@ -1405,5 +1407,64 @@ describe("createApp: render pressure", () => {
 
     expect(boardRoot.querySelector(".board")).not.toBe(before);
     document.body.removeChild(boardRoot);
+  });
+});
+
+describe("tab text drafts", () => {
+  async function open(card, patchTaskImpl) {
+    const ui = makeApp({
+      drafts: createDrafts(),
+      fetchTasksImpl: async () => [card, task({ id: "T-0002" })],
+      patchTaskImpl
+    });
+    await ui.app.init();
+    ui.app.handleCardClick(card.id);
+    return { ...ui, field: (selector) => ui.detailRoot.querySelector(".detail-" + selector) };
+  }
+
+  function type(input, value) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  it("retains a failed edit across cards and reload, blocks conflicts and never replays", async () => {
+    sessionStorage.clear();
+    const patch = vi.fn().mockRejectedValue(new Error("offline"));
+    const first = await open(task(), patch);
+    type(first.field("title"), "Local");
+    await first.app.handleSave("T-0001", { title: "Local" });
+    expect(patch).toHaveBeenCalledWith("T-0001", { title: "Local" }, { title: "Sample" });
+    first.app.handleCardClick("T-0002");
+    expect(first.field("title").value).toBe("Sample");
+    first.app.handleCardClick("T-0001");
+    expect(first.field("title").value).toBe("Local");
+    const fallback = document.createElement("div");
+    createDrafts().recover(fallback);
+    expect(fallback.querySelector("input").value).toBe("Local");
+    type(fallback.querySelector("input"), "Edited offline");
+    const next = await open(task({ title: "Remote" }), patch);
+    expect(next.field("title").value).toBe("Edited offline");
+    expect(next.field("save").disabled).toBe(true);
+    expect(next.detailRoot.textContent).toContain("Board title:\nRemote");
+    expect(patch).toHaveBeenCalledTimes(1);
+    sessionStorage.clear();
+  });
+
+  it("keeps typing during a save and clears confirmed edits even on another card", async () => {
+    sessionStorage.clear();
+    let resolve;
+    const first = await open(task(), () => new Promise((done) => { resolve = done; }));
+    type(first.field("body-edit"), "One");
+    const saving = first.app.handleSave("T-0001", { body: "One" });
+    type(first.field("body-edit"), "Two");
+    resolve(task({ body: "One" }));
+    await saving;
+    expect(first.field("body-edit").value).toBe("Two");
+    expect(first.field("save").disabled).toBe(false);
+    const final = first.app.handleSave("T-0001", { body: "Two" });
+    first.app.handleClose();
+    resolve(task({ body: "Two" }));
+    await final;
+    expect(sessionStorage.getItem("assembled:text:v1:T-0001")).toBeNull();
   });
 });

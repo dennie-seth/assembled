@@ -1,5 +1,24 @@
 # Deploying assembled-board
 
+## Editing through a restart
+
+Keep the board tab open. Typing in the title or body of an existing card saves
+that field and its original text to this tab's session storage. Text is plain
+and available to scripts on the same origin. Avoid secrets. Storage failures
+show a warning. Closing the tab can lose drafts.
+
+If Save fails, keep editing. If the UI loads while the API is unavailable,
+the recovery view edits existing drafts only. Reconnect by reloading the same
+tab, open the card, review and press Save. A cold start still needs the UI
+files. Use localhost or HTTPS for browser SHA-256 support.
+
+A changed field on the board blocks a stale save. Copy your text, discard the
+draft, and merge it with the current version. The existing conditional write
+checks the original title and/or body digest inside the board store. There is
+no background replay. Status, approvals, comments, uploads and new cards are
+outside this draft feature.
+
+
 The live board runs under a systemd user unit (`assembled-board.service`). It does **not** watch
 its own source for changes -- see "No file watcher on the deployed service" below for why, and
 what that means for how a deploy or a pull actually takes effect. Two real outages taught us that
