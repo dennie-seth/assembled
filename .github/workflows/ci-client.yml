@@ -71,6 +71,10 @@ jobs:
           restore-keys: |
             scons-cache-windows-godot-cpp-${{ env.GODOT_CPP_REF }}-
 
+      - name: Check curl verification and cache recovery
+        working-directory: ${{ env.CLIENT_DIR }}
+        run: python -m unittest discover -s tests -p test_curl_vendor.py
+
       - run: pip install scons
 
       # See the ilammy/msvc-dev-cmd comment above: client/SConstruct's
@@ -153,6 +157,15 @@ jobs:
           echo "::error::smoke test did not print SMOKE TEST PASS (godot exit $status)"
           exit 1
 
+      - name: Verify NoteClient requests against the server query contract
+        working-directory: ${{ env.CLIENT_DIR }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -eo pipefail
+          godot --headless --script tests/test_note_client.gd 2>&1 | tee note_client.log
+          grep -qF 'T-0063 PASS' note_client.log
+
       # T-0062: verify CurlPump.tick() is non-blocking — 100 calls with an
       # in-flight GET to a closed local port must complete in < 500 ms total.
       - name: CurlPump non-blocking timing test (T-0062)
@@ -200,6 +213,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/windows
+          python -c "import curl_vendor, shutil; shutil.copyfile(curl_vendor.ensure(build_missing=False) / 'COPYING', 'build/windows/curl-LICENSE.txt')" || exit 1
           if godot --headless --export-release "Windows Desktop" build/windows/assembled.exe 2>&1 | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tee export.log; then
             status=0
           else
@@ -240,6 +254,10 @@ jobs:
           key: scons-cache-linux-godot-cpp-${{ env.GODOT_CPP_REF }}-${{ github.sha }}
           restore-keys: |
             scons-cache-linux-godot-cpp-${{ env.GODOT_CPP_REF }}-
+
+      - name: Check curl verification and cache recovery
+        working-directory: ${{ env.CLIENT_DIR }}
+        run: python -m unittest discover -s tests -p test_curl_vendor.py
 
       - run: pip install scons
 
@@ -309,6 +327,15 @@ jobs:
           echo "::error::smoke test did not print SMOKE TEST PASS (godot exit $status)"
           exit 1
 
+      - name: Verify NoteClient requests against the server query contract
+        working-directory: ${{ env.CLIENT_DIR }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -eo pipefail
+          godot --headless --script tests/test_note_client.gd 2>&1 | tee note_client.log
+          grep -qF 'T-0063 PASS' note_client.log
+
       # T-0062: verify CurlPump.tick() is non-blocking — 100 calls with an
       # in-flight GET to a closed local port must complete in < 500 ms total.
       - name: CurlPump non-blocking timing test (T-0062)
@@ -350,6 +377,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/linux
+          python -c "import curl_vendor, shutil; shutil.copyfile(curl_vendor.ensure(build_missing=False) / 'COPYING', 'build/linux/curl-LICENSE.txt')" || exit 1
           if godot --headless --export-release "Linux" build/linux/assembled.x86_64 2>&1 | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tee export.log; then
             status=0
           else
