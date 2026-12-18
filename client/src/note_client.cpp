@@ -112,8 +112,8 @@ int NoteClient::get_timeout_ms() const { return static_cast<int>(timeout_ms_); }
 // ---------------------------------------------------------------------------
 
 int NoteClient::fetch_notes(int archetype_id, int anchor_tag, int limit) {
-    std::string url = base_url_ + "/v1/notes?archetype=" + std::to_string(archetype_id) +
-                      "&tag=" + std::to_string(anchor_tag) + "&limit=" + std::to_string(limit);
+    std::string url = base_url_ + "/v1/notes?archetype_id=" + std::to_string(archetype_id) +
+                      "&anchor_tag=" + std::to_string(anchor_tag) + "&limit=" + std::to_string(limit);
     return enqueue_request(url, "GET", "", RequestKind::FETCH_NOTES);
 }
 
