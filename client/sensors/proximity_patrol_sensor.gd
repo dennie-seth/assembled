@@ -44,12 +44,15 @@ func advance(delta: float) -> void:
 		return
 
 	var remaining_px: float = patrol_speed_tiles_per_sec * tile_size * delta
-	while remaining_px > 0.0:
+	# A lap that covers no distance means every waypoint is in one place: stop, or this never ends.
+	var arrivals_in_place: int = 0
+	while remaining_px > 0.0 and arrivals_in_place < waypoints.size():
 		var wp: Vector2 = waypoints[_waypoint_idx]
 		var dist: float = entity_position.distance_to(wp)
 		if dist <= remaining_px:
 			# Arrive at waypoint; spend dist out of remaining, advance index.
 			remaining_px -= dist
+			arrivals_in_place = arrivals_in_place + 1 if dist == 0.0 else 0
 			entity_position = wp
 			_waypoint_idx = (_waypoint_idx + 1) % waypoints.size()
 		else:
