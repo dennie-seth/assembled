@@ -46,6 +46,11 @@ When generating a concept sheet, it must be:
 - **Value-separated** — push darks dark, lights light; value study before
   colour study
 
+When you attach a concept sheet for review, post the output of
+`python assets/src/concept/concept_review_metrics.py <sheet>` beside it.
+The numbers are advisory: never accept, reject or regenerate a sheet on
+them alone.
+
 **Palette extraction (T-0105) is interior-only.** Never feed an exterior
 sheet to clustering without masking out sky/vegetation first — those
 values consume LUT slots the home palette doesn't want.

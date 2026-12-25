@@ -341,7 +341,9 @@ it later, so it has to persist past generation time the way a recipe does.
 **Two human gates, not one:**
 1. **Concept review** — before any recipe is written against an
    archetype, a human approves its concept sheet's direction (this is
-   the gate T-0104's first output goes through).
+   the gate T-0104's first output goes through). The card carries the
+   T-0109 numbers next to the image; they inform the review and never
+   decide it.
 2. **Set review** — the existing §2 gate, after descent, for conformance.
 
 **The chain, per archetype:**
@@ -404,8 +406,10 @@ Composition is a key-art concern.
 **Legibility — the squint test.** What survives downscale to 16px is what
 the sheet has to get right; by ordinary illustration standards it will
 look underdetailed at full res, and that's correct. Downscaling the sheet
-to ~10% scale and checking it still reads is a fast manual proxy for this
-(automated proxy: T-0109).
+to ~10% scale and checking it still reads is a fast manual proxy for this.
+`assets/src/concept/concept_review_metrics.py` (T-0109) reports an edge
+density at that scale, plus the value spread described below. Both are
+advisory: there is no threshold, and a human decides.
 
 **Detail density targets the tile, not the canvas.** A control panel is
 ~32×16px in the shipped game — three value blocks and a silhouette, not a
