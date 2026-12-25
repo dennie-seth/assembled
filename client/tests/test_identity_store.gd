@@ -17,7 +17,7 @@ const IdentityStore := preload("res://identity_store.gd")
 ## Temporary path used during tests — never touches the production phrase file.
 const TEST_PATH := "user://test_T0066.phrase"
 ## Port for the in-process mock HTTP server used by identity-request tests.
-const MOCK_PORT: int = 19996
+const MOCK_PORT: int = 19963
 
 
 ## Minimal TCP mock server (same pattern as test_note_client.gd).
