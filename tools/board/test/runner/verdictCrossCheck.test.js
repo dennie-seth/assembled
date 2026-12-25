@@ -429,3 +429,77 @@ describe("crossCheckVerdict: .claude/ write backstop (T-0411)", () => {
     expect(result).toEqual(PASS);
   });
 });
+
+describe("crossCheckVerdict: runs whose exit code says nothing", () => {
+  const LINT = bashCall("lint", "npx eslint .");
+  const check = (events) =>
+    crossCheckVerdict({ verdict: PASS, events, changedPaths: ["tools/board/src/x.js"], task: { id: "T-0001" } });
+  const launch = (id, command, backgroundId) =>
+    bashCall(id, command, { text: `Command running in background with ID: ${backgroundId}. Output is being written to: /tmp/${backgroundId}.output` });
+  const readBack = (id, name, input, text) => [
+    { type: "assistant", message: { content: [{ type: "tool_use", id, name, input }] } },
+    toolResult(id, { text })
+  ];
+
+  it("downgrades when a piped suite printed failures even though the pipe exited 0", () => {
+    const text = " Test Files  1 failed | 226 passed (227)\n      Tests  3 failed | 4548 passed (4551)\n";
+    const result = check([...bashCall("a", "npx vitest run 2>&1 | tail -40", { text }), ...LINT]);
+    expect(result.verdict).toBe("FAIL");
+    expect(result.crossCheckFailures).toMatchObject([{ id: "board-suite", status: "failed" }]);
+  });
+
+  it("reads the totals through terminal colour codes", () => {
+    const text = "\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m3 failed\u001b[39m | 10 passed (13)";
+    expect(check([...bashCall("a", "npx vitest run | tail", { text }), ...LINT]).verdict).toBe("FAIL");
+  });
+
+  it("downgrades when piped eslint printed errors, but not for warnings alone", () => {
+    const suite = bashCall("a", "npx vitest run");
+    const lint = (text) => check([...suite, ...bashCall("b", "npx eslint . | tail", { text })]).verdict;
+    expect(lint("\u2716 2 problems (1 error, 1 warning)")).toBe("FAIL");
+    expect(lint("\u2716 2 problems (0 errors, 2 warnings)")).toBe("PASS");
+  });
+
+  it("grades a background suite by the output collected later, whichever tool read it", () => {
+    const run = launch("a", "npx vitest run", "bg123");
+    const failed = "      Tests  3 failed | 10 passed (13)";
+    const passed = "      Tests  13 passed (13)";
+    expect(check([...run, ...LINT, ...readBack("r", "Bash", { command: "cat /tmp/bg123.output" }, failed)]).verdict).toBe("FAIL");
+    expect(check([...run, ...LINT, ...readBack("r", "Read", { file_path: "/tmp/bg123.output" }, failed)]).verdict).toBe("FAIL");
+    expect(check([...run, ...LINT, ...readBack("r", "Read", { file_path: "/tmp/bg123.output" }, passed)]).verdict).toBe("PASS");
+  });
+
+  it("does not hold another run's output, or a quoted total, against the suite", () => {
+    const run = launch("a", "npx vitest run", "bg123");
+    const failed = "      Tests  3 failed | 10 passed (13)";
+    expect(check([...run, ...LINT, ...readBack("r", "Read", { file_path: "docs/notes.md" }, failed)]).verdict).toBe("PASS");
+  });
+
+  it("reads totals picked out with grep -n", () => {
+    const failed = bashCall("a", "npx vitest run | grep -n Tests", { text: "6:      Tests  1 failed | 12 passed (13)" });
+    const rerun = launch("b", "npx vitest run", "bg9");
+    const collected = readBack("r", "Bash", { command: "grep -n Tests /tmp/bg9.output" }, "6:      Tests  13 passed (13)");
+    expect(check([...failed, ...LINT]).verdict).toBe("FAIL");
+    expect(check([...failed, ...rerun, ...collected, ...LINT]).verdict).toBe("PASS");
+  });
+
+  it("still lets a clean rerun clear a failed one", () => {
+    const first = bashCall("a", "npx vitest run | tail", { text: "      Tests  1 failed | 12 passed (13)" });
+    const second = bashCall("b", "npx vitest run | tail", { text: "      Tests  13 passed (13)" });
+    expect(check([...first, ...second, ...LINT]).verdict).toBe("PASS");
+  });
+
+  it("does not let a run with cut-off totals outvote one that printed failures, in either order", () => {
+    const cutOff = bashCall("a", "npx vitest run 2>&1 | tail -5", { text: "[7/7]" });
+    const failed = bashCall("b", "npx vitest run 2>&1 | grep Tests", { text: "      Tests  7 failed | 2436 passed (2443)" });
+    expect(check([...cutOff, ...failed, ...LINT]).verdict).toBe("FAIL");
+    expect(check([...failed, ...cutOff, ...LINT]).verdict).toBe("FAIL");
+    expect(check([...cutOff, ...LINT]).verdict).toBe("PASS");
+  });
+
+  it("names the half of the board check that was skipped", () => {
+    expect(check(bashCall("a", "npx vitest run")).notes).toContain("was not run (missing: `npx eslint .`)");
+    expect(check(LINT).notes).toContain("was not run (missing: `npx vitest run`)");
+    expect(check([]).notes).not.toContain("missing:");
+  });
+});

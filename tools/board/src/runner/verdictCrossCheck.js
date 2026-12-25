@@ -5,6 +5,32 @@ function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const ANSI_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+const VITEST_TOTALS_RE = /^(?:\d+[:-])?\s*Tests\s+(?:(\d+) failed\b)?[^\n]*$/gm;
+const ESLINT_TOTALS_RE = /\u2716 \d+ problems? \((\d+) errors?/g;
+const PIPED_RE = /[^|]\|[^|]/;
+const BACKGROUND_ID_RE = /running in (?:the )?background with ID: ([\w-]+)/i;
+
+function resultText(content) {
+  if (typeof content === "string") return content.replace(ANSI_RE, "");
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n").replace(ANSI_RE, "");
+}
+
+/**
+ * Whether vitest's or eslint's own closing totals report failures: `true`/`false`, or `null` when
+ * the text has no totals. The exit code alone can't answer this for `npx vitest run | tail -40`
+ * (it is `tail`'s) or for a backgrounded run (it is the launch's), and reviewers run the suite in
+ * one of those two ways most of the time.
+ */
+function totalsShowFailure(command, text) {
+  const totals = [];
+  if (/\bvitest\b|\bnpm\s+(run\s+)?test\b/.test(command)) totals.push(...text.matchAll(VITEST_TOTALS_RE));
+  if (/\beslint\b/.test(command)) totals.push(...text.matchAll(ESLINT_TOTALS_RE));
+  if (totals.length === 0) return null;
+  return totals.some((match) => Number(match[1] ?? 0) > 0);
+}
+
 /**
  * Pairs every Bash `tool_use` the reviewer issued with its `tool_result`, so each executed
  * command can be graded pass/fail. Correlates by `tool_use_id` the same way `runEvents.js`'s
@@ -14,11 +40,16 @@ function escapeRegExp(text) {
  */
 function extractBashInvocations(events) {
   const bashCommandsById = new Map();
+  const toolInputsById = new Map();
+  const backgroundRuns = new Map();
   const invocations = [];
 
   for (const event of events ?? []) {
     if (event?.type === "assistant" && Array.isArray(event.message?.content)) {
       for (const block of event.message.content) {
+        if (block?.type === "tool_use" && typeof block.id === "string") {
+          toolInputsById.set(block.id, JSON.stringify(block.input ?? {}));
+        }
         if (block?.type === "tool_use" && block.name === "Bash" && typeof block.id === "string") {
           const command = typeof block.input?.command === "string" ? block.input.command : "";
           bashCommandsById.set(block.id, command);
@@ -28,6 +59,14 @@ function extractBashInvocations(events) {
     if (event?.type === "user" && Array.isArray(event.message?.content)) {
       for (const block of event.message.content) {
         if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
+          const text = resultText(block.content);
+          // Output of an earlier background run, collected by any tool (cat, Read, BashOutput):
+          // the call names the run's id, so its totals settle that run, not this one.
+          for (const [backgroundId, run] of backgroundRuns) {
+            if (!toolInputsById.get(block.tool_use_id)?.includes(backgroundId)) continue;
+            const failed = totalsShowFailure(run.command, text);
+            if (failed !== null) Object.assign(run, { ok: !failed, showedFailures: failed, confirmed: true });
+          }
           const command = bashCommandsById.get(block.tool_use_id);
           if (command === undefined) continue;
           // `is_error` is the CLI's own verdict on the Bash call: false only when the command
@@ -35,7 +74,17 @@ function extractBashInvocations(events) {
           // route) exits non-zero from `timeout` itself, so it lands here as `ok: false` too --
           // no separate "killed" bookkeeping needed, it's already indistinguishable from any
           // other nonzero exit for grading purposes.
-          invocations.push({ command, ok: block.is_error !== true });
+          const failed = totalsShowFailure(command, text);
+          const backgroundId = BACKGROUND_ID_RE.exec(text)?.[1];
+          const invocation = {
+            command,
+            ok: block.is_error !== true && failed !== true,
+            showedFailures: failed === true,
+            // False when neither the exit code nor any totals say how the run went.
+            confirmed: failed !== null || (!backgroundId && !PIPED_RE.test(command))
+          };
+          invocations.push(invocation);
+          if (backgroundId) backgroundRuns.set(backgroundId, invocation);
         }
       }
     }
@@ -106,6 +155,16 @@ function requirementGroupsForRoute(route) {
   return [[new RegExp(escapeRegExp(route.command.trim().split(/\s+/)[0] ?? ""))]];
 }
 
+/** For `board-suite`, which of its two halves never ran, so the next round knows what was missed. */
+function missingHalf(route, invocations) {
+  if (route.id !== "board-suite") return "";
+  const names = ["npx vitest run", "npx eslint ."];
+  const missing = requirementGroupsForRoute(route)
+    .map((group, index) => (invocations.some((inv) => group.every((re) => re.test(inv.command))) ? null : names[index]))
+    .filter(Boolean);
+  return missing.length === 1 ? ` (missing: \`${missing[0]}\`)` : "";
+}
+
 /** `"passed"` | `"failed"` | `"not_run"` for one route against the reviewer's actual Bash invocations. */
 function evaluateRoute(route, invocations) {
   let anyGroupFailed = false;
@@ -118,7 +177,10 @@ function evaluateRoute(route, invocations) {
     // retry case (first run flaky, second clean) and the equivalent-command case (npx vitest
     // passed, later npm test permission-denied): a subsequent blocked attempt doesn't erase a
     // prior passing run of an equivalent command.
-    if (!matches.some((inv) => inv.ok)) {
+    // The exception: a run whose outcome nobody saw (totals cut off by `tail`, background output
+    // never read) can't outvote one that visibly printed failures.
+    const showedFailures = matches.some((inv) => inv.showedFailures);
+    if (!matches.some((inv) => inv.ok && (inv.confirmed || !showedFailures))) {
       anyGroupFailed = true;
     }
   }
@@ -189,7 +251,7 @@ export function crossCheckVerdict({ verdict, events, changedPaths = [], task, ba
 
   const reasons = failures.map(({ route, status }) =>
     status === "not_run"
-      ? `required command for "${route.label}" (\`${route.command}\`) was not run`
+      ? `required command for "${route.label}" (\`${route.command}\`) was not run${missingHalf(route, invocations)}`
       : `required command for "${route.label}" (\`${route.command}\`) ran but exited non-zero (or was killed)`
   );
 
