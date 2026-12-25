@@ -78,7 +78,8 @@ func _physics_process(_delta: float) -> void:
 	move_and_slide()
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and (event as InputEventKey).pressed:
+	# Holding the key sends repeats; only the press itself counts.
+	if event is InputEventKey and event.is_pressed() and not event.is_echo():
 		var key: int = (event as InputEventKey).keycode
 		if key == KEY_E or key == KEY_SPACE:
 			interact_pressed.emit()
