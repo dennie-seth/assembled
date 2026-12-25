@@ -1867,6 +1867,62 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     expect(finalTask.status).toBe("review");
   });
 
+  // T-0444: "checked against develop" and "could not check" used to look identical on the card.
+  it.each([
+    ["fetch", { fetch: vi.fn(async () => { throw new Error("could not resolve host"); }) }],
+    ["merge", { mergeDevelop: vi.fn(async () => { throw new Error("could not resolve host"); }) }]
+  ])("says on the card that the branch was not synced when git %s fails, and still settles into review", async (_step, broken) => {
+    const store = makeStore([baseTask()]);
+    const git = makeGit(broken);
+    const runner = makeRunner();
+    const orchestrator = makeOrchestrator({ store, git, runner, github: makeGithubWithPr() });
+
+    const runPromise = orchestrator.runCard("T-0001");
+    await driveToPass(runner);
+    await runPromise;
+
+    const finalTask = await store.get("T-0001");
+    expect(finalTask.status).toBe("review");
+    expect(git.push).toHaveBeenCalledTimes(1);
+    const notices = finalTask.comments.filter((c) => c.author === "assembled-board");
+    expect(notices).toHaveLength(1);
+    expect(notices[0].text).toMatch(/not synced with origin\/develop/i);
+    expect(notices[0].text).toContain("could not resolve host");
+    expect(notices[0].text).toContain("git merge origin/develop");
+  });
+
+  it("returns a failed sync that a caller can tell apart from a successful one", async () => {
+    const sync = async (git) => {
+      const orchestrator = makeOrchestrator({ store: makeStore([baseTask()]), git, runner: makeRunner() });
+      return orchestrator._syncBranchWithDevelop({
+        taskId: "T-0001",
+        task: baseTask(),
+        effectiveAgent: "infra",
+        worktreeDir: "/w",
+        branch: "feature/T-0001",
+        runLog: { append: vi.fn(async () => {}) }
+      });
+    };
+
+    expect(await sync(makeGit())).toEqual({ ok: true });
+    expect(await sync(makeGit({ fetch: vi.fn(async () => { throw new Error("offline"); }) }))).toEqual({
+      ok: true,
+      unsynced: "offline"
+    });
+  });
+
+  it("adds no sync notice when the sync worked", async () => {
+    const store = makeStore([baseTask()]);
+    const runner = makeRunner();
+    const orchestrator = makeOrchestrator({ store, git: makeGit(), runner, github: makeGithubWithPr() });
+
+    const runPromise = orchestrator.runCard("T-0001");
+    await driveToPass(runner);
+    await runPromise;
+
+    expect((await store.get("T-0001")).comments ?? []).toEqual([]);
+  });
+
   it("skips the develop-sync step entirely when no PR was opened (gh unavailable)", async () => {
     const store = makeStore([baseTask()]);
     const git = makeGit();

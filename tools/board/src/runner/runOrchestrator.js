@@ -1995,6 +1995,16 @@ export class RunOrchestrator {
       return;
     }
 
+    if (syncOutcome.unsynced) {
+      await this._appendComment(
+        taskId,
+        "assembled-board",
+        `The review passed, but ${branch} was not synced with origin/${this.baseBranch}: ${syncOutcome.unsynced}\n\n` +
+          `Conflicts or breakage against current ${this.baseBranch} have not been checked. Before merging, run ` +
+          `\`git fetch origin && git merge origin/${this.baseBranch}\` on the branch and rerun its checks.`
+      );
+    }
+
     // Human direction-approval gate (approvalGate.js, docs/board-invariants.md AP-1/AP-3): a
     // card flagged `requires_approval` has now produced its artifact and passed review, but
     // "produced" is not "approved". `review` is already where a PASS settles -- what was
@@ -2103,10 +2113,11 @@ export class RunOrchestrator {
    * caller surfaces that on the card rather than pushing a broken merge.
    *
    * Git-level failures unrelated to a real conflict (fetch/merge erroring for some other reason,
-   * e.g. network trouble) degrade gracefully: logged and treated as best-effort skip (`{ ok:
-   * true }`), the same "never fail the run over an infra hiccup" posture `_updateAndBroadcast`'s
-   * commit step and `_openPullRequest` already take -- only a genuine, detected conflict (or a
-   * failure to resolve one) is a reason to hold the card back.
+   * e.g. network trouble) degrade gracefully: logged and treated as best-effort skip, the same
+   * "never fail the run over an infra hiccup" posture `_updateAndBroadcast`'s commit step and
+   * `_openPullRequest` already take -- only a genuine, detected conflict (or a failure to resolve
+   * one) is a reason to hold the card back. The outcome is `{ ok: true, unsynced: <reason> }`, not a
+   * plain success, so the caller can tell the human the branch was never checked (T-0444).
    */
   async _syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog }) {
     let mergeResult;
@@ -2115,7 +2126,7 @@ export class RunOrchestrator {
       mergeResult = await this.git.mergeDevelop({ worktreeDir, baseBranch: this.baseBranch });
     } catch (err) {
       await this._logFinalize(taskId, runLog, `develop sync skipped: git fetch/merge failed: ${err.message}`);
-      return { ok: true };
+      return { ok: true, unsynced: err.message };
     }
 
     if (!mergeResult.conflicted) {
