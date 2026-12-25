@@ -19,6 +19,8 @@ const DEFAULT_MIN_RECOVERED = 3;
 const DEFAULT_SWEEP_INTERVAL_MS = 10 * 60_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const EVIDENCE_LIMIT = 5;
+/** The rework trigger judges this window, not the lifetime rate; see flowStats.js's reworkWindow. */
+const REWORK_TRIGGER_WINDOW_DAYS = 30;
 
 const FAIL_NOTE_CAPTURE_RE = /^## Validation: FAIL \(([^)]+)\)/gm;
 const RECOVERED_NOTE_CAPTURE_RE = /^## Recovered \(([^)]+)\)/gm;
@@ -166,9 +168,18 @@ export function evaluateTrigger({
 
   const baselineDone = latest ? (extractBaselineDone(latest.body) ?? 0) : 0;
 
-  if (stats.reworkSample >= minReworkSample && stats.reworkRate >= reworkThreshold) {
+  const rework = stats.reworkWindows?.find((window) => window.days === REWORK_TRIGGER_WINDOW_DAYS) ?? stats;
+  if (rework.reworkSample >= minReworkSample && rework.reworkRate >= reworkThreshold) {
     const evidence = collectFailEvidence(tasks);
-    return { reason: "rework-rate", reworkRate: stats.reworkRate, reworkSample: stats.reworkSample, baselineDone, evidence, ...windowFrom(evidence) };
+    return {
+      reason: "rework-rate",
+      reworkRate: rework.reworkRate,
+      reworkSample: rework.reworkSample,
+      reworkDays: rework.days,
+      baselineDone,
+      evidence,
+      ...windowFrom(evidence)
+    };
   }
 
   if (stats.retryCapBlockedCount >= minRetryCapBlocked) {
@@ -257,7 +268,7 @@ export function createSelfImprovementLoop({
     if (listedTasks === null) return null;
     const tasks = await augmentTasksWithArchivedVerdicts(listedTasks);
 
-    const stats = computeFlowStats(tasks);
+    const stats = computeFlowStats(tasks, { now: now() });
     const trigger = evaluateTrigger({
       stats,
       tasks,

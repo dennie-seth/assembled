@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { computeFlowStats, STATUS_KEYS } from "../src/lib/flowStats.js";
+import { computeFlowStats, reworkWindow, STATUS_KEYS } from "../src/lib/flowStats.js";
 
 function note(heading, text = "details") {
   return `## ${heading} (2026-08-01T00:00:00.000Z)\n\n${text}\n`;
@@ -105,5 +105,41 @@ describe("computeFlowStats", () => {
 
     // 2 FAILs on T-0001, 0 on T-0002, T-0003 excluded (not done) => (2 + 0) / 2 done cards
     expect(stats.avgReworkPerDoneCard).toBeCloseTo(1);
+  });
+});
+
+describe("reworkWindow", () => {
+  const now = new Date("2026-12-25T00:00:00.000Z");
+  const note = (verdict, timestamp) => `## Validation: ${verdict} (${timestamp})\n\nnote\n`;
+  const card = (id, ...notes) => ({ id, status: "done", body: notes.join("\n") });
+
+  it("counts only notes inside the window, both edges included", () => {
+    const tasks = [
+      card("T-0001", note("FAIL", "2026-12-18T00:00:00.000Z"), note("PASS", "2026-12-25T00:00:00.000Z")),
+      card("T-0002", note("FAIL", "2026-12-17T23:59:59.999Z"))
+    ];
+    expect(reworkWindow(tasks, { days: 7, now })).toMatchObject({ reworkTotal: 1, passTotal: 1, reworkSample: 2, reworkRate: 0.5 });
+    expect(reworkWindow(tasks, { days: 30, now })).toMatchObject({ reworkTotal: 2, reworkSample: 3 });
+  });
+
+  it("names the card with most FAILs in the window, not over its lifetime", () => {
+    const old = note("FAIL", "2026-08-01T00:00:00.000Z");
+    const recent = note("FAIL", "2026-12-24T00:00:00.000Z");
+    const tasks = [card("T-0001", old, old, old, recent), card("T-0002", recent, recent)];
+    expect(reworkWindow(tasks, { days: 7, now }).topCard).toEqual({ id: "T-0002", failCount: 2 });
+  });
+
+  it("reports unreadable and future dates instead of placing them in the window", () => {
+    const tasks = [card("T-0001", note("FAIL", "yesterday"), note("FAIL", "2099-01-01T00:00:00.000Z"))];
+    expect(reworkWindow(tasks, { days: 7, now })).toMatchObject({ reworkSample: 0, reworkRate: 0, topCard: null, undated: 2 });
+  });
+
+  it("is reported by computeFlowStats next to the lifetime figures", () => {
+    const stats = computeFlowStats([card("T-0001", note("FAIL", "2026-08-01T00:00:00.000Z"), note("PASS", "2026-12-24T00:00:00.000Z"))], { now });
+    expect(stats.reworkRate).toBe(0.5);
+    expect(stats.reworkWindows.map(({ days, reworkRate, reworkSample }) => ({ days, reworkRate, reworkSample }))).toEqual([
+      { days: 7, reworkRate: 0, reworkSample: 1 },
+      { days: 30, reworkRate: 0, reworkSample: 1 }
+    ]);
   });
 });

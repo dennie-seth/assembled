@@ -62,6 +62,7 @@ Derived entirely from `store.list()` — no new persisted transition log, no sch
 | `passTotal` | count of `## Validation: PASS (` note headings |
 | `reworkRate` | `reworkTotal / (reworkTotal + passTotal)`, `0` when there's no sample yet |
 | `reworkSample` | `reworkTotal + passTotal` — gates the rate off tiny samples |
+| `reworkWindows` | the same counts over the last 7 and 30 days, with the card that has most FAILs in each window and the number of notes left out for want of a usable date |
 | `recoveredTotal` | count of `## Recovered (` notes (orphan-reaper interventions, #74-adjacent infra-hiccup signal, distinct from implementer mistakes) |
 | `retryCapBlockedCount` | blocked cards whose body contains the auto-retry cap's "Auto-retry limit reached" text (#74) — flow-failure blocks, not reaper/manual blocks |
 | `avgReworkPerDoneCard` | FAIL-note count on cards currently `done`, averaged — how much rework a card typically survives before landing clean |
@@ -88,7 +89,7 @@ Two gates apply before any threshold is even considered:
 Only past both gates does the sweep look for a genuinely evidenced, actionable signal — there is
 **no pure-volume/interval trigger anymore** (see "Post-launch revision"):
 
-- **rework-rate**: `reworkRate >= FLOW_STATS_SELFIMPROVE_REWORK_THRESHOLD` (default 0.3) **and**
+- **rework-rate**, judged on the 30-day window and not on the lifetime rate (T-0455): `reworkRate >= FLOW_STATS_SELFIMPROVE_REWORK_THRESHOLD` (default 0.3) **and**
   `reworkSample >= FLOW_STATS_SELFIMPROVE_MIN_REWORK_SAMPLE` (default **10**, raised from 5).
 - **retry-cap-blocked**: `retryCapBlockedCount >= FLOW_STATS_SELFIMPROVE_MIN_RETRY_CAP_BLOCKED`
   (default 3) — repeated auto-retry-cap exhaustion across multiple cards, not a one-off.

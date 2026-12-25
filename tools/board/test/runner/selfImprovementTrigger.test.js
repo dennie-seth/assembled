@@ -83,6 +83,15 @@ describe("evaluateTrigger", () => {
     expect(result.windowEnd).toBe("2026-08-02T00:00:00.000Z");
   });
 
+  it("judges the last 30 days, so an old bad stretch alone does not fire, and a recent one does", () => {
+    const lifetime = { reworkTotal: 536, passTotal: 391, reworkRate: 0.58, reworkSample: 927 };
+    const last30 = (reworkRate, reworkSample) => ({ ...lifetime, reworkWindows: [{ days: 7, reworkRate: 1, reworkSample: 50 }, { days: 30, reworkRate, reworkSample }] });
+    const fire = (stats) => evaluateTrigger({ stats: makeStats(stats), tasks: [], ...defaults });
+    expect(fire(last30(0.1, 40))).toBeNull();
+    expect(fire(last30(1, 9))).toBeNull();
+    expect(fire(last30(0.3, 10))).toMatchObject({ reason: "rework-rate", reworkRate: 0.3, reworkSample: 10, reworkDays: 30 });
+  });
+
   it("does not fire the rework-rate reason when the sample is below minReworkSample, even at 100% rate", () => {
     const stats = makeStats({ reworkTotal: 2, passTotal: 0, reworkRate: 1, reworkSample: 2 });
     expect(evaluateTrigger({ stats, tasks: [], ...defaults })).toBeNull();
@@ -268,6 +277,9 @@ function makeLogger() {
   return { log: vi.fn(), warn: vi.fn(), error: vi.fn() };
 }
 
+/** The fixtures below are dated August 2026 and have to fall inside the 30-day window. */
+const FIXTURE_NOW = () => new Date("2026-08-10T00:00:00.000Z");
+
 function reworkTasks() {
   return Array.from({ length: 8 }, (_, i) => failNote(`T-${2000 + i}`, `2026-08-0${(i % 9) + 1}T00:00:00.000Z`)).concat(
     Array.from({ length: 2 }, (_, i) => ({ id: `T-${3000 + i}`, status: "done", body: "## Validation: PASS (2026-08-01T00:00:00.000Z)\n" }))
@@ -293,6 +305,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const loop = createSelfImprovementLoop({
       store,
       enabled: true,
+      now: FIXTURE_NOW,
       reworkThreshold: 0.3,
       minReworkSample: 10,
       createCardFn,
@@ -312,6 +325,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const loop = createSelfImprovementLoop({
       store,
       enabled: true,
+      now: FIXTURE_NOW,
       reworkThreshold: 0.3,
       minReworkSample: 5,
       createCardFn,
@@ -335,6 +349,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const loop = createSelfImprovementLoop({
       store,
       enabled: true,
+      now: FIXTURE_NOW,
       reworkThreshold: 0.3,
       minReworkSample: 5,
       createCardFn,
@@ -363,6 +378,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const loop = createSelfImprovementLoop({
       store,
       enabled: true,
+      now: FIXTURE_NOW,
       reworkThreshold: 0.3,
       minReworkSample: 5,
       createCardFn,
@@ -387,7 +403,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     };
     const createCardFn = vi.fn();
     const logger = makeLogger();
-    const loop = createSelfImprovementLoop({ store, enabled: true, createCardFn, logger });
+    const loop = createSelfImprovementLoop({ store, enabled: true, now: FIXTURE_NOW, createCardFn, logger });
 
     const result = await loop.sweepOnce();
 
@@ -400,7 +416,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const store = { list: vi.fn(async () => { throw new Error("disk on fire"); }) };
     const createCardFn = vi.fn();
     const logger = makeLogger();
-    const loop = createSelfImprovementLoop({ store, enabled: true, createCardFn, logger });
+    const loop = createSelfImprovementLoop({ store, enabled: true, now: FIXTURE_NOW, createCardFn, logger });
 
     const result = await loop.sweepOnce();
 
@@ -415,7 +431,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
     const store = makeFakeStore(reworkTasks());
     const createCardFn = vi.fn(async () => { throw new Error("git commit failed"); });
     const logger = makeLogger();
-    const loop = createSelfImprovementLoop({ store, enabled: true, minReworkSample: 5, createCardFn, logger });
+    const loop = createSelfImprovementLoop({ store, enabled: true, now: FIXTURE_NOW, minReworkSample: 5, createCardFn, logger });
 
     const result = await loop.sweepOnce();
 
@@ -470,6 +486,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
         store,
         tasksDir,
         enabled: true,
+        now: FIXTURE_NOW,
         reworkThreshold: 0.3,
         minReworkSample: 5,
         createCardFn,
@@ -498,6 +515,7 @@ describe("createSelfImprovementLoop / sweepOnce", () => {
       const loop = createSelfImprovementLoop({
         store,
         enabled: true,
+        now: FIXTURE_NOW,
         reworkThreshold: 0.3,
         minReworkSample: 5,
         createCardFn,
@@ -527,6 +545,7 @@ describe("createSelfImprovementLoop / start & stop", () => {
     const loop = createSelfImprovementLoop({
       store,
       enabled: true,
+      now: FIXTURE_NOW,
       minReworkSample: 5,
       intervalMs: 1000,
       createCardFn,
@@ -554,7 +573,7 @@ describe("createSelfImprovementLoop / start & stop", () => {
   it("does not sweep after stop is called", async () => {
     const store = makeFakeStore([]);
     const createCardFn = vi.fn();
-    const loop = createSelfImprovementLoop({ store, enabled: true, intervalMs: 1000, createCardFn, logger: makeLogger() });
+    const loop = createSelfImprovementLoop({ store, enabled: true, now: FIXTURE_NOW, intervalMs: 1000, createCardFn, logger: makeLogger() });
 
     loop.start();
     loop.stop();

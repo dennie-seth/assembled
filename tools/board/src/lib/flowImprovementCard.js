@@ -25,6 +25,14 @@ function percent(rate) {
   return `${Math.round(rate * 100)}%`;
 }
 
+function windowLine({ days, reworkRate, reworkTotal, reworkSample, topCard, undated }) {
+  const label = `Rework rate, last ${days} days:`;
+  const skipped = undated > 0 ? ` ${undated} notes without a usable date are left out.` : "";
+  if (reworkSample === 0) return `${label} no validation notes.${skipped}`;
+  const top = topCard ? ` Most from one card: ${topCard.id}, ${topCard.failCount} FAIL.` : "";
+  return `${label} ${percent(reworkRate)} (${reworkTotal} FAIL / ${reworkSample} validation notes).${top}${skipped}`;
+}
+
 function contextSection(stats) {
   const statusLines = Object.entries(stats.byStatus)
     .map(([status, count]) => `- ${status}: ${count}`)
@@ -38,7 +46,8 @@ function contextSection(stats) {
     `Snapshot: ${stats.totalCards} total cards.`,
     statusLines,
     "",
-    `Rework rate: ${percent(stats.reworkRate)} (${stats.reworkTotal} FAIL / ${stats.reworkSample} validation notes).`,
+    ...(stats.reworkWindows ?? []).map(windowLine),
+    `Rework rate, lifetime: ${percent(stats.reworkRate)} (${stats.reworkTotal} FAIL / ${stats.reworkSample} validation notes).`,
     `Cards blocked after exhausting the auto-retry cap: ${stats.retryCapBlockedCount}.`,
     `Orphan-reaper recoveries recorded: ${stats.recoveredTotal}.`,
     `Average rework per card that reached done: ${stats.avgReworkPerDoneCard.toFixed(2)}.`
@@ -47,7 +56,7 @@ function contextSection(stats) {
 
 function triggerLine(trigger) {
   if (trigger.reason === "rework-rate") {
-    return `Triggered: rework rate ${percent(trigger.reworkRate)} over the last ${trigger.reworkSample} validation notes (threshold crossed).`;
+    return `Triggered: rework rate ${percent(trigger.reworkRate)} over ${trigger.reworkSample} validation notes${trigger.reworkDays ? ` in the last ${trigger.reworkDays} days` : ""} (threshold crossed).`;
   }
   if (trigger.reason === "retry-cap-blocked") {
     return `Triggered: ${trigger.retryCapBlockedCount} cards blocked after exhausting the auto-retry cap (threshold crossed).`;
