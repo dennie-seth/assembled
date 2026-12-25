@@ -259,22 +259,20 @@ describe("checkApproval: ledger edge cases fall through to the live board rather
     expect(verdict.approved).toBe(true);
   });
 
-  it("clock skew (generated_at in the future) does not crash, and the ledger reads as fresh", async () => {
-    const futureGeneratedAt = "2026-09-03T19:00:00.000Z"; // an hour after NOW
+  it("a ledger dated in the future is never fresh, so a revoked approval cannot slip through", async () => {
     const readLedgerFn = fakeLedgerReader(
-      ledgerWith(
-        [{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "x" }],
-        futureGeneratedAt
-      )
+      ledgerWith([{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "x" }], "2099-01-01T00:00:00.000Z")
     );
-    const fetchFn = vi.fn(async () => {
-      throw new Error("must not be called");
-    });
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ requiresApproval: true, approved: false, approvedBy: null, approvedAt: null, reason: "revoked" })
+    }));
 
-    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn });
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
 
-    expect(fetchFn).not.toHaveBeenCalled();
-    expect(verdict.approved).toBe(true);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(verdict).toMatchObject({ approved: false, source: "board-api" });
   });
 });
 

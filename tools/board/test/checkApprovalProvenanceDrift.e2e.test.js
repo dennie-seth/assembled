@@ -343,6 +343,22 @@ describe("checkApprovalProvenanceDrift.js (end-to-end): the approval-ledger fall
     }
   );
 
+  it("FAILS on a load-bearing ledger dated in the future -- a wrong date is not extra freshness", async () => {
+    const ledgerPath = await writeLedger("ledger-future.json", {
+      version: 1,
+      generated_at: "2099-01-01T00:00:00.000Z",
+      cards: [{ id: "T-9006", requires_approval: true, approved_by: "Anonymous", approved_at: "2026-09-01T00:00:00.000Z" }]
+    });
+    await addProvenanceLine("| future_dated.png (T-9006 -- APPROVED) | MIT | ... |");
+
+    const result = await runScript({ cwd: repoDir, provenancePath, baseRef, env: { BOARD_APPROVAL_LEDGER: ledgerPath } });
+
+    expect(result.code).toBe(1);
+    expect(result.stdout + result.stderr).toMatch(/stale AND load-bearing/);
+
+    await resetToBase();
+  });
+
   it("still PASSES on a stale, empty ledger -- staleness alone is not an error when nothing was supplied", async () => {
     // An ancient ledger with zero cards can never fill a gap the live store couldn't resolve on
     // its own -- filledFromLedger is always 0 here, so staleness alone must not fail the gate.

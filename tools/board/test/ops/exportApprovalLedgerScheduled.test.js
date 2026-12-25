@@ -378,6 +378,22 @@ describe("runLedgerExport", () => {
     expect(deps.execFileFn.mock.calls.some(([, args]) => args?.includes("commit"))).toBe(true);
   });
 
+  it("forces a commit when the committed ledger is dated in the future", async () => {
+    const cards = [{ id: "T-0001", requires_approval: false, approved_by: null, approved_at: null }];
+    const now = () => new Date("2026-10-08T19:00:00.000Z");
+    const deps = makeDeps({
+      existingLedger: makeLedger(cards, "2099-01-01T00:00:00.000Z"),
+      exportResult: { exitCode: 0, tmpContent: JSON.stringify(makeLedger(cards, "2026-10-08T19:00:00.000Z")) }
+    });
+
+    const result = await runLedgerExport({ env: { BOARD_REPO_ROOT: "/repo" }, now, ...deps });
+
+    expect(result.exitCode).toBe(EXIT_CODE_OK);
+    expect(result.reason).toBe("refresh-threshold");
+    expect(deps.renameFn).toHaveBeenCalledTimes(1);
+    expect(deps.execFileFn.mock.calls.some(([, args]) => args?.includes("commit"))).toBe(true);
+  });
+
   it("surfaces a push failure distinctly, after the commit already happened", async () => {
     const git = makeGit({
       push: () => {

@@ -90,6 +90,9 @@ export async function checkApproval({
 
   const entry = findLedgerEntry(ledger, taskId);
   const ageMs = ledger ? ledgerAgeMs(ledger, now) : Infinity;
+  // A date in the future would otherwise count as fresh forever. Ask the board instead, as the
+  // other two ledger age checks do.
+  const isFresh = ageMs >= 0 && ageMs <= freshnessBudgetMs;
 
   // A card the ledger already knows is not gated at all is a no-op: requires_approval is set once
   // by a human (approvalGate.js) and never flips back on its own, so no ledger age could make
@@ -107,7 +110,7 @@ export async function checkApproval({
     });
   }
 
-  if (entry && ageMs <= freshnessBudgetMs) {
+  if (entry && isFresh) {
     const approved = Boolean(entry.approved_by);
     const verdict = verdictFor({
       taskId,
