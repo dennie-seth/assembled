@@ -134,7 +134,7 @@ describe("buildReviewerPrompt -- assets/src/lora python-verify route", () => {
     expect(prompt).toContain("Python verify (assets/src/lora)");
     expect(prompt).toContain("cd assets/src/lora");
     expect(prompt).toContain(".venv/bin/pytest");
-    expect(prompt).toContain(".venv/bin/ruff check .");
+    expect(prompt).toContain(".venv/bin/ruff check --no-fix .");
   });
 });
 
@@ -203,7 +203,7 @@ describe("buildReviewerPrompt -- routed verification section", () => {
     expect(prompt).toContain("python3 -m venv .venv");
     expect(prompt).toContain('.venv/bin/pip install -e ".[dev]"');
     expect(prompt).toContain(".venv/bin/pytest");
-    expect(prompt).toContain(".venv/bin/ruff check .");
+    expect(prompt).toContain(".venv/bin/ruff check --no-fix .");
     expect(prompt).toContain("not read the diff and infer whether tests would pass");
     expect(prompt).toContain("is a FAIL");
     expect(prompt).not.toContain("validateBacklog.js");

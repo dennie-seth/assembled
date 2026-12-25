@@ -76,7 +76,7 @@ function touchesServerRoots(changedPaths) {
  * Python, so it is deliberately excluded. Add new packages here as they're
  * created.
  */
-const PYTHON_PACKAGE_ROOTS = [
+export const PYTHON_PACKAGE_ROOTS = [
   "tools/asset-gate/",
   "tools/comfy-client/",
   "tools/audio-agent/",
@@ -210,7 +210,7 @@ function detectPythonPackageRoots(changedPaths) {
  * package (see
  * `PYTHON_PACKAGE_ROOTS`) runs a per-package `python-verify` step --
  * refresh the package's `.venv`, `pip install -e ".[dev]"`, then `pytest`
- * and `ruff check .` from that package's directory -- so the reviewer
+ * and `ruff check --no-fix .` from that package's directory -- so the reviewer
  * actually executes the test suite instead of reading the diff and calling
  * test-passage "unverified" (the T-0099 dogfood gap this closes: 9 real
  * failures went unnoticed because nothing ran them). A diff touching
@@ -329,7 +329,7 @@ export function resolveVerifyRoutes(changedPaths = [], { baseBranch = "develop" 
       command:
         `cd ${pkgDir} && python3 -m venv .venv && ` +
         `.venv/bin/pip install -e ".[dev]" && ` +
-        `.venv/bin/pytest && .venv/bin/ruff check --fix . && .venv/bin/ruff check .`
+        `.venv/bin/pytest && .venv/bin/ruff check --no-fix .`
     });
   }
   if (touchesCharacterGateInputs(changedPaths)) {

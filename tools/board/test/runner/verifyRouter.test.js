@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { resolveVerifyRoutes, resolveDeliverableRoute, GODOT_HEADLESS_TIMEOUT_SECONDS } from "../../src/runner/verifyRouter.js";
+import { resolveVerifyRoutes, resolveDeliverableRoute, PYTHON_PACKAGE_ROOTS, GODOT_HEADLESS_TIMEOUT_SECONDS } from "../../src/runner/verifyRouter.js";
 import { CHARACTER_GATE_CLI_ARGS } from "../../src/lib/characterGateCommand.js";
 
 describe("resolveVerifyRoutes", () => {
@@ -82,8 +82,7 @@ describe("resolveVerifyRoutes", () => {
     expect(route.command).toContain("python3 -m venv .venv");
     expect(route.command).toContain('.venv/bin/pip install -e ".[dev]"');
     expect(route.command).toContain(".venv/bin/pytest");
-    expect(route.command).toContain(".venv/bin/ruff check --fix .");
-    expect(route.command).toContain(".venv/bin/ruff check .");
+    expect(route.command).toContain(".venv/bin/ruff check --no-fix .");
   });
 
   it("routes each known Python package root to its own python-verify step", () => {
@@ -114,8 +113,7 @@ describe("resolveVerifyRoutes", () => {
     expect(route.command).toContain("python3 -m venv .venv");
     expect(route.command).toContain('.venv/bin/pip install -e ".[dev]"');
     expect(route.command).toContain(".venv/bin/pytest");
-    expect(route.command).toContain(".venv/bin/ruff check --fix .");
-    expect(route.command).toContain(".venv/bin/ruff check .");
+    expect(route.command).toContain(".venv/bin/ruff check --no-fix .");
   });
 
   it("routes an assets/src/ambience_synth/** diff to python-verify -- T-0202's package, added after three consecutive runs blocked on a missing reviewer grant", () => {
@@ -126,8 +124,7 @@ describe("resolveVerifyRoutes", () => {
     expect(route.command).toContain("python3 -m venv .venv");
     expect(route.command).toContain('.venv/bin/pip install -e ".[dev]"');
     expect(route.command).toContain(".venv/bin/pytest");
-    expect(route.command).toContain(".venv/bin/ruff check --fix .");
-    expect(route.command).toContain(".venv/bin/ruff check .");
+    expect(route.command).toContain(".venv/bin/ruff check --no-fix .");
   });
 
   it("routes an assets/src/lora/** diff to python-verify -- T-0072's package, added after it blocked on a missing reviewer grant", () => {
@@ -138,8 +135,7 @@ describe("resolveVerifyRoutes", () => {
     expect(route.command).toContain("python3 -m venv .venv");
     expect(route.command).toContain('.venv/bin/pip install -e ".[dev]"');
     expect(route.command).toContain(".venv/bin/pytest");
-    expect(route.command).toContain(".venv/bin/ruff check --fix .");
-    expect(route.command).toContain(".venv/bin/ruff check .");
+    expect(route.command).toContain(".venv/bin/ruff check --no-fix .");
   });
 
   it("routes a diff touching two Python packages to a python-verify step per package", () => {
@@ -540,5 +536,43 @@ describe("resolveDeliverableRoute -- diff-detected artifact backstop (T-0198/T-0
 
   it("still returns null for a code-deliverable card with no changedPaths given (default [])", () => {
     expect(resolveDeliverableRoute({ id: "T-0001", deliverable_type: "code" })).toBeNull();
+  });
+});
+
+describe("reviewer lint is read-only (T-0445)", () => {
+  // Every `ruff` call in a route, as argument lists, so the assertions hold however the
+  // command is composed.
+  const ruffCalls = (command) =>
+    command
+      .split(/&&|\|\||;|\|/)
+      .map((part) => part.trim().split(/\s+/))
+      .filter((argv) => argv.some((arg) => /(^|\/)ruff$/.test(arg)));
+
+  const pythonRoutes = PYTHON_PACKAGE_ROOTS.flatMap((root) =>
+    resolveVerifyRoutes([`${root}src/example.py`]).filter((r) => r.id.startsWith("python-verify:"))
+  );
+
+  it("covers every registered Python package", () => {
+    expect(pythonRoutes).toHaveLength(PYTHON_PACKAGE_ROOTS.length);
+  });
+
+  it("lints with --no-fix, so neither a flag nor a package's own `fix = true` can write", () => {
+    for (const route of pythonRoutes) {
+      const calls = ruffCalls(route.command);
+      expect(calls.length, route.id).toBeGreaterThan(0);
+      for (const argv of calls) {
+        expect(argv, route.id).toContain("check");
+        expect(argv, route.id).toContain("--no-fix");
+        expect(argv, route.id).not.toContain("--fix");
+        expect(argv, route.id).not.toContain("--unsafe-fixes");
+        expect(argv, route.id).not.toContain("--fix-only");
+      }
+    }
+  });
+
+  it("keeps lint a hard step: its exit code decides the route", () => {
+    for (const route of pythonRoutes) {
+      expect(route.command, route.id).toMatch(/pytest && \S*ruff check --no-fix \.$/);
+    }
   });
 });
