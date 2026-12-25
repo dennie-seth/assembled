@@ -1,37 +1,9 @@
 import { describe, it, expect } from "vitest";
-import {
-  computeFailureSignature,
-  normalizeFailureText
-} from "../../src/runner/failureSignature.js";
-
-describe("normalizeFailureText", () => {
-  it("strips timestamps, pids, run ids, and worktree paths", () => {
-    const normalized = normalizeFailureText(
-      "Failed at 2026-08-24T10:15:30.123Z (pid 12345) in /repo/worktrees/T-0224/foo.js (run-id abc-123-def) after 12.3s"
-    );
-    expect(normalized).not.toMatch(/2026-08-24/);
-    expect(normalized).not.toMatch(/12345/);
-    expect(normalized).not.toMatch(/worktrees\/T-0224/);
-    expect(normalized).not.toMatch(/abc-123-def/);
-    expect(normalized).not.toMatch(/12\.3s/);
-  });
-
-  it("leaves the stable error text intact", () => {
-    const normalized = normalizeFailureText("assertion failed: expected 3 but received 2 in boardView.test.js:44");
-    expect(normalized).toContain("assertion failed");
-    expect(normalized).toContain("boardView.test.js:44");
-  });
-
-  it("returns an empty string for non-string input", () => {
-    expect(normalizeFailureText(undefined)).toBe("");
-    expect(normalizeFailureText(null)).toBe("");
-  });
-});
+import { computeFailureSignature } from "../../src/runner/failureSignature.js";
 
 // The whole `computeFailureSignature` contract moved off the reviewer's prose and onto the
 // worktree's git state -- see the state-based block below, and failureSignature.js for why.
-// `normalizeFailureText` is still exercised above (it now cleans the porcelain status rather
-// than a reviewer note), but a signature can no longer be produced from notes alone.
+// A signature can no longer be produced from notes alone.
 describe("computeFailureSignature -- notes are no longer a basis", () => {
   it("returns null when given only notes, however distinctive they are", () => {
     expect(
@@ -44,7 +16,7 @@ describe("computeFailureSignature -- notes are no longer a basis", () => {
   });
 
   it("cannot be made to differ by the notes when the state is the same", () => {
-    const state = { head: "e".repeat(40), tree: "f".repeat(40), dirty: "" };
+    const state = { tree: "f".repeat(40), content: "f".repeat(40) };
     const a = computeFailureSignature({ phase: "reviewer", verdict: "FAIL", state, notes: "assertion failed" });
     const b = computeFailureSignature({
       phase: "reviewer",
@@ -69,8 +41,8 @@ describe("computeFailureSignature -- notes are no longer a basis", () => {
 // and two attempts that leave identical tracked state are identical by definition.
 // ---------------------------------------------------------------------------
 
-const STATE_A = { head: "a".repeat(40), tree: "1".repeat(40), dirty: "" };
-const STATE_B = { head: "b".repeat(40), tree: "2".repeat(40), dirty: "" };
+const STATE_A = { tree: "1".repeat(40), content: "1".repeat(40) };
+const STATE_B = { tree: "2".repeat(40), content: "2".repeat(40) };
 
 describe("computeFailureSignature -- state-based", () => {
   it("hashes two attempts with identical state equal, even when the notes differ wildly", () => {
@@ -111,13 +83,13 @@ describe("computeFailureSignature -- state-based", () => {
 
   it("hashes differently when only uncommitted work appeared", () => {
     const clean = computeFailureSignature({ phase: "reviewer", verdict: "FAIL", state: STATE_A });
-    const dirty = computeFailureSignature({
+    const uncommitted = computeFailureSignature({
       phase: "reviewer",
       verdict: "FAIL",
-      state: { ...STATE_A, dirty: " M assets/src/character/gen_arm_b_idle_T0229.py" }
+      state: { ...STATE_A, content: "9".repeat(40) }
     });
 
-    expect(clean).not.toBe(dirty);
+    expect(clean).not.toBe(uncommitted);
   });
 
   it("keeps the verdict category in the basis", () => {

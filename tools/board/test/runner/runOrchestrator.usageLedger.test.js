@@ -115,7 +115,7 @@ function makeGithub(overrides = {}) {
 
 function makeGit(overrides = {}) {
   return {
-    readTreeState: vi.fn(async () => ({ head: "a".repeat(40), tree: "b".repeat(40), dirty: "" })),
+    readTreeState: vi.fn(async () => ({ tree: "b".repeat(40), content: "b".repeat(40) })),
     addWorktree: vi.fn(async () => ({ reused: false })),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),

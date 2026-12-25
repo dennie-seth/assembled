@@ -90,14 +90,14 @@ function makeGithub() {
   };
 }
 
-const IDENTICAL_STATE = { head: "c".repeat(40), tree: "d".repeat(40), dirty: "" };
+const IDENTICAL_STATE = { tree: "d".repeat(40), content: "d".repeat(40) };
 
 /** A distinct tree state per call -- real progress between attempts, so no-progress-abort never fires. */
 function movingStates() {
   let n = 0;
   return vi.fn(async () => {
     n += 1;
-    return { head: String(n).repeat(40), tree: String(n).repeat(40), dirty: "" };
+    return { tree: String(n).repeat(40), content: String(n).repeat(40) };
   });
 }
 

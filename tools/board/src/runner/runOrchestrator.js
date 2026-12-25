@@ -24,7 +24,7 @@ import {
 } from "./plannerFileView.js";
 import { eventsContainUsageLimitSignature, usageLimitSignatureForEvents } from "./usageLimitDetector.js";
 import { recordAttemptUsage, ensureExecutionId, clearExecutionId, drainPendingUsageWrites } from "./usageLedger.js";
-import { computeFailureSignature } from "./failureSignature.js";
+import { computeFailureSignature, failureIdentifier } from "./failureSignature.js";
 import { buildBlockerReport, formatBlockerReportComment } from "./blockerReport.js";
 import {
   findOpenRemediationCard,
@@ -844,6 +844,7 @@ export class RunOrchestrator {
       const signature = computeFailureSignature({
         phase: verdict.phase,
         verdict: verdict.verdict,
+        failure: failureIdentifier(verdict),
         state: treeState
       });
       const noProgress = signature !== null && previousSignature !== null && signature === previousSignature;

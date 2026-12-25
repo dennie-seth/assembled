@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { schedulePush } from "./autoPush.js";
 import {
@@ -12,9 +13,9 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-async function git(args, cwd) {
+async function git(args, cwd, env) {
   try {
-    return await execFileAsync("git", args, { cwd });
+    return await execFileAsync("git", args, { cwd, ...(env ? { env: { ...process.env, ...env } } : {}) });
   } catch (err) {
     throw new Error(`git ${args.join(" ")} failed: ${err.stderr || err.message}`);
   }
@@ -346,31 +347,51 @@ export async function getHeadCommit({ worktreeDir }) {
 }
 
 /**
- * A deterministic snapshot of what a worktree currently holds: `{ head, tree, dirty }`.
+ * The tree object id of everything in the worktree right now: committed, staged, unstaged and
+ * untracked. Git hashes the bytes itself, so binary files, symlinks (by target) and submodules (by
+ * checked-out commit, not by edits inside them) need no special handling, nothing is truncated, and
+ * `.gitignore` decides what counts as build or environment output. LFS files hash as their pointer,
+ * which carries the content's sha256.
  *
- * - `head`  -- the HEAD commit sha
- * - `tree`  -- HEAD's tree object sha, so two different commits with identical content (a
- *              reworded or re-authored commit) still compare equal on content
- * - `dirty` -- `git status --porcelain`, catching staged/unstaged/untracked work that has not
- *              been committed yet
+ * Works on a throwaway copy of the index and a throwaway object directory, so the card's own index
+ * and object store are left alone. Starting from a copy means unchanged files are not read again.
+ */
+async function readContentTree(worktreeDir) {
+  const paths = await git(["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", "objects"], worktreeDir);
+  const [index, objects] = paths.stdout.trim().split("\n");
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "board-content-"));
+  try {
+    const env = {
+      GIT_INDEX_FILE: path.join(scratch, "index"),
+      GIT_OBJECT_DIRECTORY: path.join(scratch, "objects"),
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects
+    };
+    await fs.mkdir(env.GIT_OBJECT_DIRECTORY);
+    await fs.copyFile(index, env.GIT_INDEX_FILE);
+    await git(["-c", "core.looseCompression=0", "add", "-A"], worktreeDir, env);
+    return (await git(["write-tree"], worktreeDir, env)).stdout.trim();
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * What a worktree currently holds, by content: `{ tree, content }`.
  *
- * This is the basis for the retry loop's no-progress signature (failureSignature.js): if all
- * three are unchanged across two attempts, the attempt left nothing behind and retrying it again
- * cannot help. Ignored files are deliberately excluded -- `--porcelain` without `--ignored` --
- * because the reviewer judges committed/tracked deliverables, and pulling in ignored build
- * output would make the signature churn on noise the gate does not care about.
+ * - `tree`    -- HEAD's tree, i.e. the committed files. Kept apart from `content` so that
+ *                committing finished work still reads as progress: the reviewer judges commits.
+ * - `content` -- the tree of the whole worktree, see `readContentTree`.
+ *
+ * This is the basis for the retry loop's no-progress signature (failureSignature.js). The HEAD
+ * commit id is not part of it, because an empty commit moves HEAD without changing anything, and
+ * neither is `git status`, because it names changed paths without saying what is in them (T-0447).
  */
 export async function readTreeState({ worktreeDir }) {
-  const [head, tree, status] = await Promise.all([
-    git(["rev-parse", "HEAD"], worktreeDir),
+  const [tree, content] = await Promise.all([
     git(["rev-parse", "HEAD^{tree}"], worktreeDir),
-    git(["status", "--porcelain"], worktreeDir)
+    readContentTree(worktreeDir)
   ]);
-  return {
-    head: head.stdout.trim(),
-    tree: tree.stdout.trim(),
-    dirty: status.stdout.trim()
-  };
+  return { tree: tree.stdout.trim(), content };
 }
 
 /**

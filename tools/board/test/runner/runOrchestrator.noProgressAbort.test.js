@@ -90,14 +90,14 @@ function makeGithub() {
   };
 }
 
-const IDENTICAL_STATE = { head: "c".repeat(40), tree: "d".repeat(40), dirty: "" };
+const IDENTICAL_STATE = { tree: "d".repeat(40), content: "d".repeat(40) };
 
 /** A distinct tree state per call -- the branch genuinely moved between attempts. */
 function movingStates() {
   let n = 0;
   return vi.fn(async () => {
     n += 1;
-    return { head: String(n).repeat(40), tree: String(n).repeat(40), dirty: "" };
+    return { tree: String(n).repeat(40), content: String(n).repeat(40) };
   });
 }
 
@@ -257,7 +257,7 @@ describe("RunOrchestrator -- no-progress abort on identical failure signature", 
     const store = makeStore([baseTask()]);
     // Attempt 1 moves the branch; attempts 2 and 3 leave it byte-identical to each other.
     const progressed = [
-      { head: "1".repeat(40), tree: "1".repeat(40), dirty: "" },
+      { tree: "1".repeat(40), content: "1".repeat(40) },
       { ...IDENTICAL_STATE },
       { ...IDENTICAL_STATE }
     ];
@@ -326,11 +326,11 @@ describe("RunOrchestrator -- no-progress abort on identical failure signature", 
   it("does not abort when only an uncommitted file appeared between attempts -- that is still progress", async () => {
     const store = makeStore([baseTask()]);
     const states = [
-      { ...IDENTICAL_STATE, dirty: "" },
-      { ...IDENTICAL_STATE, dirty: "?? assets/out/arm_b/attempt_1/main.png" },
-      { ...IDENTICAL_STATE, dirty: "?? assets/out/arm_b/attempt_2/main.png" },
-      { ...IDENTICAL_STATE, dirty: "?? assets/out/arm_b/attempt_3/main.png" },
-      { ...IDENTICAL_STATE, dirty: "?? assets/out/arm_b/attempt_4/main.png" }
+      { ...IDENTICAL_STATE },
+      { ...IDENTICAL_STATE, content: "1".repeat(40) },
+      { ...IDENTICAL_STATE, content: "2".repeat(40) },
+      { ...IDENTICAL_STATE, content: "3".repeat(40) },
+      { ...IDENTICAL_STATE, content: "4".repeat(40) }
     ];
     let i = 0;
     const git = makeGit({ readTreeState: vi.fn(async () => states[i++] ?? states[states.length - 1]) });
