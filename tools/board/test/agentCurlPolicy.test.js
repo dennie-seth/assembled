@@ -166,3 +166,44 @@ describe("agentCurlPolicy -- the validated method and target cannot be overridde
     expect(checkAgentCurlRequest({ method: "TRACE", url: `${COMFY}/x` }).allowed).toBe(false);
   });
 });
+
+describe("agentCurl policy: other spellings of a forbidden flag", () => {
+  const CARD = "http://127.0.0.1:4173/api/tasks/T-0001";
+  const OTHER = "http://127.0.0.1:8188/api/tasks/T-0001";
+  const allowed = (method, url, ...args) => checkAgentCurlRequest({ method, url, args }).allowed;
+
+  it.each([
+    ["-K joined to its file", ["-K/tmp/request.cfg"]],
+    ["-K inside a cluster", ["-sK/tmp/request.cfg"]],
+    ["--config shortened", ["--conf", "/tmp/request.cfg"]],
+    ["--config shortened with =", ["--conf=/tmp/request.cfg"]],
+    ["-T joined to its file", ["-T/tmp/card.json"]],
+    ["-X joined to a method", ["-XPATCH"]]
+  ])("denies %s", (_name, args) => {
+    expect(allowed("GET", CARD, ...args)).toBe(false);
+  });
+
+  it.each([
+    ["-x joined", ["-x127.0.0.1:4173"]],
+    ["-x inside a cluster", ["-sx127.0.0.1:4173"]],
+    ["-x with a host name only", ["-x", "localhost"]],
+    ["--proxy", ["--proxy", "localhost"]],
+    ["--socks5", ["--socks5", "localhost"]],
+    ["--connect-to", ["--connect-to", "::localhost:"]],
+    ["--resolve", ["--resolve", "example.org"]],
+    ["--unix-socket", ["--unix-socket", "/tmp/board.sock"]]
+  ])("denies sending an allowed URL somewhere else with %s", (_name, args) => {
+    expect(allowed("PATCH", OTHER, ...args)).toBe(false);
+  });
+
+  it("denies an encoded .. that only looks like the attachments route once resolved", () => {
+    expect(allowed("POST", `${CARD}/comments/%2e%2e/attachments`)).toBe(false);
+    expect(allowed("POST", `${CARD}/attachments`)).toBe(true);
+  });
+
+  it("does not mistake letters in a flag's value for flags", () => {
+    expect(allowed("GET", OTHER, "-o/tmp/TaKe1.png")).toBe(true);
+    expect(allowed("GET", OTHER, "-sS", "-m8", "-HX-Test:1", "--max-time", "5", "--retry", "2")).toBe(true);
+    expect(allowed("POST", OTHER, "-Fimage=@/tmp/GX.png", "-w", "%{http_code}")).toBe(true);
+  });
+});

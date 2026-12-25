@@ -53,8 +53,42 @@ const FORBIDDEN_FLAGS = new Set([
   "-T",
   "--upload-file",
   "-G",
-  "--get"
+  "--get",
+  // These send the validated URL's request somewhere else.
+  "-x",
+  "--proxy",
+  "--preproxy",
+  "--proxy1.0",
+  "--socks4",
+  "--socks4a",
+  "--socks5",
+  "--socks5-hostname",
+  "--connect-to",
+  "--resolve",
+  "--unix-socket",
+  "--abstract-unix-socket"
 ]);
+
+/** curl short options that take a value, so the rest of their argument is that value, not flags. */
+const SHORT_FLAGS_WITH_VALUE = new Set("AbcCdDeEFhHKmoPQrtTuUwxXyYz");
+
+/**
+ * The forbidden flag an argument amounts to, or null. curl reads `-sKfile` as `-s -K file`, and
+ * accepts any unambiguous shortening of a long option (`--conf` is `--config`).
+ */
+function forbiddenFlagIn(arg) {
+  if (arg.startsWith("--")) {
+    const name = arg.split("=")[0];
+    if (name.length < 3) return null;
+    return [...FORBIDDEN_FLAGS].find((flag) => flag.startsWith(name)) ?? null;
+  }
+  if (!arg.startsWith("-")) return null;
+  for (const letter of arg.slice(1)) {
+    if (FORBIDDEN_FLAGS.has(`-${letter}`)) return `-${letter}`;
+    if (SHORT_FLAGS_WITH_VALUE.has(letter)) return null;
+  }
+  return null;
+}
 
 function normalizeBoardPorts({ boardPort, vitePort } = {}) {
   const ports = new Set();
@@ -119,10 +153,10 @@ export function checkAgentCurlRequest({ method, url, args = [], boardPort, viteP
   }
   for (const rawArg of args) {
     const arg = String(rawArg);
-    const flagName = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
-    if (FORBIDDEN_FLAGS.has(flagName)) {
+    const forbidden = forbiddenFlagIn(arg);
+    if (forbidden) {
       return deny(
-        `curl flag ${flagName} is not allowed -- the method and URL are fixed by the first two arguments`
+        `curl flag ${forbidden} is not allowed -- the method and URL are fixed by the first two arguments`
       );
     }
     // Bundled short flags, e.g. `-sX PATCH`.
@@ -144,6 +178,11 @@ export function checkAgentCurlRequest({ method, url, args = [], boardPort, viteP
 
   if (BOARD_READ_METHODS.has(upperMethod)) {
     return ALLOW;
+  }
+  // `new URL` resolves an encoded `..` but curl sends it as written, so the path checked here
+  // would not be the path requested.
+  if (/%2e/i.test(url)) {
+    return deny("encoded dots are not allowed in a board URL");
   }
   if (upperMethod === "POST" && BOARD_ATTACHMENTS_RE.test(parsed.pathname)) {
     return ALLOW;
