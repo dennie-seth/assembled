@@ -4,8 +4,8 @@
  *
  *   node tools/board/scripts/checkApproval.js <T-NNNN>
  *
- * Consults the live board first; approval-ledger.json is used only when it is fresh enough or
- * already knows the card isn't gated (see src/lib/approvalCheck.js). Never reads the ledger as
+ * Asks the live board first; approval-ledger.json is used only when the board is unreachable, and
+ * then only if it is fresh or says the card isn't gated (see src/lib/approvalCheck.js). Never reads the ledger as
  * if it were the answer on its own -- that misreading is exactly what burned five T-0274 runs.
  *
  * Prints the verdict as JSON on stdout. Exit code 0 means the card may proceed (approved, or

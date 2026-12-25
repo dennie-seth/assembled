@@ -106,8 +106,8 @@ describe("checkApproval: the live board wins over a stale ledger (the T-0273 sha
   });
 });
 
-describe("checkApproval: a fresh ledger may be used without an unnecessary API call", () => {
-  it("resolves straight from the ledger when it is within the freshness budget, and never calls the board", async () => {
+describe("checkApproval: the ledger stands in only while the board is unreachable", () => {
+  it("uses a recorded approval from a ledger within the freshness budget, after trying the board", async () => {
     const readLedgerFn = fakeLedgerReader(
       ledgerWith(
         [{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "2026-09-03T17:59:00.000Z" }],
@@ -115,49 +115,107 @@ describe("checkApproval: a fresh ledger may be used without an unnecessary API c
       )
     );
     const fetchFn = vi.fn(async () => {
-      throw new Error("must not be called for a fresh ledger");
+      throw new Error("ECONNREFUSED");
     });
 
     const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn });
 
-    expect(fetchFn).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(verdict.approved).toBe(true);
     expect(verdict.source).toBe("ledger");
-    expect(verdict.verified).toBe(true);
+    expect(verdict.verified).toBe(false);
     expect(verdict.generatedAt).toBe(FRESH_GENERATED_AT);
     expect(verdict.ageMs).toBeLessThanOrEqual(DEFAULT_FRESHNESS_BUDGET_MS);
   });
 
-  it("the T-0273 shape compressed: a fresh ledger's null answer is trusted even if approval landed moments " +
-    "later -- the residual race window the freshness budget deliberately accepts, narrowed from days to minutes", async () => {
+  it("a fresh ledger with no approval refuses the gate while the board is down", async () => {
     const readLedgerFn = fakeLedgerReader(
       ledgerWith([{ id: "T-0273", requires_approval: true, approved_by: null, approved_at: null }], FRESH_GENERATED_AT)
     );
     const fetchFn = vi.fn(async () => {
-      throw new Error("must not be called for a fresh ledger");
+      throw new Error("ECONNREFUSED");
     });
 
     const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn });
 
-    expect(fetchFn).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(verdict.approved).toBe(false);
     expect(verdict.requiresApproval).toBe(true);
   });
 
-  it("a card with requires_approval: false in the ledger is a no-op -- no API call regardless of ledger age", async () => {
+  it("trusts requires_approval: false from a ledger of any age while the board is down", async () => {
     const readLedgerFn = fakeLedgerReader(
       ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }])
     );
     const fetchFn = vi.fn(async () => {
-      throw new Error("must not be called for a non-gated card");
+      throw new Error("ECONNREFUSED");
     });
 
     const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn });
 
-    expect(fetchFn).not.toHaveBeenCalled();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(verdict.requiresApproval).toBe(false);
     expect(verdict.approved).toBe(true);
     expect(verdict.source).toBe("ledger");
+  });
+
+  it("a requirement added after the export holds the card: the board outranks the ledger's no-approval-needed", async () => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }], FRESH_GENERATED_AT)
+    );
+    const fetchFn = vi.fn(fakeApiResponse(boardVerdict({ taskId: "T-0273", requiresApproval: true, approved: false })));
+
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
+
+    expect(verdict).toMatchObject({ requiresApproval: true, approved: false, source: "board-api", verified: true });
+  });
+
+  it("an approval revoked after a fresh export holds the card", async () => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "x" }], FRESH_GENERATED_AT)
+    );
+    const fetchFn = vi.fn(fakeApiResponse(boardVerdict({ taskId: "T-0273", requiresApproval: true, approved: false })));
+
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
+
+    expect(verdict).toMatchObject({ approved: false, source: "board-api" });
+  });
+
+  it.each([
+    ["404", fakeApiResponse({}, 404), "board-404"],
+    ["500", fakeApiResponse({}, 500), "board-error"],
+    ["a body that is not a verdict", fakeApiResponse({}), "board-error"],
+    [
+      "a body that is not JSON",
+      async () => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          throw new SyntaxError("bad");
+        }
+      }),
+      "board-error"
+    ]
+  ])("a board that answers with %s fails closed even if the ledger says no approval is needed", async (_name, fetchFn, source) => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }], FRESH_GENERATED_AT)
+    );
+
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
+
+    expect(verdict).toMatchObject({ requiresApproval: true, approved: false, source, verified: false });
+  });
+
+  it("a board that never answers counts as unreachable instead of hanging", async () => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }])
+    );
+    const fetchFn = (_url, { signal }) =>
+      new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, timeoutMs: 20 });
+
+    expect(verdict).toMatchObject({ approved: true, source: "ledger", verified: false });
   });
 });
 
@@ -320,7 +378,7 @@ describe("checkApproval: every gate refusal logs its source, generated_at, and a
     const log = vi.fn();
     const readLedgerFn = fakeLedgerReader(ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }]));
     const fetchFn = vi.fn(async () => {
-      throw new Error("must not be called");
+      throw new Error("ECONNREFUSED");
     });
 
     await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log });

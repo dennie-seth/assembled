@@ -13,22 +13,24 @@ import { DEFAULT_BOARD_PORT } from "./agentCurlPolicy.js";
  * (T-0306), and a P0 stalled for a day.
  *
  * `checkApproval` fixes the ordering: the live board (`GET /api/tasks/:id/approval`, the same
- * `approvalVerdict` endpoint DL-27 made authoritative) is always consulted before any fail-closed
- * gate fires, UNLESS the ledger is fresh enough to trust on its own -- bounded by
- * `freshnessBudgetMs`, deliberately short, so the ledger can only ever save an API call, never
- * mask a stale answer for long. A card the ledger already knows is not gated at all
- * (`requires_approval: false`) is a no-op regardless of ledger age, since that flag is set once by
- * a human and never toggled by automation (approvalGate.js) -- there is no fresher fact that could
- * change it.
+ * `approvalVerdict` endpoint DL-27 made authoritative) is always asked first, for every card. The
+ * ledger answers only when the board cannot be reached, and then only two ways:
+ *   - the ledger says the card needs no approval: trusted at any age, so a board outage does not
+ *     stop cards that were never gated. A requirement added since the export is missed until the
+ *     board is back.
+ *   - the ledger is younger than `freshnessBudgetMs`: its recorded approval is used.
  *
- * Fail-closed is preserved for what it exists for: a board that is genuinely unreachable, or that
- * answers with something this check cannot resolve to a verdict (404, a non-2xx status). Those
- * verdicts carry `verified: false` so a caller -- or a human reading the log line -- can tell
- * "couldn't check" apart from "checked, and it's still unapproved" at a glance.
+ * Anything else fails closed: an unreachable board with no usable ledger entry, or a board that
+ * answers with something this check cannot resolve to a verdict (404, a non-2xx status, a body
+ * that is not a verdict). Every verdict the board did not give carries `verified: false`, so a
+ * caller -- or a human reading the log line -- can tell "couldn't check" from "checked".
  */
 
-/** How old a ledger snapshot may be and still answer a gate on its own. Kept short on purpose: */
+/** How old a ledger snapshot may be and still stand in for an unreachable board. Kept short on purpose. */
 export const DEFAULT_FRESHNESS_BUDGET_MS = 5 * 60 * 1000;
+
+/** A board that has not answered by now counts as unreachable. */
+export const DEFAULT_BOARD_TIMEOUT_MS = 10 * 1000;
 
 const MS_PER_DAY = 86400000;
 
@@ -52,6 +54,50 @@ function findLedgerEntry(ledger, taskId) {
   return ledger?.cards?.find((c) => c && c.id === taskId) ?? null;
 }
 
+/** What can still be said when the board cannot be reached. See the module docstring for the rules. */
+function unreachableVerdict({ taskId, entry, isFresh, ledger, ageMs, err }) {
+  const base = {
+    taskId,
+    generatedAt: ledger?.generated_at ?? null,
+    ageMs: ledger ? ageMs : null,
+    verified: false
+  };
+  const why = `the live board is unreachable: ${err.message}`;
+
+  if (entry?.requires_approval === false) {
+    return verdictFor({
+      ...base,
+      requiresApproval: false,
+      approved: true,
+      source: "ledger",
+      reason: `${why} -- the ledger says this card does not require a human direction approval`
+    });
+  }
+
+  if (entry && isFresh) {
+    const approved = Boolean(entry.approved_by);
+    return verdictFor({
+      ...base,
+      requiresApproval: true,
+      approved,
+      approvedBy: entry.approved_by ?? null,
+      approvedAt: entry.approved_at ?? null,
+      source: "ledger",
+      reason: approved
+        ? `${why} -- approved by ${entry.approved_by} at ${entry.approved_at} (ledger, within the freshness budget)`
+        : `${why} -- the ledger records no approval (within the freshness budget)`
+    });
+  }
+
+  return verdictFor({
+    ...base,
+    requiresApproval: true,
+    approved: false,
+    source: "board-unreachable",
+    reason: `${why} -- failing closed (this is NOT a verified not-approved)`
+  });
+}
+
 /**
  * The single approval verdict for `taskId`, consulting the live board before any fail-closed gate
  * fires (see module docstring). Every parameter has a real default suitable for calling this from
@@ -64,6 +110,7 @@ function findLedgerEntry(ledger, taskId) {
  * @param {string} [args.boardBaseUrl] - the live board's base URL
  * @param {typeof fetch} [args.fetchFn]
  * @param {number} [args.freshnessBudgetMs]
+ * @param {number} [args.timeoutMs] - how long to wait for the board
  * @param {() => Date} [args.now]
  * @param {typeof readApprovalLedger} [args.readLedgerFn]
  * @param {(message: string) => void} [args.log] - called once per gate refusal (fail-closed or a
@@ -75,6 +122,7 @@ export async function checkApproval({
   boardBaseUrl = `http://127.0.0.1:${DEFAULT_BOARD_PORT}`,
   fetchFn = fetch,
   freshnessBudgetMs = DEFAULT_FRESHNESS_BUDGET_MS,
+  timeoutMs = DEFAULT_BOARD_TIMEOUT_MS,
   now = () => new Date(),
   readLedgerFn = readApprovalLedger,
   log = (message) => console.error(message)
@@ -94,58 +142,11 @@ export async function checkApproval({
   // other two ledger age checks do.
   const isFresh = ageMs >= 0 && ageMs <= freshnessBudgetMs;
 
-  // A card the ledger already knows is not gated at all is a no-op: requires_approval is set once
-  // by a human (approvalGate.js) and never flips back on its own, so no ledger age could make
-  // this answer wrong, and there is nothing here worth an API call.
-  if (entry && entry.requires_approval === false) {
-    return verdictFor({
-      taskId,
-      requiresApproval: false,
-      approved: true,
-      source: "ledger",
-      generatedAt: ledger.generated_at,
-      ageMs,
-      verified: true,
-      reason: "card does not require a human direction approval (ledger)"
-    });
-  }
-
-  if (entry && isFresh) {
-    const approved = Boolean(entry.approved_by);
-    const verdict = verdictFor({
-      taskId,
-      requiresApproval: true,
-      approved,
-      approvedBy: entry.approved_by ?? null,
-      approvedAt: entry.approved_at ?? null,
-      source: "ledger",
-      generatedAt: ledger.generated_at,
-      ageMs,
-      verified: true,
-      reason: approved
-        ? `approved by ${entry.approved_by} at ${entry.approved_at} (ledger, within the freshness budget)`
-        : "requires_approval is set but the ledger records no approval (within the freshness budget)"
-    });
-    logRefusal(verdict, log);
-    return verdict;
-  }
-
-  // Ledger missing, malformed, lacking this id, or older than the freshness budget: the ledger
-  // cannot answer on its own, so the live board is the only source left that can.
   let res;
   try {
-    res = await fetchFn(`${boardBaseUrl}/api/tasks/${taskId}/approval`);
+    res = await fetchFn(`${boardBaseUrl}/api/tasks/${taskId}/approval`, { signal: AbortSignal.timeout(timeoutMs) });
   } catch (err) {
-    const verdict = verdictFor({
-      taskId,
-      requiresApproval: true,
-      approved: false,
-      source: "board-unreachable",
-      generatedAt: ledger?.generated_at ?? null,
-      ageMs: ledger ? ageMs : null,
-      verified: false,
-      reason: `the live board is unreachable: ${err.message} -- failing closed (this is NOT a verified not-approved)`
-    });
+    const verdict = unreachableVerdict({ taskId, entry, isFresh, ledger, ageMs, err });
     logRefusal(verdict, log);
     return verdict;
   }
@@ -180,11 +181,31 @@ export async function checkApproval({
     return verdict;
   }
 
-  const body = await res.json();
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    // Handled below, together with a body that parses but is not a verdict.
+  }
+  if (typeof body?.requiresApproval !== "boolean" || typeof body.approved !== "boolean") {
+    const verdict = verdictFor({
+      taskId,
+      requiresApproval: true,
+      approved: false,
+      source: "board-error",
+      generatedAt: ledger?.generated_at ?? null,
+      ageMs: ledger ? ageMs : null,
+      verified: false,
+      reason: "the live board's answer is not an approval verdict -- cannot verify, failing closed"
+    });
+    logRefusal(verdict, log);
+    return verdict;
+  }
+
   const verdict = verdictFor({
     taskId,
-    requiresApproval: Boolean(body.requiresApproval),
-    approved: Boolean(body.approved),
+    requiresApproval: body.requiresApproval,
+    approved: body.approved,
     approvedBy: body.approvedBy ?? null,
     approvedAt: body.approvedAt ?? null,
     source: "board-api",

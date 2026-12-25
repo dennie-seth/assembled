@@ -19,7 +19,7 @@ hand. After a merge conflict, regenerate it.
 | Reader | What it relies on |
 |---|---|
 | `scripts/checkApprovalProvenanceDrift.js` (CI) | Entries for cards that `tasks/*.md` lacks are true. It fails if the file is over 24 hours old and was needed |
-| `src/lib/approvalCheck.js` | A file under 5 minutes old is as good as asking the board. "Approval not required" is trusted at any age |
+| `src/lib/approvalCheck.js` | Asks the board first. Only when the board is unreachable: a file under 5 minutes old stands in for it, and "approval not required" is trusted at any age |
 | Both automatic writers above | `cards` can be compared with a fresh export to see whether anything changed |
 
 ## Invariants
@@ -55,7 +55,8 @@ that for invariants 1 to 5, and because it is part of the suite it needs no new 
 
 ## Known gap
 
-`checkApproval` trusts "approval not required" at any age. A person can add the requirement to a card later,
-and until the next export the check would still answer "approved". No entry's flag changed in the 171
-committed versions up to 2026-12-25. Asking the board whenever the file is over 5 minutes old would close it,
-at the cost of failing closed for those cards when the board is down.
+A person can add the approval requirement to a card later. `checkApproval` asks the board first, so it sees
+that at once. While the board is unreachable it trusts the ledger's "approval not required", and would miss a
+requirement added since the last export. This is deliberate: the alternative is to stop every card that needs
+no approval whenever the board is down. Such an answer carries `verified: false`. No entry's flag changed in
+the 171 committed versions up to 2026-12-25.
