@@ -127,7 +127,7 @@ def check_integrated_loudness(
         )
 
     delta = abs(measured - target.target_lufs)
-    passed = delta <= target.tolerance_db
+    passed = bool(delta <= target.tolerance_db)
     return CheckResult(
         check="integrated_loudness",
         passed=passed,
@@ -149,7 +149,7 @@ def check_true_peak(
     oversampled = resample_poly(mono, up=oversample, down=1)
     peak = float(np.max(np.abs(oversampled))) if len(oversampled) else 0.0
     peak_dbtp = 20.0 * np.log10(peak) if peak > 0 else float("-inf")
-    passed = peak_dbtp <= max_dbtp
+    passed = bool(peak_dbtp <= max_dbtp)
     return CheckResult(
         check="true_peak",
         passed=passed,
