@@ -5,7 +5,8 @@ import path from "node:path";
 import { FsTaskStore } from "../src/lib/fsTaskStore.js";
 import { IdAllocator } from "../src/lib/idAllocator.js";
 import { startHttpServer } from "../src/server/httpApi.js";
-import { ROUND_CAP } from "../src/lib/roundCap.js";
+import { ROUND_CAP, roundCapParkedComment } from "../src/lib/roundCap.js";
+import { selectNextCard } from "../src/runner/autoLaunchPoller.js";
 import { rmTemp } from "./helpers/rmTemp.js";
 
 // Same shape as httpApi.approval.test.js: a fake repoRoot plus a mocked gitOps, so writes are
@@ -182,5 +183,66 @@ describe("round cap: acknowledging a re-scope by comment", () => {
     const res = await patch(task.id, { status: "in-progress" });
 
     expect(res.status).toBe(200);
+  });
+});
+
+// T-0463: a rescope resets the counter and nothing else, so the board must say what is still to do.
+describe("round cap: the rescope confirmation matches what the card can do", () => {
+  async function rescope(status, extra = {}) {
+    const task = await createTask({ status: "blocked" });
+    await store.update(task.id, { round: ROUND_CAP, status, ...extra });
+    const res = await comment(task.id, { author: "DennieSeth", text: "RESCOPED\n\nNew approach below." });
+    expect(res.status).toBe(201);
+    const card = await store.get(task.id);
+    return { card, message: card.comments.at(-1).text };
+  }
+
+  it("names the next step on a blocked card, which the launcher still will not pick", async () => {
+    const { card, message } = await rescope("blocked");
+
+    expect(card).toMatchObject({ status: "blocked", round: 0, rescoped_by: "DennieSeth" });
+    expect(Number.isNaN(Date.parse(card.rescoped_at))).toBe(false);
+    expect(selectNextCard([card])).toBe(null);
+    expect(message).not.toMatch(/can be run again/);
+    expect(message).toMatch(/still blocked/);
+    expect(message).toMatch(/move it to ready/i);
+  });
+
+  it("the step it names works: moved to ready, the card is selected", async () => {
+    const { card } = await rescope("blocked");
+    expect((await patch(card.id, { status: "ready" })).status).toBe(200);
+    expect(selectNextCard([await store.get(card.id)])?.id).toBe(card.id);
+  });
+
+  it("does not make a card with an unfinished dependency launchable", async () => {
+    const dependency = await createTask({ status: "backlog" });
+    const { card, message } = await rescope("blocked", { depends_on: [dependency.id] });
+
+    expect(card).toMatchObject({ status: "blocked", round: 0 });
+    expect(selectNextCard([card, dependency])).toBe(null);
+    expect(message).toMatch(/dependencies/);
+  });
+
+  it.each(["review", "done"])("does not suggest re-running a card in %s", async (status) => {
+    const { card, message } = await rescope(status);
+
+    expect(card).toMatchObject({ status, round: 0 });
+    expect(message).toContain(`still in ${status}`);
+    expect(message).not.toMatch(/move it to ready|run again/i);
+  });
+
+  it("a second rescope adds no second confirmation and changes nothing", async () => {
+    const { card } = await rescope("blocked");
+    await comment(card.id, { author: "DennieSeth", text: "RESCOPED" });
+    const after = await store.get(card.id);
+
+    expect(after).toMatchObject({ status: "blocked", round: 0, rescoped_at: card.rescoped_at });
+    expect(after.comments.filter((c) => c.text.startsWith("RESCOPE RECORDED"))).toHaveLength(1);
+  });
+
+  it("the parked comment does not promise that re-scoping starts a run either", () => {
+    const text = roundCapParkedComment("T-0001", ROUND_CAP);
+    expect(text).not.toMatch(/unblocks the next run/);
+    expect(text).toMatch(/move the card to ready/i);
   });
 });

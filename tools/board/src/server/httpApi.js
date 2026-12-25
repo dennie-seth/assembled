@@ -1188,7 +1188,7 @@ async function handleAddComment(
     // comment that granted it, so the card can never read as rescoped with no record of who.
     comments.push({
       author: "assembled-board",
-      text: rescopeRecordedComment({ actor: author, rescopedAt: rescope.rescoped_at }),
+      text: rescopeRecordedComment({ actor: author, rescopedAt: rescope.rescoped_at, status: task.status }),
       timestamp: rescope.rescoped_at
     });
   }

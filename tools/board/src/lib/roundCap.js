@@ -90,13 +90,25 @@ export function roundCapParkedComment(taskId, round) {
     "after a settled verdict, not auto-retry attempts within a run) without a promoted " +
     "deliverable. A third round cannot start automatically.\n\n" +
     `To continue: a human must re-scope the approach and comment "RESCOPED" (or "/rescope") on ` +
-    `${taskId} -- this resets the round counter and unblocks the next run.`
+    `${taskId}, which resets the round counter. Then move the card to ready -- re-scoping does not ` +
+    "change its status."
   );
 }
 
-/** The confirmation comment recording who acknowledged the re-scope and when. */
-export function rescopeRecordedComment({ actor, rescopedAt }) {
-  return `RESCOPE RECORDED -- acknowledged by ${actor} at ${rescopedAt}. The round counter is reset; the card can be run again.`;
+/**
+ * The confirmation comment recording who acknowledged the re-scope and when, and what is still to do.
+ *
+ * A re-scope deliberately leaves the status alone (T-0463). `blocked` also covers failed runs, unmet
+ * dependencies and human decisions, so moving the card automatically could launch one that is blocked
+ * for another reason. The confirmation names the next step instead of claiming the card can run.
+ */
+export function rescopeRecordedComment({ actor, rescopedAt, status }) {
+  const next =
+    status === "blocked"
+      ? "The card is still blocked and will not start by itself. To run it again, move it to ready; " +
+        "it can start once its dependencies are done."
+      : `The card is still in ${status}; nothing else changed.`;
+  return `RESCOPE RECORDED -- acknowledged by ${actor} at ${rescopedAt}. The round counter is reset. ${next}`;
 }
 
 /**
