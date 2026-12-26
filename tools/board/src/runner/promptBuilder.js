@@ -1,4 +1,6 @@
-const WORKFLOW_SECTION = `## Workflow — follow in order, do not skip or reorder
+import { conciseTaskBody, renderConciseContract } from "./acceptanceContract.js";
+
+const WORKFLOW_SECTION =`## Workflow — follow in order, do not skip or reorder
 
 1. Think through the design — restate this task's acceptance criteria, identify the interfaces/modules touched, and check shared/ for anything that must stay the single source of truth.
 2. Write the failing test cases first — commit the test file before any implementation. Red before green; a test that passes before the implementation exists proves nothing.
@@ -257,7 +259,8 @@ export function buildPrompt({
   continuing = false,
   comments = [],
   verdictDigest = "",
-  runId = null
+  runId = null,
+  contract = null
 }) {
   if (!task || typeof task.body !== "string") {
     throw new Error("buildPrompt requires a task with a body");
@@ -278,9 +281,16 @@ export function buildPrompt({
     sections.push(`## Rule: ${rule.name}\n\n${rule.body.trim()}`);
   }
 
+  // T-0449: with a frozen contract the agent gets the concise CURRENT contract plus a body with
+  // the Acceptance section and accumulated round sections removed (all still stored on the card
+  // and in tasks/.verdicts/<id>.jsonl). Without one, the body goes through verbatim as before.
+  const promptBody = contract ? conciseTaskBody(task.body) : task.body;
   sections.push(
-    `## Task card ${task.id}\n\n${TASK_BODY_START}\n${escapeTaskBody(task.body)}\n${TASK_BODY_END}`
+    `## Task card ${task.id}\n\n${TASK_BODY_START}\n${escapeTaskBody(promptBody)}\n${TASK_BODY_END}`
   );
+  if (contract) {
+    sections.push(renderConciseContract(contract.current, contract.pending ?? []));
+  }
 
   if (verdictDigest) {
     sections.push(`## Prior validation history (digest)\n\n${verdictDigest}`);

@@ -52,5 +52,10 @@ export function extractVerdictFromEvents(events) {
   if (!VALID_VERDICTS.has(data.verdict)) {
     return null;
   }
-  return { verdict: data.verdict, notes: typeof data.notes === "string" ? data.notes : "" };
+  const result = { verdict: data.verdict, notes: typeof data.notes === "string" ? data.notes : "" };
+  // T-0449: the acceptance-contract version the reviewer says it judged against; key omitted when absent.
+  if (Number.isInteger(data.contract_version)) {
+    result.contractVersion = data.contract_version;
+  }
+  return result;
 }

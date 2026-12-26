@@ -40,6 +40,7 @@ import { checkImpossibleAcceptancePreflight } from "./impossibleAcceptancePrefli
 import { checkEdgeCasesPreflight } from "./edgeCasesPreflight.js";
 import { checkHostStatePreflight } from "./hostStatePreflight.js";
 import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
+import { freezeContract, recordAmendmentIfChanged, loadPromptContract } from "./acceptanceContract.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
 
@@ -880,13 +881,32 @@ export class RunOrchestrator {
     }
   }
 
+  /**
+   * T-0449: the run's frozen acceptance contract as `{current, pending}`, or undefined when there
+   * is none (no tasksDir, a card with no acceptance -- left to the existing preflight -- or any
+   * storage error: the contract is an aid, never a reason to take a run down).
+   */
+  async _contractForRun(taskId, task, runLog) {
+    if (!this.tasksDir || !runLog?.runId) return undefined;
+    try {
+      await freezeContract({ tasksDir: this.tasksDir, task, runId: runLog.runId, now: this.now });
+      await recordAmendmentIfChanged({ tasksDir: this.tasksDir, task, runId: runLog.runId, by: "card-edit", now: this.now });
+      return await loadPromptContract(this.tasksDir, taskId, runLog.runId);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Runs one implementer+reviewer cycle. Returns `{stop: true}` once the card has already been left in a terminal state (crash/blocked/cancelled) -- the caller must not act further -- or `{stop: false, verdict}` for the caller to grade. */
   async _runAttempt(taskId, task, effectiveAgent, worktreeDir, branch, runLog, reused, attempt) {
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
     const rules = this.loadRulesFn({ rulesDir: this.rulesDir });
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
     const verdictEntries = await this.readVerdictEntriesFn(this.tasksDir, taskId);
+    // T-0449: freeze at first attempt (idempotent after), surface any edit since as an amendment.
+    const contract = await this._contractForRun(taskId, task, runLog);
     const prompt = this.buildPromptFn({
+      contract,
       task: { ...task, agent: effectiveAgent },
       agentDef,
       rules,
@@ -963,6 +983,7 @@ export class RunOrchestrator {
     const reviewerRules = resolveRulesForPaths(changedPaths, this.loadRulesFn({ rulesDir: this.rulesDir }));
     const reviewerAllowedTools = this.resolveAllowedToolsFn("reviewer", { agentsDir: this.agentsDir });
     const reviewerPrompt = this.buildReviewerPromptFn({
+      contract,
       task,
       agentDef: reviewerAgentDef,
       rules: reviewerRules,
@@ -1021,6 +1042,11 @@ export class RunOrchestrator {
     });
     if (verdict.downgraded) {
       await this._logCrossCheck(taskId, runLog, verdict.notes);
+    }
+    // T-0449: the verdict records the contract version it assessed (self-reported, else the
+    // version this run was judged against).
+    if (contract && verdict.contractVersion === undefined) {
+      verdict.contractVersion = contract.current.version;
     }
 
     // T-0367: reviewer_fail covers every non-PASS verdict (FAIL and NEEDS_HUMAN_DECISION alike)
@@ -1693,7 +1719,9 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: FAIL",
       timestamp: this.now().toISOString(),
-      text: this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts })
+      text:
+        (verdict.contractVersion ? `[acceptance contract v${verdict.contractVersion}] ` : "") +
+        this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts })
     });
     await this._updateAndBroadcast(taskId, { status: retrying ? "in-progress" : "blocked" });
     if (!retrying) {
@@ -1932,7 +1960,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: PASS",
       timestamp: this.now().toISOString(),
-      text: verdict.notes
+      text: verdict.contractVersion ? `[acceptance contract v${verdict.contractVersion}] ${verdict.notes}` : verdict.notes
     });
     // PASS clears the auto-retry counter -- the card is starting a clean slate for review,
     // not carrying over how many attempts a previous round of FAILs consumed. It also clears the
