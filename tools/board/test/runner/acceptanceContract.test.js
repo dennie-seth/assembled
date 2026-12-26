@@ -14,6 +14,7 @@ import {
   conciseTaskBody,
   contractPath
 } from "../../src/runner/acceptanceContract.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 import { buildPrompt } from "../../src/runner/promptBuilder.js";
 import { buildReviewerPrompt } from "../../src/runner/reviewerPrompt.js";
 import { extractVerdictFromEvents } from "../../src/runner/verdict.js";
@@ -33,7 +34,7 @@ beforeEach(async () => {
   tasksDir = await fs.mkdtemp(path.join(os.tmpdir(), "contract-"));
 });
 afterEach(async () => {
-  await fs.rm(tasksDir, { recursive: true, force: true });
+  await rmTemp(tasksDir);
 });
 
 describe("freezeContract", () => {
@@ -124,7 +125,7 @@ describe("amendments", () => {
       }
       const res = await refreezeContract({ tasksDir: dir, taskId: "T-9001", runId: "R1", by: "op", now: at(30) });
       const state = await readContractState(dir, "T-9001", "R1");
-      await fs.rm(dir, { recursive: true, force: true });
+      await rmTemp(dir);
       return { ids: orderedAmendments(state).map((a) => a.id), criteria: res.contract.criteria };
     };
     const one = await run([["x", 5], ["y", 5]]);
