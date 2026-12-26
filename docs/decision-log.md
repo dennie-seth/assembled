@@ -2161,3 +2161,127 @@ move.
 - `docs/decision-log.md` — this entry (DL-32), including the round-3 correction above
 - `assets/archive/README.md` — the convention this entry is the worked example of, and (round 3)
   the corrected sweep-scope claim
+
+---
+
+## DL-33 — Scripted Blender renders may ship as game art, from references with accepted licences
+
+**Date:** 2026-12-26
+**Raised by:** the Blender pipeline test of 2026-12-25 and its independent check.
+**Decided by:** Dennie, 2026-12-25 and 2026-12-26.
+**Status:** DECIDED. In force once merged to develop.
+**Applies to:** 2D art under `assets/final/` rendered by Blender from a generator committed to
+this repo. It does not cover images drawn by any other script.
+
+### The problem
+
+DL-30 says every shipped pixel originates from a diffusion sample, and forbids a script from
+inventing pixels. A Blender render has no diffusion sample behind it, so DL-30 as written
+forbids it, even when the model, animation and render are fully scripted and repeatable.
+
+### Decision
+
+A sprite rendered by Blender from a committed, reproducible generator may ship. This is a
+second permitted origin beside DL-30's diffusion sample. DL-30 otherwise stands unchanged.
+
+All of these must hold:
+
+1. **Committed generator.** Every script that builds, animates, renders or reduces the art is
+   in the repo. A `.blend` file alone is not a generator. No manual modelling, posing or
+   painting that the scripts do not reproduce (P-1 still applies).
+2. **Reproducible.** A clean rebuild with the recorded Blender version gives sheets with
+   identical pixels.
+3. **References with accepted licences only.** See the next section.
+4. **Complete provenance.** See "Provenance" below.
+5. The normal gates and human review still apply: palette, index meaning, transparency, cell
+   fit, visibility, character checks, and approval by a person.
+
+### References
+
+A reference is anything the model, its colours or its motion is based on, including something
+that was only looked at. Two kinds are accepted:
+
+1. **Generated references.** Images made in ComfyUI with SDXL and a LoRA trained for this
+   purpose.
+   - SDXL counts as a tool. Its licence is OpenRAIL++-M, which has use restrictions, and it is
+     recorded with the image.
+   - The LoRA is trained on MIT-licensed or CC0 pictures only. CC-BY, CC-BY-SA, public-domain
+     without CC0, and unknown licences are not accepted for training.
+   - The LoRA weights are saved and recorded with their training pictures.
+   - The existing style LoRA (trained on 33 CC-BY-SA, 3 CC-BY and 8 CC0 photos) does not
+     qualify, and neither does any image or LoRA made from it.
+   - An image fed into generation, for example through IP-Adapter or image-to-image, must
+     itself be an accepted reference.
+   - Any other model in the workflow, such as IP-Adapter or ControlNet, needs its licence
+     recorded and accepted. Only SDXL has been accepted so far.
+2. **Direct references.** Existing images, models, textures, rigs or motion data used without
+   the generation step must be MIT-licensed.
+
+Further rules:
+
+- The licence must be the picture's own. Being stored in this MIT-licensed repo does not make a
+  file MIT-licensed.
+- Colours count too. A palette for Blender art is taken from an accepted reference and recorded
+  like one. Each level and world has its own palette. `home_palette.json` was taken from an
+  earlier SDXL concept sheet that is not an accepted reference, so Blender art does not use it,
+  and will not match the current rooms and props.
+- Poses and motion written by hand in the committed scripts are the project's own work, not a
+  reference. The walk, run, idle, hide and fall written for the first test character may be
+  reused, and the sheet's record says so. Body proportions are not reused: they are measured
+  from accepted references.
+- Blender itself is GPL-3.0-or-later. It is an open-source tool, and the images it renders are
+  not covered by its licence.
+
+The first test character does not meet this rule. It was matched to
+`assets/src/character/master_sheets/player_master_sheet_T0336.png`, which was made with the
+older style LoRA. It stays a test and must not ship.
+
+### Provenance
+
+Each sheet's `.provenance.json` records:
+
+- `origin`: "blender"
+- `blender_version`, `blender_build_hash`, `blender_archive_sha256`: exact release used
+- `generator`, `generator_hash`: repo path and SHA-256 of the entry script
+- `scripts`: path and SHA-256 of every other script used
+- `command`: full command line, including view, scale and palette options
+- `python_packages`: versions of NumPy, Pillow and any other package used
+- `seeds`: every random seed, or [] if there is none
+- `direct_references`: for each, `source_url`, license ("MIT"), `license_text_path`, sha256
+- `generated_references`: for each, image sha256, ComfyUI version, workflow path and sha256,
+  prompt, seed, base model name, licence and hash, LoRA path and hash, and any other model with
+  its licence and hash
+- `lora_training`: for each LoRA, the manifest path and sha256. The manifest lists every
+  picture with `source_url`, license ("MIT" or "CC0"), and sha256, plus the training settings
+- `motion_source`: "project, hand-written" with the script path, or the MIT reference it came
+  from
+- `palette_source`, `palette_sha256`: the Blender palette file used, with the accepted
+  reference its colours were taken from, and the level or world it belongs to
+- `output_sha256`: hash of the finished sheet
+- `run_id`: as for other generated assets
+
+Character sheets also record `motion_class`, `frame_delta_range`, `arm_c_benchmark` and
+`beats_arm_c_benchmark`, as CHR-1 and T-0357 already require. The top-level `model_hash` does
+not apply to the render itself and is not filled with a made-up value. Model hashes belong
+under `generated_references`.
+
+`ASSET_PROVENANCE.md` gets a row with Blender version, scripts, references and licences in
+place of model, prompt and seed.
+
+### Relation to earlier entries
+
+- DL-30: narrowed only for renders that meet this entry. A script that draws a silhouette,
+  shape or colour directly into a sprite is still forbidden.
+- DL-23, DL-25, CHR-2: unchanged. This entry allows an origin. It does not choose the Blender
+  character as the game's character or retire Arm C.
+- T-0239: that rejection stays correct: a script-drawn sheet was presented as generated art.
+
+### Not decided here
+
+- Whether the Blender character replaces the current one.
+- Whether these licence rules should extend to the 2D pipeline. They do not here.
+- The palettes themselves: their colours, their size, and how their slots work with the
+  palette-swap effect. `home_palette.json` and the art that uses it stay as they are.
+
+**Touched docs:** none in this change. The matching changes to the asset gate, the reference
+tool, the LoRA manifest check and the other documents follow separately.
