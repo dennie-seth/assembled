@@ -2168,10 +2168,10 @@ move.
 
 **Date:** 2026-12-26
 **Raised by:** the Blender pipeline test of 2026-12-25 and its independent check.
-**Decided by:** Dennie, 2026-12-25 and 2026-12-26. The three points marked [agreed] were
-settled by Claude and Codex on 2026-12-26, after Dennie asked them to settle the check. Dennie
-can reverse them.
-**Status:** DECIDED. In force once merged to develop.
+**Decided by:** Dennie, 2026-12-25 and 2026-12-26. Claude and Codex agreed the two points
+marked [agreed] on 2026-12-26 under Dennie's instruction to agree on next steps and act.
+**Status:** DECIDED except the Signal Tower palette proposal below. Decided provisions take
+effect once merged to develop.
 **Applies to:** 2D art under `assets/final/` rendered by Blender from a generator committed to
 this repo. It does not cover images drawn by any other script.
 
@@ -2243,15 +2243,15 @@ Further rules:
 - The licence must be the picture's own. Being stored in this MIT-licensed repo does not make a
   file MIT-licensed.
 - Colours count too. A palette for Blender art is taken from an accepted reference and recorded
-  like one. Each level and world has its own palette. The colours of worlds other than the
-  Signal Tower are still open.
-- [agreed] Signal Tower Blender art may use `home_palette.json`. This replaces, for the Signal
-  Tower only, Dennie's answer of 2026-12-26 that the MIT-only rule applies to colours too. The
-  palette was taken from `assets/src/concept/signal_tower_material_sheet.png` (sha256
-  `9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460`), which was made with SDXL
-  from a layout of flat boxes drawn by
-  `tools/comfy-client/scripts/generate_material_template.py`. That sheet alone is exempt from
-  the LoRA requirement above.
+  like one. Each level and world has its own palette. Which colours each one uses is still
+  open.
+- [proposed, pending Dennie] Signal Tower Blender art may use `home_palette.json`. Claude and
+  Codex recommend this exception to Dennie's colour decision of 2026-12-26. Until Dennie
+  confirms it, that earlier decision remains in force. The palette was taken from
+  `assets/src/concept/signal_tower_material_sheet.png` (sha256
+  `9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460`), made with SDXL from a
+  layout drawn by `tools/comfy-client/scripts/generate_material_template.py`. If approved, that
+  sheet alone is exempt from the LoRA requirement.
 - Poses and motion written by hand in the committed scripts are the project's own work, not a
   reference. The walk, run, idle, hide and fall written for the first test character may be
   reused, and the sheet's record says so. Body proportions are not reused: they are measured
@@ -2331,9 +2331,11 @@ gate, the reference tool, the LoRA manifest check and the other documents follow
 
 **Date:** 2026-12-26
 **Raised by:** the Blender pipeline test of 2026-12-25.
-**Decided by:** Dennie, 2026-12-25: the 16-colour palette plus one green for the goggle lens,
-so that the main character is always clearly visible.
-**Status:** DECIDED, except the palette-swap proposal below. In force once merged to develop.
+**Decided by:** Dennie, 2026-12-25, approved one additional green for the player's goggle lens
+to keep the character clearly visible.
+**Status:** DECIDED for the additional lens colour. The exact shade, its provenance exception
+and palette-swap behaviour remain proposed. Decided provisions take effect once merged to
+develop.
 **Applies to:** the goggle lens of the player character in Signal Tower Blender art, and
 nothing else.
 
@@ -2346,7 +2348,8 @@ the palette.
 
 ### Decision
 
-- One extra colour is allowed: `#7ff0b0`, at index 16.
+- One extra green is allowed at index 16. The proposed shade is `#7ff0b0`, pending the decision
+  below.
 - Only the player's goggle lens may use it. Any other use, in the player's sheets or in another
   asset, is a failure.
 - Slots 0 to 15 keep their numbers and colours, and `home_palette.json` stays at 16 slots.
@@ -2355,19 +2358,20 @@ the palette.
 - A sheet using it names the exception in its provenance, in a field called
   `palette_exception`.
 
-### Where the shade comes from
+### Proposed, not decided: the exact shade
 
-The shade was first picked by eye for the first test character, which was matched to
-`assets/src/character/master_sheets/player_master_sheet_T0336.png`. DL-33 asks for colours from
-an accepted reference, and this one has none. This entry records the colour as Dennie's choice
-and as a single exception to that rule. It does not make that sheet an accepted reference.
+The proposed shade was picked by eye for the first test character, which was matched to
+`assets/src/character/master_sheets/player_master_sheet_T0336.png`. It has no accepted colour
+reference under DL-33. Claude and Codex recommend a single exception for this shade, subject to
+Dennie's confirmation. Until then, the extra green must come from an accepted reference. This
+proposal does not qualify the original character sheet.
 
 ### Known conflict: the green can read as "foreign"
 
 `docs/design/05-art-direction.md` §3 and DL-1 use strong colour to mark objects from other
 universes. The home greens have a chroma (highest minus lowest RGB value) of 27 to 43, and
-foreign colours are meant to be clearly above about 45. The lens green measures 113. The
-player's lens is therefore a deliberate exception to that signal too, and no foreign palette
+foreign colours are meant to be clearly above about 45. The proposed lens green measures 113.
+If approved, it will be a deliberate exception to that signal too, and no foreign palette
 should use this green.
 
 ### Proposed, not decided: palette swaps
