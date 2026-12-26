@@ -8,6 +8,7 @@ import {
   readContractState,
   recordAmendmentIfChanged,
   refreezeContract,
+  orderedAmendments,
   currentContract,
   renderConciseContract,
   conciseTaskBody,
@@ -124,7 +125,7 @@ describe("amendments", () => {
       const res = await refreezeContract({ tasksDir: dir, taskId: "T-9001", runId: "R1", by: "op", now: at(30) });
       const state = await readContractState(dir, "T-9001", "R1");
       await fs.rm(dir, { recursive: true, force: true });
-      return { ids: state.amendments.map((a) => a.id), criteria: res.contract.criteria };
+      return { ids: orderedAmendments(state).map((a) => a.id), criteria: res.contract.criteria };
     };
     const one = await run([["x", 5], ["y", 5]]);
     const two = await run([["y", 5], ["x", 5]]);
@@ -195,7 +196,7 @@ describe("prompts", () => {
     ];
     expect(extractVerdictFromEvents(events)).toEqual({ verdict: "PASS", notes: "ok", contractVersion: 2 });
     const noVer = [{ type: "result", result: '```verdict\n{"verdict":"FAIL","notes":"n"}\n```' }];
-    expect(extractVerdictFromEvents(noVer).contractVersion).toBeNull();
+    expect(extractVerdictFromEvents(noVer).contractVersion).toBeUndefined();
   });
 });
 
