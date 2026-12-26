@@ -2291,8 +2291,9 @@ Each sheet's `.provenance.json` records:
 - `palette_source`, `palette_sha256`: the Blender palette file used, with the accepted
   reference its colours were taken from, and the level or world it belongs to
 - `palette_status`: whether the palette is final or an unused alternative, and who decided it
-- `palette_exception`: a colour that needs its own permission: the colour, its index, what uses
-  it, its status and the entry that allows it. `null` if there is none
+- `palette_exception`: for a colour that needs its own permission: the colour, its index (`null`
+  for unindexed images), what uses it, its status and the entry that allows it (`null` while
+  undecided). The whole field is `null` when no exception is used
 - `project_drawings`: for each, path, sha256, author or script, and what it is based on
 - `output_sha256`: hash of the finished sheet
 - `run_id`: as for other generated assets
@@ -2397,12 +2398,12 @@ with the generator before a hero sheet ships.
 - The hero's sheets declare index 0 fully transparent, following the project's background-key
   convention (`docs/design/13-asset-pipeline.md` §3.7). The palette fits in 16 slots, including
   the transparent one.
-- The slots do not match those of `home_palette.json`. For example, slot 5 is a green there and
-  a coat colour here. Slots 1 to 14 run from dark to light, but the lens at 15 is darker than
-  slot 14.
-- P-4 (`docs/design/13-asset-pipeline.md` §3.0) requires an index to mean the same slot, at the
-  same place in the dark-to-light order, in every asset. The hero's palette does not meet that
-  as it stands. How to resolve this, and how the hero's colours change during a swap, is open.
+- The hero's visible slots run from dark to light by Oklab lightness, as in `home_palette.json`,
+  including the lens at 15. Their colours differ from that palette. For example, slot 5 is a
+  green there and a coat colour here.
+- Still open: whether the hero's palette satisfies P-4, which requires an index to mean the same
+  slot in every asset (`docs/design/13-asset-pipeline.md` §3.0), and how the hero's colours
+  change during a swap.
 - [proposed, not decided] Give the hero separate palette strips and keep the lens green the
   same in all of them. Strips alone do not settle P-4.
 
