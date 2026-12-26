@@ -12,3 +12,20 @@ Each run freezes the card's `## Acceptance` criteria at launch. Code: `tools/boa
 - **Verdict:** the reviewer must include `"contract_version": N`; the archived verdict entry is prefixed `[acceptance contract vN]`.
 - **History preserved:** nothing is deleted. The full card body is unchanged in the store, verdicts live in `tasks/.verdicts/<id>.jsonl`, contract versions/amendments in the file above.
 - **No acceptance at launch:** `freezeContract` returns `no-acceptance` and writes nothing; the existing acceptance preflight still refuses the card.
+
+## Measured prompt size (card with N superseded Fix rounds, ~2.5 KB each, 3 criteria)
+
+| rounds | previous prompt (chars) | concise prompt (chars) | ratio |
+|---|---|---|---|
+| 2 | 9612 | 4760 | 0.50 |
+| 6 | 19764 | 4760 | 0.24 |
+| 10 | 29917 | 4760 | 0.16 |
+| 12 | 34995 | 4760 | 0.14 |
+
+The concise prompt is constant in round count; the old one grew ~2.5 KB per round.
+
+## Wiring evidence
+
+`tools/board/test/runner/acceptanceContract.orchestrator.test.js` drives `RunOrchestrator._runAttempt` twice on one run with the card edited between attempts: the stored contract stays v1, the edit is a pending amendment (`by: card-edit`, with `at`), and the attempt-2 prompt shows v1 criteria plus the amendment.
+
+Stored contract shape for a fresh run (v1, no amendments): `{schema:1, taskId, runId, versions:[{version:1, hash, criteria[], frozenAt, frozenBy:"board", title, source:"launch"}], amendments:[]}`.
