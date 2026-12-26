@@ -12,9 +12,9 @@ extends SceneTree
 ## from client/. Exit 0 on PASS, 1 on any failure.
 
 ## Local port for the in-process HTTP mock server.
-const MOCK_PORT: int = 19994
+const MOCK_PORT: int = 19968
 ## Port with nothing listening — used to trigger a connect timeout.
-const TIMEOUT_PORT: int = 19993
+const TIMEOUT_PORT: int = 19967
 ## Short connect+transfer timeout so the timeout test completes quickly.
 const SHORT_TIMEOUT_MS: int = 200
 
