@@ -2170,8 +2170,7 @@ move.
 **Raised by:** the Blender pipeline test of 2026-12-25 and its independent check.
 **Decided by:** Dennie, 2026-12-25 and 2026-12-26. Claude and Codex agreed the two points
 marked [agreed] on 2026-12-26 under Dennie's instruction to agree on next steps and act.
-**Status:** DECIDED except the Signal Tower palette proposal below. Decided provisions take
-effect once merged to develop.
+**Status:** DECIDED. Takes effect once merged to develop.
 **Applies to:** 2D art under `assets/final/` rendered by Blender from a generator committed to
 this repo. It does not cover images drawn by any other script.
 
@@ -2243,15 +2242,20 @@ Further rules:
 - The licence must be the picture's own. Being stored in this MIT-licensed repo does not make a
   file MIT-licensed.
 - Colours count too. A palette for Blender art is taken from an accepted reference and recorded
-  like one. Each level and world has its own palette. Which colours each one uses is still
-  open.
-- [proposed, pending Dennie] Signal Tower Blender art may use `home_palette.json`. Claude and
-  Codex recommend this exception to Dennie's colour decision of 2026-12-26. Until Dennie
-  confirms it, that earlier decision remains in force. The palette was taken from
-  `assets/src/concept/signal_tower_material_sheet.png` (sha256
-  `9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460`), made with SDXL from a
-  layout drawn by `tools/comfy-client/scripts/generate_material_template.py`. If approved, that
-  sheet alone is exempt from the LoRA requirement.
+  like one. Each level and world has its own palette. Which colours the levels and worlds other
+  than the Signal Tower use is still open.
+- **Signal Tower colours.** Dennie, 2026-12-26 21:07 UTC: "Tan hero, home palette for the
+  rest". For the Signal Tower only, this replaces Dennie's colour decision of 08:46 UTC that
+  day.
+  - The hero has a small palette of their own, taken from the approved hero picture. DL-34
+    records it.
+  - All other Signal Tower Blender art uses `home_palette.json`. That palette was taken from
+    `assets/src/concept/signal_tower_material_sheet.png` (sha256
+    `9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460`), made with SDXL and no
+    LoRA from a layout drawn by `tools/comfy-client/scripts/generate_material_template.py`. It
+    is accepted here as a colour source for the Signal Tower. Every other reference still needs
+    to meet the rules above.
+  - Still open: whether the green lamps and the tear may use a green outside `home_palette.json`.
 - Poses and motion written by hand in the committed scripts are the project's own work, not a
   reference. The walk, run, idle, hide and fall written for the first test character may be
   reused, and the sheet's record says so. Body proportions are not reused: they are measured
@@ -2318,70 +2322,98 @@ place of model, prompt and seed.
 
 - Whether the Blender character replaces the current one.
 - Whether these licence rules should extend to the 2D pipeline. They do not here.
-- The contents of each palette: colours, size, and how the slots work with the palette-swap
-  effect. `home_palette.json` itself and the 2D art that uses it stay as they are. DL-34 covers
-  the player's lens colour.
+- The palettes of levels and worlds other than the Signal Tower: colours, size, and how their
+  slots work with the palette-swap effect. `home_palette.json` itself and the 2D art that uses
+  it stay as they are. DL-34 covers the hero's palette in the Signal Tower.
+- The green of the Signal Tower's lamps and tear.
 
 **Touched docs:** `CREDITS.md` (training photo credits). The matching changes to the asset
 gate, the reference tool, the LoRA manifest check and the other documents follow separately.
 
 ---
 
-## DL-34 — One colour outside the home palette: the player's goggle-lens green in the Signal Tower
+## DL-34 — The hero has their own palette in Signal Tower Blender art, with green goggles
 
 **Date:** 2026-12-26
 **Raised by:** the Blender pipeline test of 2026-12-25.
-**Decided by:** Dennie, 2026-12-25, approved one additional green for the player's goggle lens
-to keep the character clearly visible.
-**Status:** DECIDED for the additional lens colour. The exact shade, its provenance exception
-and palette-swap behaviour remain proposed. Decided provisions take effect once merged to
+**Decided by:** Dennie. On 2026-12-25: one additional green for the goggle lens, to keep the
+character clearly visible. On 2026-12-26 at 21:07 UTC: "Tan hero, home palette for the rest",
+where the option read "The hero gets their own small palette from the picture you approved, and
+still has green goggles. Other Signal Tower art uses the home palette."
+**Status:** DECIDED, except the palette-swap proposal below. Takes effect once merged to
 develop.
-**Applies to:** the goggle lens of the player character in Signal Tower Blender art, and
-nothing else.
+**Applies to:** the player character in Signal Tower Blender art, and nothing else.
 
 ### The problem
 
-The home palette is locked at 16 colours (T-0105, `docs/design/05-art-direction.md` §3), and
-the asset gate requires exact membership. Its lightest greys are close to the concrete walls,
-so a lens in those colours does not stand out. The repo has no way to record an exception to
-the palette.
+The home palette is locked at 16 colours (T-0105, `docs/design/05-art-direction.md` §3) and has
+no warm notes, so it cannot show the tan coat of the approved hero picture. Its lightest greys
+are close to the concrete walls, so a goggle lens in those colours does not stand out. The asset
+gate requires exact membership of the home palette, and the repo has no way to record another
+palette for one character.
 
 ### Decision
 
-- One extra green is allowed at index 16. The proposed shade is `#7ff0b0`, pending the decision
-  below.
-- Only the player's goggle lens may use it. Any other use, in the player's sheets or in another
-  asset, is a failure.
-- Slots 0 to 15 keep their numbers and colours, and `home_palette.json` stays at 16 slots.
-  Adding the green there would make it legal for every asset, so the exception goes in its own
-  file, which names the colour, the index, the allowed sheets and this entry.
-- A sheet using it names the exception in its provenance, in a field called
-  `palette_exception`.
+- The hero's sheets use their own palette, taken from the approved hero picture, `front_32.png`
+  (sha256 `2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60`). The picture was
+  made with SDXL and the project's style LoRA from a text prompt, with no input image, so it is
+  a generated reference under DL-33.
+- The goggles are green. The decision names no shade.
+- Only the hero's sheets may use this palette, and within them only the goggle lens may use the
+  green.
+- `home_palette.json` stays at 16 slots, unchanged. Adding the hero's colours there would make
+  them legal for every asset, so they go in their own palette file.
+- Each hero sheet records that file and the picture in `palette_source` and `palette_sha256`,
+  and names the lens green and this entry in a field called `palette_exception`.
 
-### Proposed, not decided: the exact shade
+### The palette in the build Dennie was given to play
 
-The proposed shade was picked by eye for the first test character, which was matched to
-`assets/src/character/master_sheets/player_master_sheet_T0336.png`. It has no accepted colour
-reference under DL-33. Claude and Codex recommend a single exception for this shade, subject to
-Dennie's confirmation. Until then, the extra green must come from an accepted reference. This
-proposal does not qualify the original character sheet.
+Recorded as a fact about that build, not as a separate decision on each shade:
 
-### Known conflict: the green can read as "foreign"
+| Index | Use | Colour |
+|---|---|---|
+| 0 | transparent | `#040907` stored, not shown |
+| 1 | darkest lines | `#040907` |
+| 2, 7 | boots | `#382115`, `#523222` |
+| 3 | dark parts | `#2d281c` |
+| 4, 10 | trousers | `#2c2b24`, `#5d5748` |
+| 5, 9, 12, 14 | coat | `#3b3425`, `#5b503a`, `#8e7958`, `#978260` |
+| 6 | gloves | `#473321` |
+| 8, 11, 13 | helmet | `#3e403a`, `#6d6e69`, `#828580` |
+| 15 | goggle lens | `#00b004` |
+
+Every colour is measured from a fixed region of `front_32.png`. The lens green is the median of
+the most vivid pixels in the goggle region. It replaces `#7ff0b0`, the shade picked by eye for
+the first test character, which had no accepted colour reference.
+
+The picture, its workflow and the palette file are not in this repo yet. They must be committed
+with the generator before a hero sheet ships.
+
+### Slot 0 and the palette-swap effect
+
+- The hero's sheets are indexed images with index 0 declared fully transparent, as the
+  transparency gate expects of sprites. The lens is index 15, so the
+  hero needs 16 slots and no index 16.
+- Slots 1 to 15 do not mean the same as in `home_palette.json`. For example, slot 5 is a green
+  there and a coat colour here. The swap shader looks a colour up by index and assumes that an
+  index means the same slot in every asset (P-4). The hero therefore cannot share the home
+  palette's colour strips and needs strips of their own.
+- [proposed, not decided] The lens keeps the same green in every strip used on the hero, so it
+  never changes during a swap.
+
+### Known conflict: some colours can read as "foreign"
 
 `docs/design/05-art-direction.md` §3 and DL-1 use strong colour to mark objects from other
 universes. The home greens have a chroma (highest minus lowest RGB value) of 27 to 43, and
-foreign colours are meant to be clearly above about 45. The proposed lens green measures 113.
-If approved, it will be a deliberate exception to that signal too, and no foreign palette
-should use this green.
-
-### Proposed, not decided: palette swaps
-
-Every palette strip used on the player needs an entry for index 16. The proposal is the same
-green in all of them, so the lens never changes during a swap. Dennie has not confirmed this.
+foreign colours are meant to be clearly above about 45. In the palette above, the lens green
+measures 176, the two lightest coat colours 54 and 55, and the lighter boot colour 48. For the
+hero this is a deliberate exception. No foreign palette should use the lens green.
 
 ### Not decided here
 
-- The lens colour in other levels and worlds, which have their own palettes under DL-33.
+- The hero's colours in other levels and worlds, which have their own palettes under DL-33.
+- The green of the Signal Tower's lamps and tear.
+- What the hero's colours become during a palette swap.
 
-**Touched docs:** none besides this entry. The exception file and the matching gate change
-follow separately.
+**Touched docs:** none besides this entry and DL-33. The hero's palette file and the matching
+gate change follow separately.
