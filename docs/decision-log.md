@@ -2324,3 +2324,60 @@ place of model, prompt and seed.
 
 **Touched docs:** `CREDITS.md` (training photo credits). The matching changes to the asset
 gate, the reference tool, the LoRA manifest check and the other documents follow separately.
+
+---
+
+## DL-34 — One colour outside the home palette: the player's goggle-lens green in the Signal Tower
+
+**Date:** 2026-12-26
+**Raised by:** the Blender pipeline test of 2026-12-25.
+**Decided by:** Dennie, 2026-12-25: the 16-colour palette plus one green for the goggle lens,
+so that the main character is always clearly visible.
+**Status:** DECIDED, except the palette-swap proposal below. In force once merged to develop.
+**Applies to:** the goggle lens of the player character in Signal Tower Blender art, and
+nothing else.
+
+### The problem
+
+The home palette is locked at 16 colours (T-0105, `docs/design/05-art-direction.md` §3), and
+the asset gate requires exact membership. Its lightest greys are close to the concrete walls,
+so a lens in those colours does not stand out. The repo has no way to record an exception to
+the palette.
+
+### Decision
+
+- One extra colour is allowed: `#7ff0b0`, at index 16.
+- Only the player's goggle lens may use it. Any other use, in the player's sheets or in another
+  asset, is a failure.
+- Slots 0 to 15 keep their numbers and colours, and `home_palette.json` stays at 16 slots.
+  Adding the green there would make it legal for every asset, so the exception goes in its own
+  file, which names the colour, the index, the allowed sheets and this entry.
+- A sheet using it names the exception in its provenance, in a field called
+  `palette_exception`.
+
+### Where the shade comes from
+
+The shade was first picked by eye for the first test character, which was matched to
+`assets/src/character/master_sheets/player_master_sheet_T0336.png`. DL-33 asks for colours from
+an accepted reference, and this one has none. This entry records the colour as Dennie's choice
+and as a single exception to that rule. It does not make that sheet an accepted reference.
+
+### Known conflict: the green can read as "foreign"
+
+`docs/design/05-art-direction.md` §3 and DL-1 use strong colour to mark objects from other
+universes. The home greens have a chroma (highest minus lowest RGB value) of 27 to 43, and
+foreign colours are meant to be clearly above about 45. The lens green measures 113. The
+player's lens is therefore a deliberate exception to that signal too, and no foreign palette
+should use this green.
+
+### Proposed, not decided: palette swaps
+
+Every palette strip used on the player needs an entry for index 16. The proposal is the same
+green in all of them, so the lens never changes during a swap. Dennie has not confirmed this.
+
+### Not decided here
+
+- The lens colour in other levels and worlds, which have their own palettes under DL-33.
+
+**Touched docs:** none besides this entry. The exception file and the matching gate change
+follow separately.
