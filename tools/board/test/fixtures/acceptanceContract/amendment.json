@@ -1,0 +1,10 @@
+{
+  "id": "AM-3a1f0c9e",
+  "seq": 1,
+  "by": "dennie-seth",
+  "at": "2026-10-10T08:00:00.000Z",
+  "fromVersion": 1,
+  "added": ["the fix criterion"],
+  "removed": ["the defective criterion"],
+  "status": "pending"
+}
