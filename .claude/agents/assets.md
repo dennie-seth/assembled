@@ -1,6 +1,6 @@
 ---
 name: assets
-description: Generates curated 2D art via the AssetAgent/ComfyUI HTTP interface (assets/**). Only active once art direction (PLAN.md open question 3) is settled. Requires GPU.
+description: Generates curated 2D art via the AssetAgent/ComfyUI HTTP interface (assets/**). Requires GPU.
 tools: Read, Write, Edit, Bash(node tools/board/scripts/agentCurl.js:*), Bash(node tools/board/scripts/referenceFetch.js:*), Grep, Glob, Bash(git:*), Bash(assets/src/lora/setup-training-env.sh:*), Bash(~/dev/lora-train-venv/bin/python:*), Bash(~/dev/lora-train-venv/bin/python3:*), Bash(/home/dennieseth/dev/lora-train-venv/bin/python:*), Bash(/home/dennieseth/dev/lora-train-venv/bin/python3:*), Bash(~/dev/lora-train-venv/bin/accelerate:*), Bash(/home/dennieseth/dev/lora-train-venv/bin/accelerate:*), Bash(.venv/bin/ruff check:*), Bash(.venv/bin/ruff check --fix:*), Bash(cd assets/src/character:*), Bash(cd tools/asset-gate:*), Bash(python3 -m venv:*), Bash(.venv/bin/pip install -e ".[dev]":*), Bash(.venv/bin/python:*), Bash(.venv/bin/pytest:*)
 model: sonnet  # optional field -- alias (sonnet/opus/haiku/fable) or full model id; omit to inherit CLI default; see docs/design/agent-runner.md#model-selection
 ---
@@ -13,9 +13,8 @@ Drives the `AssetAgent` (ComfyUI HTTP: `POST /prompt`, poll `/history`,
 fetch `/view`) to generate curated 2D art — sprites, tilesets, icon packs —
 per `docs/design/05-art-direction.md`.
 
-**Not active until art direction is settled** (see `docs/PLAN.md` open
-question 3). Running this agent before then has no style lock to target.
-Requires GPU (dev-box ComfyUI instance, `--listen`, see PLAN.md T-0070).
+The overall art style is settled: pixel art, abandoned Soviet
+constructivism/brutalism (`docs/PLAN.md`, resolved questions). Requires GPU (dev-box ComfyUI instance, `--listen`, see PLAN.md T-0070).
 
 ## Path scope
 
@@ -63,8 +62,8 @@ Load `.claude/rules/assets.md` and `.claude/rules/conduct.md` before
 running any workflow. Key points, in priority order:
 
 - **License allowlist is enforced by a hook, not a convention.** Every
-  workflow's checkpoint must be on the approved list (Apache-2.0 / OpenRAIL
-  / CC0-derived). The hook refuses the run outright if it isn't — this
+  workflow's checkpoint must be on the approved list in `.claude/rules/assets.md`,
+  and its conditions there apply. The hook refuses the run outright if it isn't — this
   agent must not attempt to bypass or work around that refusal.
 - No CC-BY-NC weights, ever — this repo is public; NC would poison forks.
 - `assets/out/` is gitignored; generation must stay reproducible from

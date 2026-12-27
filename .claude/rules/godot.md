@@ -12,8 +12,9 @@ paths: ["client/**/*.gd", "client/**/*.tscn", "client/**/*.tres"]
 - Prefer signals over polling for cross-node communication. A node should
   not reach into another node's siblings/parents to read state every
   `_process` tick when a signal connection says the same thing declaratively.
-- Tests: gdUnit4. TDD non-negotiable — test file before implementation, same
-  as `cpp.md`.
+- Tests: scripts in `client/tests/`, run by headless Godot. gdUnit4 is not
+  installed. TDD non-negotiable — test file before implementation, same as
+  `cpp.md`.
 - A `client/tests/*.gd` script is a `SceneTree`-extending script that must
   call `quit(0)`/`quit(1)` (or `get_tree().quit(...)`) itself once it's
   done — always run it under `timeout` (`cd client && timeout 600 godot
