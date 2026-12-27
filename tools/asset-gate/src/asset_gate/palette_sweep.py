@@ -8,7 +8,10 @@ Checks every PNG under a root (normally ``assets/final``):
   must match the register; ``palette_status`` must be ``final``; every visible
   pixel must be a palette colour (indexed or not, any number of colours);
   an exception colour is legal only when the record's ``palette_exception``
-  names it as the register has it. Indexed sheets also get slot meaning
+  names it as the register has it (DL-35's green is allowed only unindexed, and
+  only after the record's colour, uses, status, entry and index all pass; the
+  sweep trusts the record on what uses the green: it cannot see that). Indexed
+  sheets also get slot meaning
   (index N resolves to slot N's colour); for sheets that are not indexed it is
   reported as "not checked", never as passed. Entries with ``transparent_slot0``
   (the hero) must be indexed with slot 0 fully transparent.
@@ -42,7 +45,6 @@ from asset_gate.palette_register import REGISTER, PaletteEntry
 from asset_gate.result import CheckResult
 
 CHECK_NAME = "palette_sweep"
-UNDECIDED_GREEN = "#7ff0b0"
 _HEX = re.compile(r"#[0-9a-f]{6}")
 NOT_CLAIMED = "P-4 between palettes and palette swaps are not checked"
 
@@ -134,26 +136,60 @@ def _slot0_alpha(image: Image.Image) -> int:
 # ------------------------------------------------------------------ exception
 
 
+def _use_problems(use: Any, reg: dict) -> list[str]:
+    """Problems with the ``use`` of an exception.
+
+    The sweep trusts the record on what uses the colour: it cannot see that.
+    It only checks the words against the register. A register entry with
+    ``uses`` takes one or more of them, separated by commas (letter case and
+    spaces around each use do not matter); one with ``use`` takes exactly that.
+    """
+    if "uses" not in reg:
+        if not isinstance(use, str) or use.strip().casefold() != str(reg["use"]).strip().casefold():
+            return [f"palette_exception use is {use!r}, the register has {reg['use']!r}"]
+        return []
+    allowed = [u.casefold() for u in reg["uses"]]
+    if not isinstance(use, str):
+        return [f"palette_exception use is {use!r}, it must be text naming {', '.join(allowed)}"]
+    parts = [x.strip().casefold() for x in use.split(",")]
+    named = [x for x in parts if x]
+    out: list[str] = []
+    if len(named) != len(parts):
+        out.append(f"palette_exception use {use!r} has an empty part")
+    out.extend(
+        f"palette_exception use {x!r} is not one of {', '.join(allowed)}"
+        for x in dict.fromkeys(named)
+        if x not in allowed
+    )
+    out.extend(
+        f"palette_exception use {x!r} is named more than once"
+        for x in dict.fromkeys(named)
+        if named.count(x) > 1
+    )
+    return out
+
+
 def _exception_problems(
     ex: Any, entry: PaletteEntry, shown: set[Rgb], is_indexed: bool
-) -> list[str]:
+) -> tuple[list[str], str | None]:
+    """(problems, the exception colour this record may show).
+
+    The colour is returned only when every check passed, so a record that
+    gets anything wrong opens no colour.
+    """
     registered = {x["colour"].lower(): x for x in entry.exceptions}
     shown_exc = [c for c in registered if _rgb(c) in shown]
     if ex is None:
-        return [f"{c} is shown but palette_exception is null" for c in shown_exc]
+        return [f"{c} is shown but palette_exception is null" for c in shown_exc], None
     if not isinstance(ex, dict):
-        return ["palette_exception must be an object or null"]
+        return ["palette_exception must be an object or null"], None
     colour = ex.get("colour")
     c = colour.strip().lower() if isinstance(colour, str) else None
-    if c == UNDECIDED_GREEN:
-        return [f"{UNDECIDED_GREEN} is undecided (DL-33, DL-34) and is refused in every case"]
     if c is None or not _HEX.fullmatch(c) or c not in registered:
-        return [f"palette_exception colour {colour!r} is not an exception the register allows"]
+        msg = f"palette_exception colour {colour!r} is not an exception the register allows"
+        return [msg], None
     reg = registered[c]
-    out = []
-    use = ex.get("use")
-    if not isinstance(use, str) or use.strip().casefold() != str(reg["use"]).strip().casefold():
-        out.append(f"palette_exception use is {use!r}, the register has {reg['use']!r}")
+    out = _use_problems(ex.get("use"), reg)
     if ex.get("status") != reg["status"]:
         out.append(f"palette_exception status is {ex.get('status')!r}, must be {reg['status']!r}")
     if ex.get("allowed_by") != reg["allowed_by"]:
@@ -167,7 +203,9 @@ def _exception_problems(
         out.append(f"palette_exception index is {idx!r}, must be {want_index!r} here")
     if _rgb(c) not in shown:
         out.append(f"palette_exception names {c}, which the image does not show")
-    return out
+    elif is_indexed and reg["index"] is None:
+        out.append(f"{c} is not allowed in an indexed picture")
+    return out, (None if out else c)
 
 
 # ----------------------------------------------------------- blender sheet
@@ -236,7 +274,13 @@ def check_blender_palette(
         problems.append(f"{entry.name} sheets must be indexed (mode P), this is {image.mode}")
     rgba, mask = _visible(image)
     shown = _colours(rgba, mask)
-    outside = sorted(_hex(c) for c in shown - allowed)
+    exc_problems, opened = (
+        _exception_problems(rec.get("palette_exception"), entry, shown, indexed)
+        if "palette_exception" in rec
+        else ([], None)
+    )
+    # An exception colour is allowed only once every check on it has passed.
+    outside = sorted(_hex(c) for c in shown - allowed - ({_rgb(opened)} if opened else set()))
     if outside:
         problems.append(f"colours outside the {entry.name} palette: {', '.join(outside[:8])}")
 
@@ -265,11 +309,7 @@ def check_blender_palette(
     else:
         extra = "; slot meaning not checked (image is not indexed)"
 
-    problems.extend(
-        _exception_problems(rec.get("palette_exception"), entry, shown, indexed)
-        if "palette_exception" in rec
-        else []
-    )
+    problems.extend(exc_problems)
     return result(extra)
 
 
