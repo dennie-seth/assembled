@@ -135,9 +135,21 @@ def valid_record() -> dict:
     }
 
 
+def layout_drawing_input() -> dict:
+    """The layout drawing (with its script) the material sheet was made from."""
+    drawing = {
+        "kind": "drawing",
+        "path": "assets/src/draw/layout.png",
+        "sha256": h("6"),
+        "script": "tools/draw.py",
+        "based_on": [],
+    }
+    return {"sha256": h("6"), "workflow_input": "layout.png", "record": drawing}
+
+
 def with_material(rec: dict) -> dict:
     """The valid record's second generated reference is the material sheet."""
-    rec["generated_references"][1] = gen_ref("m", None)
+    rec["generated_references"][1] = gen_ref("m", None, [layout_drawing_input()])
     rec["generated_references"][1]["sha256"] = MATERIAL
     return rec
 
@@ -228,7 +240,7 @@ def test_valid_empty_lists_and_nulls(rec):
     rec["scripts"] = []
     rec["seeds"] = []
     rec["direct_references"] = []
-    rec["generated_references"] = [gen_ref("m", None)]
+    rec["generated_references"] = [gen_ref("m", None, [layout_drawing_input()])]
     rec["generated_references"][0]["sha256"] = MATERIAL
     rec["lora_training"] = []
     rec["project_drawings"] = []
@@ -236,7 +248,7 @@ def test_valid_empty_lists_and_nulls(rec):
     rec["palette_exception"] = None
     rec["run_id"] = None
     rec["generated_references"][0]["other_models"] = []
-    rec["generated_references"][0]["input_images"] = []
+    rec["note"] = "no motion, no exception, no board run"
     passes(rec)
 
 
@@ -764,14 +776,25 @@ def test_non_dict_record_fails_without_crashing(bad):
     assert not check_provenance_model_hash(bad).passed
 
 
-def test_existing_sidecars_are_not_blender_records():
+def _plain_model_hash_verdict(prov) -> bool:
+    """The pre-T-0476 rule, restated independently: a JSON object with a
+    non-empty ``model_hash``."""
+    return isinstance(prov, dict) and bool(prov.get("model_hash"))
+
+
+def test_committed_non_blender_sidecars_get_the_plain_model_hash_result():
     assets = Path(__file__).resolve().parents[3] / "assets"
     if not assets.is_dir():
         pytest.skip("assets/ not present")
     files = sorted(assets.rglob("*.provenance.json"))
     assert files
     for f in files:
-        assert not is_blender_record(json.loads(f.read_text())), f
+        prov = json.loads(f.read_text())
+        if is_blender_record(prov):
+            continue  # a committed Blender record is judged by the Blender check
+        res = check_provenance_model_hash(prov)
+        assert res.check == "provenance_model_hash", f
+        assert res.passed == _plain_model_hash_verdict(prov), f
 
 
 # ------------------------------------------------------------------------- sweep
@@ -854,3 +877,384 @@ def test_cli_provenance_sweep_uses_blender_check(tmp_path, rec, capsys):
     del rec["origin"]
     write(tmp_path, "final/a.provenance.json", rec)
     assert cli.main(["provenance-sweep", str(tmp_path)]) != 0
+
+
+# ============================================================== fix round 1 (T-0476)
+
+SIDE_PALETTE = "assets/final/palette/home_palette.json"
+
+
+def _drawing_record(sha: str, based_on=None, **extra) -> dict:
+    d = {"kind": "drawing", "path": "assets/src/draw/x.png", "sha256": sha,
+         "author": "Dennie", "based_on": based_on if based_on is not None else []}
+    d.update(extra)
+    return d
+
+
+# ---- item 2: the material sheet cannot get round its exception ------------------
+
+
+def test_material_sheet_in_project_drawings_fails(rec):
+    rec["project_drawings"].append(_drawing_record(MATERIAL))
+    fails(rec, "project_drawings[1]")
+
+
+def test_material_sheet_as_drawing_input_fails(rec):
+    rec["generated_references"][0]["input_images"].append(
+        {"sha256": MATERIAL, "workflow_input": "m.png", "record": _drawing_record(MATERIAL)})
+    fails(rec, "input_images[3]")
+
+
+def test_material_sheet_given_a_lora_fails(rec):
+    rec["generated_references"][1]["lora"] = {"path": "loras/2.safetensors", "sha256": h("2")}
+    fails(rec, "generated_references[1].lora")
+
+
+@pytest.mark.parametrize(
+    "path", ["assets/impostor/home_palette.json", "assets/final/palette/home_palette.JSON",
+             "final/palette/home_palette.json", "assets/final/palette/other.json",
+             "/assets/final/palette/home_palette.json"],
+)
+def test_material_sheet_with_home_palette_at_another_path_fails(rec, path):
+    rec["palette_source"]["file"] = path
+    fails(rec, "palette_source.file")
+
+
+def test_material_sheet_with_the_exact_home_palette_passes(rec):
+    assert rec["palette_source"]["file"] == SIDE_PALETTE
+    passes(rec)
+
+
+def test_material_sheet_needs_signal_tower_world_on_palette_source(rec):
+    rec["palette_source"]["world"] = "Other Tower"
+    fails(rec, "palette_source.world")
+
+
+def test_material_sheet_not_the_palette_source_fails(rec):
+    rec["palette_source"]["taken_from"] = h("a")
+    fails(rec, "generated_references[1].sha256")
+
+
+def test_material_sheet_with_no_layout_input_fails(rec):
+    rec["generated_references"][1]["input_images"] = []
+    fails(rec, "generated_references[1].input_images")
+
+
+def test_material_sheet_input_must_be_a_drawing_with_a_script(rec):
+    img = rec["generated_references"][1]["input_images"][0]
+    del img["record"]["script"]
+    img["record"]["author"] = "Dennie"
+    fails(rec, "generated_references[1].input_images")
+    rec = with_material(valid_record())
+    rec["generated_references"][1]["input_images"] = [
+        {"sha256": h("a"), "workflow_input": "p.png", "record": {"kind": "picture", "sha256": h("a")}}]
+    fails(rec, "generated_references[1].input_images")
+
+
+def test_material_sheet_recognised_by_hash_among_other_references(rec):
+    rec["generated_references"].append(with_material(valid_record())["generated_references"][1])
+    rec["generated_references"][2]["lora"] = {"path": "l.safetensors", "sha256": h("2")}
+    fails(rec, "generated_references[2].lora")
+
+
+# ---- item 3: picture self-containment and shape --------------------------------
+
+
+def test_drawing_based_on_itself_through_a_picture_fails(rec):
+    rec["direct_references"].append(
+        {"source_url": "u", "license": "MIT", "license_text_path": "p", "sha256": h("6")})
+    rec["project_drawings"][0]["based_on"] = [
+        {"sha256": h("6"), "record": {"kind": "picture", "sha256": h("6")}}]
+    reason = fails(rec, "project_drawings[0].based_on[0]")
+    assert "contain" in reason
+
+
+def test_generated_image_containing_itself_through_a_picture_fails(rec):
+    rec["direct_references"].append(
+        {"source_url": "u", "license": "MIT", "license_text_path": "p", "sha256": h("1")})
+    rec["generated_references"][0]["input_images"].append(
+        {"sha256": h("1"), "workflow_input": "s.png", "record": {"kind": "picture", "sha256": h("1")}})
+    assert "contain" in fails(rec, "generated_references[0].input_images[3]")
+
+
+@pytest.mark.parametrize("key,value", [("license", "CC-BY-NC"), ("path", "x.png"), ("note", "n"),
+                                       ("source_url", "https://x.test")])
+def test_picture_record_holds_only_kind_and_sha256(rec, key, value):
+    pic = rec["generated_references"][0]["input_images"][2]["record"]
+    pic[key] = value
+    fails(rec, f"generated_references[0].input_images[2].record.{key}")
+
+
+def test_picture_under_a_drawing_holds_only_kind_and_sha256(rec):
+    rec["project_drawings"][0]["based_on"][0]["record"]["license"] = "CC-BY-NC"
+    fails(rec, "project_drawings[0].based_on[0].record.license")
+
+
+# ---- item 4: asset class from the real file name -------------------------------
+
+
+def _write_final(tmp_path, rel: str, data) -> Path:
+    p = tmp_path / "assets" / "final" / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data))
+    return p
+
+
+def test_cli_single_character_file_needs_the_character_fields(tmp_path, rec):
+    from asset_gate import cli
+
+    p = _write_final(tmp_path, "character/w.provenance.json", rec)
+    assert cli.main(["provenance-model-hash", str(p)]) != 0
+    p = _write_final(tmp_path, "character/w.provenance.json", with_char(rec))
+    assert cli.main(["provenance-model-hash", str(p)]) == 0
+
+
+def test_cli_path_flag_cannot_override_the_real_character_location(tmp_path, rec):
+    from asset_gate import cli
+
+    p = _write_final(tmp_path, "character/w.provenance.json", rec)
+    assert cli.main(["provenance-model-hash", str(p), "--path", "props/w.provenance.json"]) != 0
+
+
+def test_cli_path_flag_cannot_make_a_prop_a_character(tmp_path, rec):
+    from asset_gate import cli
+
+    p = _write_final(tmp_path, "props/w.provenance.json", rec)
+    assert cli.main(["provenance-model-hash", str(p), "--path", "character/w.provenance.json"]) == 0
+
+
+def test_cli_path_flag_still_used_outside_assets_final(tmp_path, rec):
+    from asset_gate import cli
+
+    p = tmp_path / "w.provenance.json"
+    p.write_text(json.dumps(rec))
+    assert cli.main(["provenance-model-hash", str(p)]) == 0
+    assert cli.main(["provenance-model-hash", str(p), "--path", "character/w.provenance.json"]) != 0
+
+
+# ---- item 5: motion_class needs a motion_source ---------------------------------
+
+
+def test_motion_class_with_null_motion_source_fails(rec):
+    with_char(rec)
+    rec["motion_source"] = None
+    rec["note"] = "no motion source"
+    fails(rec, "motion_source")
+
+
+def test_motion_class_with_a_motion_source_passes(rec):
+    passes(with_char(rec))
+
+
+def test_null_motion_class_with_null_motion_source_passes(rec):
+    rec["motion_class"] = None
+    rec["motion_source"] = None
+    rec["note"] = "no motion"
+    passes(rec)
+
+
+# ---- item 6: baseline -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("data", [[], ["a"], "text", 5, None])
+def test_baseline_never_excuses_a_non_object_sidecar(tmp_path, data):
+    write(tmp_path, "final/x.provenance.json", data)
+    baseline = frozenset({"final/x.provenance.json"})
+    (res,) = sweep_provenance_model_hash(tmp_path, baseline=baseline)
+    assert not res.passed
+    assert not res.details.get("baseline_exempt")
+
+
+@pytest.mark.parametrize("breakage", ["missing", "null"])
+def test_baseline_never_excuses_a_blender_record_even_without_model_hash(tmp_path, rec, breakage):
+    del rec["generator"]
+    if breakage == "null":
+        rec["model_hash"] = None
+    write(tmp_path, "final/x.provenance.json", rec)
+    baseline = frozenset({"final/x.provenance.json"})
+    (res,) = sweep_provenance_model_hash(tmp_path, baseline=baseline)
+    assert not res.passed and "generator" in res.reason
+    assert not res.details.get("baseline_exempt")
+
+
+def test_baseline_excuses_missing_or_null_model_hash_in_an_object(tmp_path):
+    write(tmp_path, "final/a.provenance.json", {"model": "m"})
+    write(tmp_path, "final/b.provenance.json", {"model_hash": None})
+    baseline = frozenset({"final/a.provenance.json", "final/b.provenance.json"})
+    results = sweep_provenance_model_hash(tmp_path, baseline=baseline)
+    assert len(results) == 2 and all(r.passed and r.details["baseline_exempt"] for r in results)
+
+
+# ---- item 7: palette taken_from may be a project drawing -----------------------
+
+
+def test_palette_taken_from_a_listed_project_drawing_is_accepted(rec):
+    rec["palette_source"]["taken_from"] = h("6")
+    rec["generated_references"] = [rec["generated_references"][0]]
+    r = check_blender_provenance(rec)
+    assert "palette_source.taken_from" not in r.reason
+
+
+def test_palette_taken_from_an_unlisted_hash_still_fails(rec):
+    rec["palette_source"]["taken_from"] = h("9")
+    fails(rec, "palette_source.taken_from")
+
+
+# ---- item 8: routing rule -------------------------------------------------------
+
+
+@pytest.mark.parametrize("with_hash", [True, False])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"origin": "blender 5.1"},
+        {"origin": "blender-render"},
+        {"origin": ["blender"]},
+        {"origin": {"tool": "blender"}},
+        {"origin": None},
+        {"origin": 5},
+        {"origin": "My BLENDER export"},
+        {"Blender_version": "4.2"},
+        {"BLENDER_build_hash": "x"},
+        {"origin": "blended"},  # one letter from "blender": refused on purpose
+        {"origin": "blendr"},
+        {"origin": "blenders"},
+        {"origin": "blnder"},
+        {"origin": "blendre"},  # swapped letters
+        {"origin": "bleender"},
+        {"origin": "  BlEnDeR "},
+    ],
+)
+def test_routing_sends_these_to_the_blender_check(extra, with_hash):
+    prov = {"model": "m", **extra}
+    if with_hash:
+        prov["model_hash"] = h("a")
+    assert is_blender_record(prov), extra
+    res = check_provenance_model_hash(prov)
+    assert not res.passed and res.check == "provenance_blender", extra
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"origin": "blend"}, {"origin": "diffusion"}, {"origin": "render"}, {"origin": ""},
+     {"origin": "bl"}, {"origin": "blandar"}, {"blender": "x"}, {"my_blender_version": "1"},
+     {"origin": "comfyui"}, {}],
+)
+def test_routing_leaves_everything_else_on_the_old_check(extra):
+    prov = {"model_hash": h("a"), **extra}
+    assert not is_blender_record(prov), extra
+    res = check_provenance_model_hash(prov)
+    assert res.passed and res.check == "provenance_model_hash"
+
+
+def test_only_exact_blender_origin_can_pass_the_blender_check(rec):
+    passes(rec)
+    for origin in ("Blender", " blender", "blender ", "blendr", "blended"):
+        rec["origin"] = origin
+        fails(rec, "origin")
+    rec["origin"] = "blender"
+    passes(rec)
+
+
+def test_routing_rule_is_in_the_docstring():
+    doc = is_blender_record.__doc__
+    for needle in ("blender_", "not a string", "contains", "one added, missing, wrong or swapped",
+                   "blend", "blended"):
+        assert needle in doc, needle
+
+
+# ---- item 9: depth limit --------------------------------------------------------
+
+
+def _chain(levels: int) -> dict:
+    """A generated reference nested *levels* deep (the reference itself is level 1)."""
+    node = gen_ref("c", "5")
+    node["sha256"] = f"{levels:064x}"
+    node["kind"] = "generated"
+    for i in range(levels - 1, 0, -1):
+        parent = gen_ref("c", "2" if i == 1 else "5", [])
+        parent["sha256"] = f"{i:064x}"
+        parent["kind"] = "generated"
+        parent["input_images"] = [
+            {"sha256": node["sha256"], "workflow_input": "i.png", "record": node}]
+        node = parent
+    return node
+
+
+def test_depth_limit_is_documented():
+    import asset_gate.blender_provenance as mod
+
+    assert mod.MAX_DEPTH == 32
+    assert "32" in mod.__doc__
+
+
+def test_chain_of_32_levels_passes(rec):
+    rec["generated_references"][0] = _chain(32)
+    passes(rec)
+
+
+def test_chain_of_33_levels_fails_with_a_clear_reason(rec):
+    rec["generated_references"][0] = _chain(33)
+    reason = fails(rec, "deeper than 32 levels")
+    assert "input_images" in reason
+
+
+def test_drawing_chain_is_held_to_the_same_limit(rec):
+    node = _drawing_record(h("e"))
+    for i in range(31):
+        node = _drawing_record(f"{i + 100:064x}", [{"sha256": node["sha256"], "record": node}])
+    rec["project_drawings"] = [node]  # 32 levels
+    passes(rec)
+    top = _drawing_record(h("f"), [{"sha256": node["sha256"], "record": node}])
+    rec["project_drawings"] = [top]
+    fails(rec, "deeper than 32 levels")
+
+
+# ---- item 10: invalid JSON ------------------------------------------------------
+
+
+def test_sweep_invalid_json_is_a_failed_check_naming_the_file(tmp_path):
+    p = tmp_path / "final" / "bad.provenance.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("{not json")
+    write(tmp_path, "final/ok.provenance.json", {"model_hash": h("a")})
+    results = sweep_provenance_model_hash(tmp_path)
+    bad = [r for r in results if not r.passed]
+    assert len(bad) == 1 and "final/bad.provenance.json" in bad[0].reason
+    assert "JSON" in bad[0].reason
+    assert any(r.passed for r in results)
+
+
+def test_sweep_invalid_json_is_not_excused_by_baseline(tmp_path):
+    p = tmp_path / "final" / "bad.provenance.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("")
+    (res,) = sweep_provenance_model_hash(tmp_path, baseline=frozenset({"final/bad.provenance.json"}))
+    assert not res.passed and not res.details.get("baseline_exempt")
+
+
+def test_sweep_non_utf8_file_is_a_failed_check(tmp_path):
+    p = tmp_path / "final" / "bad.provenance.json"
+    p.parent.mkdir(parents=True)
+    p.write_bytes(b"\xff\xfe\x00{")
+    (res,) = sweep_provenance_model_hash(tmp_path)
+    assert not res.passed and "bad.provenance.json" in res.reason
+
+
+def test_cli_single_invalid_json_is_a_failed_check_naming_the_file(tmp_path, capsys):
+    from asset_gate import cli
+
+    p = tmp_path / "broken.provenance.json"
+    p.write_text("{nope")
+    assert cli.main(["provenance-model-hash", str(p)]) == 1
+    assert "broken.provenance.json" in capsys.readouterr().out
+
+
+def test_cli_sweep_invalid_json_exits_nonzero(tmp_path, capsys):
+    from asset_gate import cli
+
+    p = tmp_path / "final" / "broken.provenance.json"
+    p.parent.mkdir(parents=True)
+    p.write_text("{nope")
+    assert cli.main(["provenance-sweep", str(tmp_path)]) == 1
+    assert "broken.provenance.json" in capsys.readouterr().out
