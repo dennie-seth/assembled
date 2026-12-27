@@ -140,5 +140,6 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
 - Full plan, phase breakdown, data model, API shape: [docs/PLAN.md](docs/PLAN.md)
 - Branching + binary asset policy: [docs/branching.md](docs/branching.md)
 - Design docs index: [docs/DESIGN.md](docs/DESIGN.md)
+- Merge rule and quiet hours, in force: [docs/design/working-agreement.md](docs/design/working-agreement.md)
 - Environment inventory (dev machine): [docs/env-inventory.md](docs/env-inventory.md)
 - Path-scoped conventions: `.claude/rules/cpp.md`, `.claude/rules/js.md`, `.claude/rules/assets.md`
