@@ -21,12 +21,13 @@ Neither role can override a failed independent review, weaken a frozen acceptanc
 
 A change merges to `develop` only through a pull request, and only when all hold:
 
-1. it is reviewed by **both Claude and Codex on the exact head SHA**. A new commit needs both reviews again;
+1. it **passes review by both Claude and Codex on the exact head SHA**. A new commit needs both reviews again;
 2. the **required CI checks are green** on that SHA;
-3. **all findings and review threads are resolved**;
-4. there is **no outstanding human gate**.
+3. **all findings and review threads are resolved**.
 
-Claude may then merge without asking Dennie. Work done by the sprint loop must also belong to the **approved sprint scope** and, where the merge deploys, pass integration validation.
+Claude may then merge without asking Dennie. Merging does not settle a card's approval gate; that rule is in `docs/board-invariants.md` §10.
+
+Work done by the sprint loop must also belong to the **approved sprint scope**, have **no outstanding human gate** and, where the merge deploys, pass integration validation.
 
 Everything else stays *review-ready pending the right decision* — reported separately from *delivered*. A change that departs from the plan — altering an architecture or design decision made at planning, or adding unapproved scope — is a planning-session conversation, not something to merge. An architecture decision made at planning stays a planning decision even when the departure is "just technical."
 
