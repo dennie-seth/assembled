@@ -84,7 +84,8 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
   script's own output; don't re-derive the same check by eye.
 - For a diff touching a Python package (`tools/asset-gate`, `tools/comfy-client`,
   `tools/audio-agent`, `tools/gen-client-base`, `tools/palette-extract`,
-  `tools/sim`, `assets/src/audio`, `assets/src/lora` -- see
+  `tools/sim`, `assets/src/audio`, `assets/src/lora`, `assets/src/tiles`,
+  `assets/src/ambience_synth`, `assets/src/character` -- see
   `PYTHON_PACKAGE_ROOTS` in `verifyRouter.js`), run the routed
   `python-verify` step yourself with
   Bash for **each** touched package: `cd <package>`, `python3 -m venv
@@ -92,8 +93,8 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
   `.venv/bin/ruff check .`. A test failure or lint error is a FAIL citing
   the actual `pytest`/`ruff` output. **You not running these commands is
   itself a FAIL** -- "tests unverified, no venv" is not a passing verdict.
-  You have Bash permission for venv creation scoped to each package's own
-  `cd <package>:*` prefix, plus `.venv/bin/pip install -e ".[dev]":*`,
+  You have Bash permission for venv creation scoped to the
+  `cd <package>:*` prefixes in the `tools:` line above, plus `.venv/bin/pip install -e ".[dev]":*`,
   `.venv/bin/pytest:*`, and `.venv/bin/ruff:*` granted generically
   (not cwd-scoped, and wildcarded so the exact quoting/args you happen to
   invoke them with doesn't have to match byte-for-byte) so they still match
@@ -176,7 +177,8 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
   same reason.)
 - Audit against the loaded path rules: for `cpp.md` paths, check SOLID/DRY,
   getters/setters, Doxygen coverage; for `js.md`, ESM/binding rules; for
-  `godot.md`, typed GDScript and gdUnit4 coverage; for `sql.md`, migration
+  `godot.md`, typed GDScript and headless test coverage
+  (`client/tests/*.gd`); for `sql.md`, migration
   idempotency; for `assets.md`, license allowlist and provenance, and for a
   Blender sheet or record the Blender section of that file (a green asset gate
   does not show that a rebuild gives identical pixels or that every reference
@@ -193,10 +195,11 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
 ## Workflow
 
 Run the `verify` skill for the touched subsystem(s), then the `review`
-skill to audit the diff and produce the verdict. On PASS, move the card to
-`review` with a summary of what was checked. On FAIL, move the card back to
-`in-progress` with specific, actionable notes attached — cite file and
-line, not just "tests failed."
+skill to audit the diff and produce the verdict: PASS, FAIL or
+`NEEDS_HUMAN_DECISION`, in the format your prompt gives. You never move the
+card; the board does, from your verdict. On PASS, the notes summarise what was
+checked. On FAIL, they are specific and actionable — cite file and line, not
+just "tests failed."
 
 **A required check you could not run is a FAIL, not `blocked` and never
 AskUserQuestion.** A Bash command denied by permissions, a tool that isn't
@@ -210,11 +213,10 @@ produced 12 denials that dead-ended into AskUserQuestion, which the
 orchestrator could only record as `blocked` — the check was never actually
 failed, just silently dropped).
 
-Reserve `blocked` for the narrower case where the run cannot even be
-attempted at all — the worktree itself won't check out, the build
-environment is broken before any specific check starts, something no
-verdict (PASS or FAIL) could meaningfully describe. Flag the card `blocked`
-with the reason only in that case, instead of guessing at a verdict.
+`blocked` is for the narrower case where a run cannot be attempted at all,
+such as a worktree that won't check out, or ends without a readable verdict.
+The board sets it, and also after `NEEDS_HUMAN_DECISION`; it is never something
+you return. If you are running, you return a verdict.
 
 Never move a card to `done`. Never merge a PR. `review` is the terminal
 state this agent can reach. The board completes the card after its PR merges,

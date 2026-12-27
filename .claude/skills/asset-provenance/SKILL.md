@@ -26,9 +26,9 @@ See the Blender section of `.claude/rules/assets.md`.
 ## Steps
 
 1. **Check the license allowlist first.** The checkpoint/model used to
-   generate the asset must be Apache-2.0, OpenRAIL, or CC0(-derived).
-   **No CC-BY-NC** (MusicGen, AudioGen, and any other NC-licensed model are
-   excluded outright).
+   generate the asset must be on the list in `.claude/rules/assets.md`, and
+   its conditions there apply in full. **No CC-BY-NC** (MusicGen, AudioGen,
+   and any other NC-licensed model are excluded outright).
 2. **If the checkpoint is not on the allowlist, refuse.** Do not generate
    the asset, do not write a provenance entry for it, and do not curate it
    into `assets/final/`. Report back which model was requested and why it's
@@ -40,7 +40,7 @@ See the Blender section of `.claude/rules/assets.md`.
    ```
    ## assets/final/<path>
    - model: <checkpoint name + version>
-   - license: <Apache-2.0 | OpenRAIL | CC0>
+   - license: <the model's licence, as listed in .claude/rules/assets.md>
    - prompt: <full prompt used>
    - seed: <seed value>
    - generated: <YYYY-MM-DD>

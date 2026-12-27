@@ -17,12 +17,12 @@ that wastes time and produces a verdict about code nobody changed.
 
    | Paths | Command |
    |---|---|
-   | `tools/**` | `npm test` (Vitest) + `npx eslint .` in `tools/board` |
+   | `tools/board/**` | `cd tools/board && npx vitest run && npx eslint .` |
    | `tasks/**` (planner backlog changes) | `node tools/board/scripts/validateBacklog.js` (or `npm run validate:backlog` from `tools/board`) — validates the whole backlog as a set, not just the changed files |
-   | A Python package (dir containing `pyproject.toml`: `tools/asset-gate`, `tools/comfy-client`, `tools/audio-agent`, `tools/gen-client-base`, `tools/palette-extract`, `tools/sim`, `assets/src/audio`, `assets/src/lora`) | from that package's directory: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/pytest && .venv/bin/ruff check --fix . && .venv/bin/ruff check .` — **must actually be run**; a test failure or lint error is a FAIL, and not running it at all is also a FAIL, never an "unverified" pass |
+   | A Python package (dir containing `pyproject.toml`: `tools/asset-gate`, `tools/comfy-client`, `tools/audio-agent`, `tools/gen-client-base`, `tools/palette-extract`, `tools/sim`, `assets/src/audio`, `assets/src/lora`, `assets/src/tiles`, `assets/src/ambience_synth`, `assets/src/character`) | from that package's directory: `python3 -m venv .venv && .venv/bin/pip install -e ".[dev]" && .venv/bin/pytest && .venv/bin/ruff check .` — the lint here only reads; an implementer runs auto-fixes earlier, before committing (`.claude/rules/python.md`). The command **must actually be run**; a test failure or lint error is a FAIL, and not running it at all is also a FAIL, never an "unverified" pass |
    | `server/**`, `shared/**` (C++ side) | Code-enforced via `verifyRouter.js`'s `server-db-verify` route: bring up the compose Postgres, export `DATABASE_URL`, a from-scratch `cmake` configure+build (so `doctest_discover_tests`' build-time skip check actually sees `DATABASE_URL`), confirm all three DB-gated tests registered with `ctest -N`, then `ctest --test-dir build --output-on-failure` -- a DB-gated test that skips or never registers is a **FAIL**, not an unverified pass (the T-0043 gap: skipped locally, passed review, 10/22 failed in CI against live Postgres). Also `clang-format --dry-run --Werror` on changed files. |
    | `client/**` (GDExtension C++) | `scons` + `clang-format --dry-run --Werror` on changed files |
-   | `client/**` (`.gd`/`.tscn`) | `godot --headless` gdUnit4 test run. For any changed `client/tests/*.gd` file specifically, this is code-enforced via `verifyRouter.js`'s `client-godot-verify` route: `cd client && timeout 600 godot --headless --script tests/<file>.gd` — **always timeout-wrapped, never bare**. A test that never calls `get_tree().quit()` hangs indefinitely otherwise (T-0185); `timeout` killing the run is itself a FAIL, not an unverified pass. |
+   | `client/**` (`.gd`/`.tscn`) | Headless Godot test scripts under `client/tests/`; gdUnit4 is not installed. For any changed `client/tests/*.gd` file specifically, this is code-enforced via `verifyRouter.js`'s `client-godot-verify` route: `cd client && timeout 600 godot --headless --script tests/<file>.gd` — **always timeout-wrapped, never bare**. A test that never calls `get_tree().quit()` hangs indefinitely otherwise (T-0185); `timeout` killing the run is itself a FAIL, not an unverified pass. |
    | `server/**/migrations/**` | apply `up` then `down` then `up` again against a throwaway `docker compose` Postgres — must be idempotent and error-free |
 
    A diff touching more than one of `tasks/**`, `tools/board/**`, a Python
@@ -38,6 +38,7 @@ that wastes time and produces a verdict about code nobody changed.
    (in the `review` skill) needs the actual failure text, not "tests
    failed."
 4. Report **green** (all commands exited 0) or **red** (any command
-   failed), with the command output attached. If a command errors before
-   even running (missing dependency, build environment broken), report that
-   distinctly — it's grounds for `blocked`, not a normal red.
+   failed or could not run), with the command output attached. If a command
+   could not even start (denied, missing dependency, build environment
+   broken), say so and name what was missing. For the reviewer that is a
+   FAIL, never `blocked`.
