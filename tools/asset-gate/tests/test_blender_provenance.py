@@ -5,6 +5,8 @@ A Blender record has ``origin == "blender"`` and carries no made-up top-level
 and no file named by a record is read or hashed (that is the next card).
 """
 
+# ruff: noqa: E501  -- fixture records are clearer on one line each
+
 from __future__ import annotations
 
 import copy

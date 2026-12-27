@@ -381,7 +381,7 @@ def _check_drawing(
         if _is_text(v):
             named = True
         else:
-            c.err(_join(path, key), "must be a non-empty string (or absent/null if the other is set)")
+            c.err(_join(path, key), "must be a non-empty string (or absent/null)")
     if not named:
         c.err(_join(path, "author"), "author or script is required (neither is set)")
         c.err(_join(path, "script"), "author or script is required (neither is set)")
@@ -490,7 +490,7 @@ def _check_palette(c: _Ctx, rec: dict) -> None:
         taken = _sha(c, ps, "taken_from", "palette_source")
         _text(c, ps, "world", "palette_source")
         if taken and taken not in c.direct_shas | c.top_generated_shas:
-            c.err("palette_source.taken_from", "is not the sha256 of a reference listed in the record")
+            c.err("palette_source.taken_from", "is not the sha256 of a listed reference")
     st = _obj(c, rec, "palette_status", "")
     if st is not None:
         v, p = _get(c, st, "status", "palette_status")
