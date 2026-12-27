@@ -27,7 +27,10 @@ import {
   approvalVerdict,
   isAgentActor,
   isApprovalMarker,
+  isNamelessActor,
+  namelessActorMessage,
   needsApproval,
+  requiresApproval,
   resolveAuthor,
   resolveHumanActor,
   ApprovalRequiredError,
@@ -603,14 +606,46 @@ async function applyApprovalGateToPatch({ store, id, body, actor }) {
     );
   }
 
-  if (body.status !== "done") return;
+  const movesToTerminal = body.status === "done" || body.status === "retired";
+  const touchesGate = REQUIRES_APPROVAL_FIELD in body;
+  if (!movesToTerminal && !touchesGate) return;
 
   const task = await store.get(id);
   // A missing card is store.update's 404 to report, not this gate's -- fall through untouched.
-  if (!task || !needsApproval(task)) return;
+  if (!task) return;
+
+  const nameless = isNamelessActor(actor);
+
+  // T-0495: one request that clears the flag and also ends the card would satisfy dependents
+  // with no approval recorded. Refused as a whole, whoever sends it -- board-ui included.
+  if (movesToTerminal && touchesGate && !body[REQUIRES_APPROVAL_FIELD] && needsApproval(task)) {
+    throw new HttpError(
+      409,
+      `Cannot clear ${REQUIRES_APPROVAL_FIELD} and move ${id} to ${body.status} in one request: ` +
+        `send them as two separate requests.`
+    );
+  }
+
+  // T-0495: a nameless caller may not remove the gate from a gated card.
+  if (touchesGate && nameless && requiresApproval(task) && !body[REQUIRES_APPROVAL_FIELD]) {
+    throw new HttpError(409, namelessActorMessage(id, `clear ${REQUIRES_APPROVAL_FIELD}`));
+  }
+
+  if (!movesToTerminal || !needsApproval(task)) return;
+
+  // T-0495: retired satisfies dependents just as done does, so an unapproved gated card may be
+  // retired only by a named human -- not by an agent and not by a nameless caller.
+  if (body.status === "retired") {
+    if (agentActor) throw new HttpError(409, new ApprovalRequiredError(id).message);
+    if (nameless) throw new HttpError(409, namelessActorMessage(id, "retire an unapproved gated card"));
+    return;
+  }
 
   if (agentActor) {
     throw new HttpError(409, new ApprovalRequiredError(id).message);
+  }
+  if (nameless) {
+    throw new HttpError(409, namelessActorMessage(id, "approve a gated card by moving it to done"));
   }
   // `actor` here is a transport identity (`board-ui` for a drag in the UI, `unknown` for a
   // bare curl). Recording either verbatim says as little as "Anonymous" did -- resolve it to
@@ -1045,6 +1080,8 @@ function approvalPatchForComment({ task, text, author, actor }) {
   if (task.status !== PARKED_STATUS) return null;
   if (!isApprovalMarker(text)) return null;
   if (isAgentActor(actor) || isAgentActor(author)) return null;
+  // T-0495: a nameless request approves nothing, even when the comment states an author.
+  if (isNamelessActor(actor)) return null;
   return approvalRecord({ actor: author });
 }
 

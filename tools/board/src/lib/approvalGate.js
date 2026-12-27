@@ -171,6 +171,29 @@ export function isAgentActor(value) {
 }
 
 /**
+ * T-0495 (AP-5): is this actor *no name at all*? A missing header, a blank one and the literal
+ * `unknown` (what `actorFromHeaders` substitutes for either) all mean the caller did not say
+ * who it is. Such a caller used to be resolved to the configured owner and so could approve a
+ * card in the owner's name. `board-ui` is not nameless: the owner's own page sends it.
+ *
+ * A guard against mistakes, not proof of identity -- anyone can type a name into a header.
+ */
+export function isNamelessActor(value) {
+  if (typeof value !== "string") return true;
+  const actor = value.trim().toLowerCase();
+  return actor.length === 0 || actor === UNKNOWN_ACTOR;
+}
+
+/** The 409 text for a nameless refusal: says which header is missing and how to send it. */
+export function namelessActorMessage(taskId, what) {
+  return (
+    `Cannot ${what} on ${taskId}: the request carries no X-Board-Actor header (missing, blank or "unknown"), ` +
+    `so nobody is named as taking this decision. Send the header with your name, e.g. ` +
+    `-H "X-Board-Actor: <your name>" (the board page sends "board-ui").`
+  );
+}
+
+/**
  * The identity to record for a human-originated request. A transport placeholder
  * (`board-ui`, `unknown`) resolves to the configured operator -- "board-ui approved this" is
  * no more useful than "Anonymous approved this". An actor that names someone specific is kept
