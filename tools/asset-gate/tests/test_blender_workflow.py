@@ -176,8 +176,9 @@ def test_loader_image_from_a_link_fails():
     assert "40" in problems(wf)
 
 
-def test_image_loader_subfolder_matches_workflow_input():
-    assert check(make_wf(images=("refs/a.png",))) == []
+def test_image_loader_subfolder_must_match_the_whole_workflow_input():
+    assert "refs/a.png" in problems(make_wf(images=("refs/a.png",)))
+    assert check(make_wf(images=("refs\\a.png",)), make_ref(input_images=[img("refs/a.png")])) == []
 
 
 def test_load_image_mask_counts_as_an_image_loader():
@@ -298,6 +299,145 @@ def test_unknown_node_without_files_is_fine():
 
 def test_prompt_text_ending_in_a_file_extension_is_not_a_file():
     assert check(make_wf(pos="saved as wall.png"), make_ref(prompt="saved as wall.png")) == []
+
+
+# ------------------------------------------------- FIX ROUND 1 (PR 470)
+
+
+def img(name, sha_="4" * 64):
+    return {"sha256": sha_, "workflow_input": name, "record": {"kind": "picture", "sha256": sha_}}
+
+
+def with_node(cls, inputs, nid="95", **extra):
+    wf = make_wf()
+    wf[nid] = {"class_type": cls, "inputs": inputs, **extra}
+    return wf
+
+
+@pytest.mark.parametrize(
+    "cls,inputs",
+    [
+        ("IPAdapterUnifiedLoader", {"preset": "PLUS (high strength)"}),
+        ("Power Lora Loader (rgthree)", {"lora": "x.safetensors"}),
+        ("SomethingNew", {"content": "x.safetensors"}),
+        ("SomethingNew", {}),
+        ("CLIPTextEncodeSDXL", {"text_g": "a", "text_l": "a"}),
+    ],
+)
+def test_unlisted_node_types_are_not_supported_whatever_their_inputs(cls, inputs):
+    msg = problems(with_node(cls, inputs))
+    assert "not supported" in msg and cls in msg and "95" in msg
+
+
+@pytest.mark.parametrize("cls", ["VAEDecode", "VAEEncode", "VAEEncodeForInpaint", "EmptyLatentImage", "EmptyImage", "ImageScale", "ImageScaleBy", "ImageCrop", "ImageCompositeMasked", "ImagePadForOutpaint", "ImageInvert", "ImageToMask", "MaskToImage", "GrowMask", "SetLatentNoiseMask", "LatentUpscale", "LatentUpscaleBy", "SaveImage", "PreviewImage", "CLIPSetLastLayer", "ConditioningZeroOut", "ConditioningSetMask", "IPAdapter", "IPAdapterAdvanced", "PrimitiveInt", "PrimitiveString"])
+def test_listed_nodes_that_load_nothing_pass(cls):
+    assert check(with_node(cls, {"width": 8})) == []
+
+
+@pytest.mark.parametrize("value", ["x.safetensors", ["a", "m.PNG"], {"k": {"v": "w.ckpt"}}, "a.png [input]"])
+def test_file_name_in_a_listed_node_that_loads_nothing_fails(value):
+    msg = problems(with_node("ImageScale", {"width": value}))
+    assert "ImageScale" in msg and "95" in msg
+
+
+def test_filename_prefix_of_save_nodes_is_exempt():
+    wf = make_wf()
+    wf["8"]["inputs"]["filename_prefix"] = "out.png"
+    assert check(wf) == []
+
+
+@pytest.mark.parametrize("text", ["embedding:bad", "EMBEDDING:Bad", "a, Embedding:x, b"])
+def test_embedding_in_any_text_node_fails(text):
+    wf = make_wf()
+    wf["97"] = {"class_type": "CLIPTextEncode", "inputs": {"text": text, "clip": ["1", 1]}}
+    assert "embedding" in problems(wf)
+    assert "embedding" in problems(make_wf(neg=text))
+    assert "embedding" in problems(make_wf(pos=text), make_ref(prompt=text))
+
+
+def test_embedding_text_through_a_link_fails():
+    wf = make_wf()
+    wf["98"] = {"class_type": "PrimitiveString", "inputs": {"value": "embedding:x"}}
+    wf["97"] = {"class_type": "CLIPTextEncode", "inputs": {"text": ["98", 0], "clip": ["1", 1]}}
+    assert "embedding" in problems(wf)
+
+
+def test_image_name_is_compared_whole_not_by_file_name():
+    msg = problems(make_wf(images=("draft/a.png",)), make_ref(input_images=[img("approved/a.png")]))
+    assert "draft/a.png" in msg
+    both = [img("left/a.png"), img("right/a.png", "5" * 64)]
+    assert check(make_wf(images=("left/a.png", "right/a.png")), make_ref(input_images=both)) == []
+
+
+def test_input_suffix_is_dropped_other_suffixes_fail():
+    assert check(make_wf(images=("a.png [input]",))) == []
+    assert "[output]" in problems(make_wf(images=("a.png [output]",)))
+    assert "[temp]" in problems(make_wf(images=("a.png [temp]",)))
+
+
+def loader_with(is_changed, in_inputs=False):
+    wf = make_wf()
+    node = next(n for n in wf.values() if n["class_type"] == "LoadImage")
+    (node["inputs"] if in_inputs else node)["is_changed"] = is_changed
+    return wf
+
+
+@pytest.mark.parametrize("in_inputs", [False, True])
+def test_is_changed_hash_must_equal_the_record(in_inputs):
+    assert check(loader_with("4" * 64, in_inputs)) == []
+    assert check(loader_with(["4" * 64], in_inputs)) == []
+    assert "is_changed" in problems(loader_with("5" * 64, in_inputs))
+    assert "is_changed" in problems(loader_with(["5" * 64], in_inputs))
+    assert "is_changed" in problems(loader_with("nonsense", in_inputs))
+
+
+def test_swapping_checkpoint_and_lora_between_loaders_fails():
+    assert problems(make_wf(ckpt=LORA, loras=(CKPT,)))
+
+
+def test_role_sets_are_compared_apart():
+    ref = make_ref(other_models=[{"name": IPA}, {"name": CKPT}])
+    assert CKPT in problems(make_wf(), ref)
+
+
+def test_same_file_name_on_two_paths_is_ambiguous():
+    assert "ambiguous" in problems(make_wf(loras=("a/x.safetensors", "b/x.safetensors")))
+
+
+def test_two_records_of_one_role_with_one_name_are_ambiguous():
+    ref = make_ref(other_models=[{"name": IPA}, {"name": f"sub/{IPA}"}])
+    assert "ambiguous" in problems(make_wf(), ref)
+
+
+def test_linked_value_is_not_believed_from_any_node():
+    wf = make_wf()
+    wf["60"] = {"class_type": "SomeOtherNode", "inputs": {"value": 7}}
+    wf["6"]["inputs"]["seed"] = ["60", 0]
+    assert "seed" in problems(wf)
+
+
+@pytest.mark.parametrize("link", [["999", 0], ["60", 1], ["60", -1], ["60", True]])
+def test_links_must_point_to_an_existing_node_and_slot(link):
+    wf = make_wf()
+    wf["60"] = {"class_type": "PrimitiveInt", "inputs": {"value": 7}}
+    wf["6"]["inputs"]["seed"] = link
+    assert "seed" in problems(wf)
+
+
+def test_conditioning_link_to_a_bad_slot_fails():
+    wf = make_wf()
+    wf["6"]["inputs"]["positive"] = ["3", 1]
+    assert "positive" in problems(wf)
+
+
+def test_shared_nodes_do_not_make_the_walk_exponential():
+    wf = make_wf()
+    prev = "3"
+    for i in range(200, 240):
+        wf[str(i)] = {"class_type": "ConditioningCombine", "inputs": {"conditioning_1": [prev, 0], "conditioning_2": [prev, 0]}}
+        prev = str(i)
+    wf["6"]["inputs"]["positive"] = [prev, 0]
+    assert check(wf) == []
 
 
 # ---------------------------------------------------------- bad files
