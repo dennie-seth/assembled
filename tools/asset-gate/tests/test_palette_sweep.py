@@ -227,7 +227,8 @@ def test_unknown_world_says_so(root):
 
 
 def test_alternative_status_fails_with_reason(root):
-    put(root, HERO_REL, hero_img(), record(palette_status={"status": "alternative", "decided_by": "x"}))
+    alt = {"status": "alternative", "decided_by": "x"}
+    put(root, HERO_REL, hero_img(), record(palette_status=alt))
     assert any("alternative" in r.reason for r in failed(sweep(root)))
 
 
@@ -314,21 +315,20 @@ def test_swapping_slots_with_same_colour_passes(root):
 
 
 def test_colours_on_transparent_pixels_are_ignored(root):
-    table = hero_table()
-    table[0] = (4, 9, 7)
-    im = hero_img().convert("RGBA")
-    arr = np.array(im)
-    arr[0, 0] = (250, 0, 250, 0)
-    unindexed = Image.fromarray(arr)
-    put(root, "props/blender/lamp.png", unindexed, record("home", palette_exception=None))
-    # visible pixels are hero colours: fails against home, but not because of the (250,0,250,0) pixel
-    res = failed(sweep(root))
-    assert res and "250, 0, 250" not in res[0].reason
+    arr = np.zeros((3, 4, 4), dtype=np.uint8)
+    arr[..., :3] = HOME_PAL.rgb_by_index[3]
+    arr[..., 3] = 255
+    arr[0, 0] = (250, 0, 250, 0)  # foreign colour, fully transparent
+    put(root, "props/blender/lamp.png", Image.fromarray(arr), record("home"))
+    assert not failed(sweep(root))
+    arr[0, 0] = (250, 0, 250, 1)  # barely visible: now it counts
+    put(root, "props/blender/lamp.png", Image.fromarray(arr), record("home"))
+    assert failed(sweep(root))
 
 
 def test_unindexed_home_image_checked_by_colour_and_slots_not_checked(root):
     rows = [HOME_PAL.rgb_by_index[i] for i in (2, 3, 5)]
-    arr = np.zeros((4, 4, 4), dtype=np.uint8)
+    arr = np.zeros((3, 4, 4), dtype=np.uint8)
     arr[..., 3] = 255
     for i, c in enumerate(rows):
         arr[i, :, :3] = c
