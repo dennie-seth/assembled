@@ -329,3 +329,20 @@ describe("agents are told (PUSH-1)", () => {
     expect(prompt).toMatch(/on origin/i);
   });
 });
+
+describe("the rule is written down in docs/board-invariants.md (section 13)", () => {
+  const docPath = path.resolve(import.meta.dirname, "../../../../docs/board-invariants.md");
+
+  it("has a '## 13.' heading after section 12 and before '## Summary', with rows PUSH-1..PUSH-7", async () => {
+    const doc = await fs.readFile(docPath, "utf8");
+    const heading = doc.search(/^## 13\./m);
+    expect(heading, "missing '## 13.' heading").toBeGreaterThan(-1);
+    expect(doc.search(/^## 12\./m)).toBeLessThan(heading);
+    const summary = doc.search(/^## Summary/m);
+    expect(summary).toBeGreaterThan(heading);
+    const section = doc.slice(heading, summary);
+    for (let n = 1; n <= 7; n++) {
+      expect(section, `missing row PUSH-${n}`).toMatch(new RegExp(`^\\| PUSH-${n} \\|`, "m"));
+    }
+  });
+});
