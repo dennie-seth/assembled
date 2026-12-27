@@ -26,6 +26,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
@@ -62,12 +63,30 @@ def _norm_world(v: Any) -> str | None:
 
 
 def _parts(rel: str) -> tuple[str, ...]:
-    parts = PurePosixPath(rel).parts
-    return parts[1:] if parts and parts[0] == "final" else parts
+    """Path parts of *rel*, which is already relative to ``assets/final``."""
+    return PurePosixPath(rel).parts
+
+
+def rel_to_final(path: Path, repo_root: Path) -> str | None:
+    """*path* relative to ``<repo_root>/assets/final`` (``..`` parts removed first),
+    or ``None`` when it is not under it."""
+    final = Path(os.path.normpath(Path(repo_root).absolute() / "assets" / "final"))
+    full = Path(os.path.normpath(Path(path).absolute()))
+    try:
+        rel = full.relative_to(final)
+    except ValueError:
+        return None
+    return rel.as_posix()
 
 
 def in_blender_folder(rel: str) -> bool:
     return "blender" in _parts(rel)[:-1]
+
+
+def _is_exclusive_path(rel: str, register=REGISTER) -> bool:
+    return any(
+        _path_matches(rel, p) for e in register if e.exclusive for p in e.allowed_paths
+    )
 
 
 def _path_matches(rel: str, pattern: str) -> bool:
@@ -132,6 +151,9 @@ def _exception_problems(
         return [f"palette_exception colour {colour!r} is not an exception the register allows"]
     reg = registered[c]
     out = []
+    use = ex.get("use")
+    if not isinstance(use, str) or use.strip().casefold() != str(reg["use"]).strip().casefold():
+        out.append(f"palette_exception use is {use!r}, the register has {reg['use']!r}")
     if ex.get("status") != reg["status"]:
         out.append(f"palette_exception status is {ex.get('status')!r}, must be {reg['status']!r}")
     if ex.get("allowed_by") != reg["allowed_by"]:
@@ -223,7 +245,10 @@ def check_blender_palette(
         table = _image_palette_rgb(image)
         used = {int(i) for i in np.unique(np.array(image)[mask])}
         bad = []
-        for i in sorted(used):
+        # Every table entry for the palette's own slots must match, used or not;
+        # entries beyond them only matter when a visible pixel uses them.
+        check = sorted(used | {i for i in range(pal.size) if i in table})
+        for i in check:
             want = pal.rgb_by_index.get(i)
             if want is None or table.get(i) != want:
                 got = table.get(i)
@@ -259,7 +284,10 @@ def check_hero_leak(image: Image.Image, rel: str, register=REGISTER, repo_root: 
     for e in register:
         if not e.exclusive:
             continue
-        pal = load_palette(repo_root / e.file)
+        try:
+            pal = load_palette(repo_root / e.file)
+        except (OSError, ValueError):
+            continue  # reported once, by name, at the start of the sweep
         if image.mode == "P":
             table = _image_palette_rgb(image)
             n = pal.size
@@ -314,19 +342,44 @@ def sweep_palettes(
             )
         )
 
-    for sidecar in sorted(root.rglob("*.provenance.json")):
-        rel = sidecar.relative_to(root).as_posix()
-        if not is_blender_record(_load_json(sidecar)):
+    # Every palette file in the register is compared once, whatever the sweep finds.
+    for e in register:
+        try:
+            actual = hashlib.sha256((repo_root / e.file).read_bytes()).hexdigest()
+        except OSError:
+            fail(e.file, f"register palette file for the {e.name} palette is missing or unreadable")
+            continue
+        if actual != e.file_sha256:
+            fail(e.file, f"does not match the sha256 the register records for the {e.name} palette")
+
+    if not root.is_dir():
+        fail(str(root), "sweep root does not exist or is not a directory")
+        return results
+
+    files = sorted(p for p in root.rglob("*") if p.is_file())
+
+    for sidecar in files:
+        if not sidecar.name.endswith(".provenance.json"):
+            continue
+        rel = rel_to_final(sidecar, repo_root)
+        if rel is None or not is_blender_record(_load_json(sidecar)):
             continue
         if not in_blender_folder(rel):
             fail(rel, "a Blender record must be in a 'blender' folder (<class>/blender/)")
         elif not sidecar.with_name(sidecar.name[: -len(".provenance.json")] + ".png").is_file():
             fail(rel, "Blender record has no PNG beside it")
 
-    for png in sorted(root.rglob("*.png")):
+    for png in files:
+        if png.suffix.lower() != ".png":
+            continue
         n_png += 1
-        rel = png.relative_to(root).as_posix()
+        rel = rel_to_final(png, repo_root)
+        if rel is None:
+            continue  # outside assets/final: not checked by this sweep
         blender = in_blender_folder(rel)
+        if blender and png.suffix != ".png":
+            fail(rel, "a PNG in a 'blender' folder must end in lowercase '.png'")
+            continue
         try:
             image = Image.open(png)
             image.load()
@@ -342,6 +395,11 @@ def sweep_palettes(
             continue
 
         n_blender += 1
+        if not _is_exclusive_path(rel, register):
+            leak = check_hero_leak(image, rel, register, repo_root)
+            if leak is not None and not leak.passed:
+                results.append(leak)
+                continue
         sidecar = png.with_name(png.stem + ".provenance.json")
         rec = _load_json(sidecar) if sidecar.is_file() else None
         if not isinstance(rec, dict) or not is_blender_record(rec):
@@ -352,6 +410,10 @@ def sweep_palettes(
             fail(rel, f"Blender record is not valid: {valid.reason}")
             continue
         results.append(check_blender_palette(image, rec, rel, repo_root, register))
+
+    if n_png == 0:
+        fail(str(root), "sweep root has no PNG at all, so nothing was checked")
+        return results
 
     results.append(
         CheckResult(

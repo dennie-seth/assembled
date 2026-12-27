@@ -116,7 +116,8 @@ def root(tmp_path: Path) -> Path:
 
 
 def repo_of(root: Path) -> Path:
-    return root.parents[1]
+    """The throwaway repo above a sweep root (any folder inside it)."""
+    return next(p for p in (root, *root.parents) if (p / "assets" / "final" / "palette").is_dir())
 
 
 def sweep(root, validator=accept, **kw):
@@ -461,7 +462,8 @@ def test_exception_use_must_match_register(root):
 
 
 def test_exception_use_ignores_case_and_outer_spaces(root):
-    put(root, HERO_REL, hero_img(True), record(palette_exception={**GOGGLE, "use": " Goggle LENS "}))
+    ex = {**GOGGLE, "use": " Goggle LENS "}
+    put(root, HERO_REL, hero_img(True), record(palette_exception=ex))
     assert not failed(sweep(root))
 
 
@@ -479,13 +481,13 @@ def test_sweep_of_assets_dir_and_subfolders_use_same_paths(root):
 
 def test_sweep_root_given_with_dotdot_parts(root):
     put(root, HERO_REL, hero_img(), record())
-    assert not failed(sweep(root / "props" / ".." / "character"))
+    assert not failed(sweep(root / "character" / ".." / "character"))
 
 
 def test_blender_sheet_outside_assets_final_is_not_checked(root):
-    other = repo_of(root) / "elsewhere"
+    other = root.parents[1] / "elsewhere"
     put(other, "props/blender/x.png", hero_img(), None)
-    assert not failed(sweep(other))
+    assert not failed(ps.sweep_palettes(other, repo_root=root.parents[1]))
 
 
 def test_transparent_indexed_image_with_hero_table_fails_in_blender_folder(root):
@@ -556,7 +558,7 @@ def test_real_record_and_file_checks_pass_for_hero_and_home(tmp_path, monkeypatc
     repo.write(tbf.HERO_PATH, tbf.HERO_BYTES)
     for f in (HERO_FILE, HOME_FILE):
         repo.write(f, (REPO / f).read_bytes())
-    home_ref = "4" * 64  # a reference listed in the throwaway record
+    home_ref = hero_sha  # the throwaway record lists only this picture as a reference
     register = tuple(
         dataclasses.replace(e, reference_sha256=hero_sha if e.name == "hero" else home_ref)
         for e in REGISTER
@@ -571,10 +573,15 @@ def test_real_record_and_file_checks_pass_for_hero_and_home(tmp_path, monkeypatc
     rec["palette_exception"] = None
     rec["output_sha256"] = sha(hero_png)
     home_rec = json.loads(json.dumps(rec))
-    home_rec["palette_source"] = {"file": HOME_FILE, "taken_from": home_ref, "world": "Signal Tower"}
+    home_rec["palette_source"] = {
+        "file": HOME_FILE,
+        "taken_from": home_ref,
+        "world": "Signal Tower",
+    }
     home_rec["palette_sha256"] = sha(REPO / HOME_FILE)
     home_png = final / "props/blender/lamp.png"
-    save(indexed([HOME_PAL.rgb_by_index[i] for i in range(16)], [1, 2], transparent0=False), home_png)
+    home_table = [HOME_PAL.rgb_by_index[i] for i in range(16)]
+    save(indexed(home_table, [1, 2], transparent0=False), home_png)
     home_rec["output_sha256"] = sha(home_png)
     for rel, r in (("character/blender/player_idle", rec), ("props/blender/lamp", home_rec)):
         (final / (rel + ".provenance.json")).write_text(json.dumps(r))
