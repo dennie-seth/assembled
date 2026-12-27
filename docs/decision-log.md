@@ -2255,8 +2255,8 @@ Further rules:
     LoRA from a layout drawn by `tools/comfy-client/scripts/generate_material_template.py`. It
     is accepted here as a colour source for the Signal Tower. Every other reference still needs
     to meet the rules above.
-  - Still open: whether the green lamps and the tear may use `#7ff0b0`, a green outside
-    `home_palette.json`.
+  - Left open here, decided in DL-35: whether the green lamps and the tear may use `#7ff0b0`, a
+    green outside `home_palette.json`.
 - Poses and motion written by hand in the committed scripts are the project's own work, not a
   reference. The walk, run, idle, hide and fall written for the first test character may be
   reused, and the sheet's record says so. Body proportions are not reused: they are measured
@@ -2330,7 +2330,7 @@ place of model, prompt and seed.
 - The palettes of levels and worlds other than the Signal Tower: colours, size, and how their
   slots work with the palette-swap effect. `home_palette.json` itself and the 2D art that uses
   it stay as they are. DL-34 covers the hero's palette in the Signal Tower.
-- The green of the Signal Tower's lamps and tear, `#7ff0b0`.
+- The green of the Signal Tower's lamps and tear, `#7ff0b0`. Decided later in DL-35.
 
 **Touched docs:** `CREDITS.md` (training photo credits). The matching changes to the asset
 gate, the reference tool, the LoRA manifest check and the other documents follow separately.
@@ -2421,7 +2421,52 @@ objects.
 ### Not decided here
 
 - The hero's colours in other levels and worlds, which have their own palettes under DL-33.
-- The green of the Signal Tower's lamps and tear, `#7ff0b0`.
+- The green of the Signal Tower's lamps and tear, `#7ff0b0`. Decided later in DL-35.
 
 **Touched docs:** none besides this entry and DL-33. The hero's palette file and the matching
 gate change follow separately.
+
+---
+
+## DL-35 — The Signal Tower's lamps, tear and resonance key may use the green `#7ff0b0`
+
+**Date:** 2026-12-27
+**Raised by:** DL-33 and DL-34, which left this green open.
+**Decided by:** Dennie, 2026-12-27. Asked "may the lamps, the tear and the resonance key keep
+the green `#7ff0b0`?", Dennie answered: "Yes, they can! Colors can be pale in any palette".
+**Status:** DECIDED. Takes effect once merged to develop.
+**Applies to:** Signal Tower Blender art under DL-33.
+
+### Decision
+
+- In Signal Tower Blender art, `#7ff0b0` is allowed for the lamps, the tear (including its
+  emitted light and reflections) and the resonance key. A picture may show one or more of these
+  uses. No other use is approved here.
+- Any palette may contain pale colours. Being pale is never by itself a reason to refuse a
+  colour.
+- A colour must still be in the picture's palette or be allowed by a recorded exception. This
+  entry does not add `#7ff0b0` to `home_palette.json`, which stays at 16 slots.
+- Each picture that shows the green names it in `palette_exception`: the colour, `index` `null`,
+  what uses it, status `decided` and this entry. This covers pictures that are not indexed. All
+  the pictures concerned are of that kind. An indexed sheet has no slot for the green, so using
+  it there needs its own decision.
+- Unchanged (DL-34): in Signal Tower Blender art, only hero sheets may use the hero palette, and
+  within those sheets only the goggle lens may use `#00b004`. Whether foreign palettes may use
+  that green remains open.
+
+### Effect on the "foreign" colour signal
+
+`docs/design/05-art-direction.md` §3 and DL-1 use strong colour to mark objects from other
+universes. `#7ff0b0` has a chroma of 113 (highest minus lowest RGB value), above the home greens'
+27 to 43. These three uses can therefore weaken the colour distinction between home and foreign
+objects. They are accepted exceptions. DL-1's calibration and the palette-swap mechanic otherwise
+remain unchanged.
+
+### Not decided here
+
+- The same green for anything else, such as the glow in the locker slots that shows where the
+  hero is hiding.
+- Which colours the palettes of other levels and worlds have.
+
+**Touched docs:** DL-33 and DL-34 (their open points on this green now point here) and
+`.claude/rules/assets.md`. The matching gate change follows on its own card.
