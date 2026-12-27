@@ -803,6 +803,22 @@ def test_sweep_applies_character_rule_by_path(tmp_path, rec):
     assert not res.passed and "motion_class" in res.reason
 
 
+def test_sweep_from_assets_root_applies_character_rule_under_final(tmp_path, rec):
+    # CI sweeps ../../assets, so real paths are final/character/...
+    write(tmp_path, "final/character/w.provenance.json", rec)
+    (res,) = sweep_provenance_model_hash(tmp_path)
+    assert not res.passed and "motion_class" in res.reason
+
+
+def test_check_with_final_prefixed_character_path_needs_fields(rec):
+    res = check_blender_provenance(rec, "final/character/w.provenance.json")
+    assert not res.passed and "motion_class" in res.reason
+
+
+def test_final_prefix_non_character_still_exempt(rec):
+    assert check_blender_provenance(rec, "final/props/w.provenance.json").passed
+
+
 def test_baseline_never_exempts_a_wrong_blender_record(tmp_path, rec):
     del rec["generator"]
     write(tmp_path, "final/props/a.provenance.json", rec)

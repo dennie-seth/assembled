@@ -534,6 +534,10 @@ def _check_character(c: _Ctx, rec: dict, rel_path: Path | str | None) -> None:
     if rel_path is None:
         return
     parts = PurePosixPath(str(rel_path).replace("\\", "/")).parts
+    # character.asset_class is relative to assets/final/; a sweep rooted at
+    # assets/ yields "final/character/...", so drop that leading segment.
+    if parts and parts[0] == "final":
+        parts = parts[1:]
     if len(parts) < 2 or parts[0] != "character":
         return
     for key in CHARACTER_FIELDS:
