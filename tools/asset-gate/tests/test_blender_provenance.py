@@ -458,6 +458,30 @@ def test_material_sheet_as_motion_or_shape_reference_fails(rec):
     fails(rec, "motion_source")
 
 
+def _material_direct(rec):
+    rec["direct_references"].append(
+        {"source_url": "u", "license": "MIT", "license_text_path": "p", "sha256": MATERIAL}
+    )
+
+
+def test_material_sheet_listed_as_direct_reference_fails(rec):
+    _material_direct(rec)
+    fails(rec, "direct_references[")
+
+
+def test_material_sheet_as_listed_motion_reference_fails(rec):
+    _material_direct(rec)
+    rec["motion_source"] = {"kind": "reference", "sha256": MATERIAL}
+    fails(rec, "motion_source")
+
+
+def test_drawing_with_empty_based_on_is_accepted(rec):
+    for img in rec["generated_references"][0]["input_images"]:
+        if img["record"]["kind"] == "drawing":
+            img["record"]["based_on"] = []
+    passes(rec)
+
+
 def test_base_model_must_be_sdxl_base_1_0(rec):
     bm = rec["generated_references"][0]["base_model"]
     bm["name"] = "sd_xl_refiner_1.0.safetensors"
