@@ -116,7 +116,9 @@ describe("amendments", () => {
     expect((await readContractState(tasksDir, "T-9001", "R1")).amendments).toHaveLength(1);
   });
 
-  it("orders concurrent amendments deterministically and the re-freeze picks the same winner", async () => {
+  it("orders amendments deterministically: the last one recorded is the one a re-freeze adopts", async () => {
+    // T-0449 fix round: x,y and y,x used to give the same winner; now the card's latest wording
+    // wins, so the two orders differ and each is itself repeatable.
     const run = async (order) => {
       const dir = await fs.mkdtemp(path.join(os.tmpdir(), "contract-ord-"));
       await freezeContract({ tasksDir: dir, task: task(["a"]), runId: "R1", now: at(0) });
@@ -126,11 +128,11 @@ describe("amendments", () => {
       const res = await refreezeContract({ tasksDir: dir, taskId: "T-9001", runId: "R1", by: "op", now: at(30) });
       const state = await readContractState(dir, "T-9001", "R1");
       await rmTemp(dir);
-      return { ids: orderedAmendments(state).map((a) => a.id), criteria: res.contract.criteria };
+      return { count: orderedAmendments(state).length, criteria: res.contract.criteria };
     };
-    const one = await run([["x", 5], ["y", 5]]);
-    const two = await run([["y", 5], ["x", 5]]);
-    expect(one).toEqual(two);
+    expect(await run([["x", 5], ["y", 5]])).toEqual({ count: 2, criteria: ["y"] });
+    expect(await run([["y", 5], ["x", 5]])).toEqual({ count: 2, criteria: ["x"] });
+    expect(await run([["x", 5], ["y", 5]])).toEqual({ count: 2, criteria: ["y"] });
   });
 
   it("an operator re-freeze adopts the pending fix as a new version, keeping v1 and the amendment", async () => {
@@ -205,7 +207,7 @@ describe("prompt size", () => {
   const rounds = (n) =>
     Array.from(
       { length: n },
-      (_, i) => `\n## Fix round ${i + 1} (2026-10-0${(i % 9) + 1})\n\n${"superseded statement ".repeat(120)}\n`
+      (_, i) => `\n## Blocked (2026-10-0${(i % 9) + 1}T00:00:00.000Z)\n\n${"superseded statement ".repeat(120)}\n`
     ).join("");
 
   async function size(n, withContract) {

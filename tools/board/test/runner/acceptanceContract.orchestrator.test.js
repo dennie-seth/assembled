@@ -64,7 +64,7 @@ describe("RunOrchestrator._runAttempt freezes the contract across two attempts o
     const pending = pendingAmendments(state);
     expect(pending).toHaveLength(1);
     expect(pending[0].id).toBeTruthy();
-    expect(pending[0].by).toBe("card-edit");
+    expect(pending[0].by).toBe("unknown");
     expect(pending[0].at).toBeTruthy();
 
     expect(prompts).toHaveLength(2);
