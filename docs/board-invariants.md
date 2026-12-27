@@ -454,6 +454,25 @@ comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and 
 
 ---
 
+## 13. Plain push only (T-0488, T-0498)
+
+Standing owner rule: **no force pushes.** The board's `gitOps.push` has no `force` option and no
+caller passes one. When a branch that is already on origin was rewritten locally (amend, rebase)
+or moved on origin during the run, the push is refused rather than forced, the card is blocked
+with a note, and nothing is lost: the local branch and its worktree stay as they are.
+
+| ID | Invariant | Why it matters | Status |
+|----|-----------|-----------------|--------|
+| PUSH-1 | The board never forces a push: `push` has no `force` option, no caller passes one, and no push the runner makes carries `--force`, `--force-with-lease`, `-f` or a `+` refspec. Agents are told, in the continued-work prompt, to add new commits and never amend, rebase or force-push a branch that is on origin. | A force push silently overwrites published history, including other people's commits. | ✅ Covered — `plainPushOnly.test.js`: "no force push is left (PUSH-1)", "agents are told (PUSH-1)". |
+| PUSH-2 | A continued branch that only gained commits is pushed plainly; the old remote head is an ancestor of the new one. | The normal path must keep working without any force. | ✅ Covered — `plainPushOnly.test.js`: "a continued branch that only gained commits (PUSH-2)". |
+| PUSH-3 | A rewritten branch is not pushed. The card goes to `blocked` with a note naming the branch, the remote SHA, the local SHA and the worktree, saying that published history was rewritten and that the board does not force. | A human must decide how to reconcile; the board must not guess. | ✅ Covered — `plainPushOnly.test.js`: "a rewritten branch stops with a clear reason (PUSH-3)", "RunOrchestrator._handlePass pushes plainly". |
+| PUSH-4 | A branch that moved on origin during the run is not pushed and nothing is overwritten; the note says origin has commits the run does not have. | Someone else's pushed work must never be discarded. | ✅ Covered — `plainPushOnly.test.js`: "a branch that moved on origin stops the same way (PUSH-4)". |
+| PUSH-5 | When a push is refused, the local branch and its worktree stay as they are and the note says where they are. | Unpushed work must not be lost. | ✅ Covered — `plainPushOnly.test.js`: "leaves the local branch and its worktree as they were, and says where they are (PUSH-5)". |
+| PUSH-6 | Edge cases follow the same rule: an unreachable origin is reported as a network failure, not as rewritten history; a remote branch deleted after a merge is created again; a remote head equal to the local head succeeds and does nothing; a later push after develop is merged into the branch is plain when only added and refused when rewritten. A new branch still pushes, including on the second attempt of its first run. | The refusal must only fire for the cases it names. | ✅ Covered — `plainPushOnly.test.js`: "edge cases (PUSH-6)", "a new branch on the second attempt of the first run". |
+| PUSH-7 | The push that keeps work after a run without a PASS follows the same rule and never changes the outcome of the run: it never throws and never forces. | Preserving work must not mask or alter the run's verdict. | ✅ Covered — `plainPushOnly.test.js`: "the preservation push after a non-PASS outcome never throws and never forces". |
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |
@@ -470,6 +489,7 @@ comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and 
 | Human direction approval | AP-9 | — | AP-1..AP-8 (new mechanism) | — |
 | Unsatisfiable acceptance criteria (§11) | — | — | UAC-1..UAC-6 (new mechanism) | — |
 | Experiment-round cap (§12) | — | — | RND-1..RND-5 (new mechanism) | — |
+| Plain push only (§13) | PUSH-1..PUSH-7 | — | — | — |
 
 **Deferred, not silently dropped:** LC-7 (no guard against a manual card edit
 racing an active orchestrator run) is a real, confirmed gap found while
