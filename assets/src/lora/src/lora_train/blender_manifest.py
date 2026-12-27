@@ -19,7 +19,9 @@ training packages.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
+import math
 import pathlib
 import re
 import tomllib
@@ -32,6 +34,7 @@ from lora_train.picture_policy import blender_license_allowed
 MANIFEST_VERSION = "1"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _REPO_ROOT = pathlib.Path(__file__).resolve().parents[5]
+_HOST_LABEL_RE = re.compile(r"[^\W_](?:[\w-]*[^\W_])?")
 _COMMONS_BASE = "https://commons.wikimedia.org/wiki/"
 
 
@@ -76,6 +79,27 @@ def _same_page(a: str, b: str) -> bool:
     return norm(a) == norm(b) and urlsplit(a).netloc.lower() == urlsplit(b).netloc.lower()
 
 
+def _valid_http_url(url: Any) -> bool:
+    """An http(s) address with a well-formed host and a valid port, no white space."""
+    if not isinstance(url, str) or any(c.isspace() or not c.isprintable() for c in url):
+        return False
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    if parts.netloc.rpartition("@")[2].startswith("["):
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            return False
+        return True
+    return all(_HOST_LABEL_RE.fullmatch(label) for label in host.split("."))
+
+
 def _picture(entry: Any, index: int) -> Picture:
     where = f"picture #{index + 1}"
     if not isinstance(entry, dict):
@@ -87,8 +111,7 @@ def _picture(entry: Any, index: int) -> Picture:
 
     source = entry.get("source_url")
     if source is not None:
-        parts = urlsplit(source) if isinstance(source, str) else None
-        if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
+        if not _valid_http_url(source):
             raise BlenderManifestError(
                 f"{where}: source_url must be an http(s) address with a host"
             )
@@ -156,7 +179,9 @@ def _parse(path: pathlib.Path, raw: bytes, what: str) -> dict:
 
 
 def _num(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and v > 0
+    return (
+        isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+    )
 
 
 def _check_settings(s: Any) -> None:
@@ -171,10 +196,14 @@ def _check_settings(s: Any) -> None:
     for key in ("resolution", "learning_rate"):
         if not _num(train.get(key)):
             raise BlenderManifestError(f"training settings: train.{key} must be a number > 0")
-    if not (_num(train.get("num_epochs")) or _num(train.get("max_steps"))):
+    given = [k for k in ("num_epochs", "max_steps") if k in train]
+    if not given:
         raise BlenderManifestError(
-            "training settings: train.num_epochs or train.max_steps must be a number > 0"
+            "training settings: train.num_epochs or train.max_steps is required"
         )
+    for key in given:
+        if not _num(train[key]):
+            raise BlenderManifestError(f"training settings: train.{key} must be a number > 0")
     if not _num(net.get("rank")):
         raise BlenderManifestError("training settings: network.rank must be a number > 0")
 
