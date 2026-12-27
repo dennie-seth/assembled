@@ -1,10 +1,10 @@
 # Working agreement — Claude + Codex assisted-autonomy sprints
 
-Status: v2, 21 October 2026. Drafted by Claude (Lead Dev / Tech Lead), revised to incorporate Codex's design review. For Dennie's sign-off. Nothing here is active until the prerequisites in the last section are built and tested. This is the human-readable contract; the enforceable version lives in the board's versioned sprint contract and gates, which the deterministic coordinator enforces.
+Status: v3, 27 December 2026. Drafted by Claude (Lead Dev / Tech Lead), revised to incorporate Codex's design review. *Branches & releases*, *The merge rule*, *Peer review* and *Quiet hours* are in force now, on Dennie's instructions. The sprint loop is not active until the prerequisites in the readiness section are built and tested. This is the human-readable contract; the enforceable version of the sprint loop lives in the board's versioned sprint contract and gates, which the deterministic coordinator enforces.
 
 ## Who owns what
 
-- **Dennie — product owner & release authority.** Sets the sprint plan at Friday planning (goals, acceptance criteria, architecture/design decisions, which tickets or narrowly-defined classes are auto-merge-eligible, budget, authority). Owns all scope, protected-action and values decisions. Is the *only* one who promotes `develop` → `main`.
+- **Dennie — product owner & release authority.** Sets the sprint plan at Friday planning (goals, acceptance criteria, architecture/design decisions, budget, authority). Owns all scope, protected-action and values decisions. Is the *only* one who promotes `develop` → `main`.
 - **Claude — Lead Developer / Tech Lead.** Implementation lead; owns technical decomposition within the approved contract, drafts acceptance contracts, proposes solutions to review disagreements. **This role is not independent approval of my own work** — see peer review.
 - **Codex — primary independent reviewer.** Does the reviews (code/behavior/acceptance, unresolved-risk reports). May implement *explicitly assigned* fixes, but only as a separate implementation job in its own branch, which Claude then reviews.
 
@@ -12,28 +12,30 @@ Neither role can override a failed independent review, weaken a frozen acceptanc
 
 ## Branches & releases
 
-- **`develop`** is the integration branch (the repo's actual branch name; there is no `dev`). Claude works here and in feature branches off it.
-- **`main`** is the stable, playable branch — the blessed result of a sprint. **Only Dennie promotes `develop` → `main`.** Neither agent ever writes to `main`.
-- **Deployment consequence (important):** the live board auto-pulls and restarts from `develop` on every merge. So an automatic merge to `develop` *is* a deployment. Either that consequence is explicitly part of the approved auto-merge class, or the pilot runs on an isolated integration branch first — Dennie's call (see open decision). We do not add a second deployment path or bypass the existing deploy guards.
+- **`develop`** is the integration branch (the repo's actual branch name; there is no `dev`). Work happens in branches off it and reaches it through a pull request.
+- **`main`** is the stable, playable branch — the blessed result of a sprint. **Only Dennie merges to `main`.** Neither agent ever writes to `main`.
+- **No force pushes, and no direct pushes to protected branches.**
+- **Deployment consequence (important):** the live board auto-pulls and restarts from `develop` on every merge. So a merge to `develop` *is* a deployment. Whether the sprint pilot merges there or to an isolated integration branch first is Dennie's call (see open decision). We do not add a second deployment path or bypass the existing deploy guards.
 
 ## The merge rule
 
-Plan-conformance is **necessary but not sufficient.** A change may merge automatically to the integration branch only when all hold:
+A change merges to `develop` only through a pull request, and only when all hold:
 
-1. it belongs to the **approved sprint scope**;
-2. it has **explicit human approval for low-risk auto-merge** — per ticket, or a narrowly-defined class granted at planning (an agent calling its own change "low risk" is not approval);
-3. it **passes independent review** of its exact final head and criteria version;
-4. it **passes required checks** (and, where the merge deploys, integration validation);
-5. there is **no outstanding human gate**.
+1. it is reviewed by **both Claude and Codex on the exact head SHA**. A new commit needs both reviews again;
+2. the **required CI checks are green** on that SHA;
+3. **all findings and review threads are resolved**;
+4. there is **no outstanding human gate**.
 
-Everything else stays *review-ready pending the right decision* — reported separately from *delivered*. Once the approved conditions are met, no repeated confirmation is needed. A change that departs from the plan — altering an architecture or design decision made at planning, or adding unapproved scope — is a planning-session conversation, not something to merge. An architecture decision made at planning stays a planning decision even when the departure is "just technical."
+Claude may then merge without asking Dennie.
+
+Everything else stays *review-ready pending the right decision* — reported separately from *delivered*. A change that departs from the plan — altering an architecture or design decision made at planning, or adding unapproved scope — is a planning-session conversation, not something to merge. An architecture decision made at planning stays a planning decision even when the departure is "just technical."
 
 ## Peer review — author is never reviewer, no unreviewed writes
 
-**Every final patch is reviewed by the other agent before it integrates** — bound to the exact final commit and criteria version; any later code change invalidates the approval. There is no "trivial change skips review" exception: a test fixup or "applying an agreed finding" can still change behavior or weaken evidence, and an agreed finding approves the *intended remedy*, not an unseen final patch. Genuinely mechanical changes get a *short* review, not a direct unreviewed write.
+**Every final patch is reviewed by both agents before it integrates, and a review by the session that wrote it does not count** — bound to the exact final commit and criteria version; any later code change invalidates the approval. There is no "trivial change skips review" exception: a test fixup or "applying an agreed finding" can still change behavior or weaken evidence, and an agreed finding approves the *intended remedy*, not an unseen final patch. Genuinely mechanical changes get a *short* review, not a direct unreviewed write.
 
-- Claude implements → **Codex reviews** → integrate.
-- A fix by **Codex** is a separately-authorized implementation job in its own branch → **Claude reviews** → integrate.
+- Claude implements → **Codex reviews, and so does a Claude session that did not write it** → integrate.
+- A fix by **Codex** is a separately-authorized implementation job in its own branch → **Claude reviews, and so does a Codex session that did not write it** → integrate.
 
 The reviewer adapter is **read-only on source.** Publishing a verdict is a separate, narrowly-scoped board operation. No permission profile is ever both "read-only" and "may modify code." Reading source to review never, by itself, grants merge authority.
 
@@ -55,9 +57,17 @@ Event-driven, with a periodic **reconciliation sweep** so a dropped event still 
 
 One decision inbox and a single Friday digest for routine progress — no notification flood. Urgent escalation only for: suspected data loss or security impact, unexpected spend, a credential/purchase decision, or a blocker that leaves no safe in-scope work and threatens the sprint. Each states: what happened, impact on the goal, what was already tried, two realistic options, the recommended one, and the exact decision needed. **Silence is never approval** — if a decision is needed and Dennie can't be reached, the affected lane holds and we continue only other safe, in-scope work.
 
+## Quiet hours
+
+- **Quiet hours:** every day 00:00–10:00 Europe/Budapest (honoring DST). They are planned downtime.
+- Plan ahead and checkpoint before midnight.
+- Noisy builds, rendering, GPU work, tests, agent runs and retries wait until 10:00 or later.
+- Only silent, model-free monitoring and safety checks keep running.
+- *Every* launch path follows this — the existing poller, retries, reviews, and any paid telemetry probe, not just a new schedule. A reboot does not replay missed jobs.
+
 ## Calendar & capacity (part of the contract, not optional)
 
-- **Hours (confirmed):** Monday–Thursday 09:00–18:00 Europe/Budapest (honoring DST); Friday 16:00 retro/planning; **weekends off.** *Every* launch path shares this calendar — the existing poller, retries, reviews, and any paid telemetry probe, not just a new schedule. Checkpoint before cutoff; a weekend reboot does not replay missed jobs.
+- **Friday 16:00** Europe/Budapest: retro/planning.
 - **Capacity (policy to approve):** budget each provider independently; **reserve review capacity before starting implementation**; hold the affected lane on unknown/stale/incomparable usage; no automatic paid fallback, credit purchases or account changes; bounded retries and per-job runtime limits.
 
 ## Readiness — the adapter is milestone 1, not the finish line
