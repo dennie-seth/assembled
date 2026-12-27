@@ -232,7 +232,8 @@ export function createAutoLaunchPoller({
   launchFn = launchCardRun,
   now = () => Date.now(),
   logger = console,
-  quietHours = quietHoursFromEnv({ logger })
+  // T-0485: share the orchestrator's window so BOARD_QUIET_HOURS is read (and warned about) once.
+  quietHours = orchestrator?.quietHours ?? quietHoursFromEnv({ logger })
 }) {
   const effectivelyEnabled = Boolean(enabled) && intervalMs > 0;
   let timer = null;
@@ -688,6 +689,7 @@ export function createAutoLaunchPoller({
     start,
     stop,
     getStatus,
+    quietHours,
     // FIX ROUND 2 finding 1: test-only (and shutdown-friendly) hook to await every currently
     // in-flight persist/clear before asserting on-disk state -- see
     // drainWaitStateCoordinator.flush()'s own docstring.
