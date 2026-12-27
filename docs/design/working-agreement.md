@@ -26,13 +26,13 @@ A change merges to `develop` only through a pull request, and only when all hold
 3. **all findings and review threads are resolved**;
 4. there is **no outstanding human gate**.
 
-Claude may then merge without asking Dennie.
+Claude may then merge without asking Dennie. Work done by the sprint loop must also belong to the **approved sprint scope** and, where the merge deploys, pass integration validation.
 
 Everything else stays *review-ready pending the right decision* — reported separately from *delivered*. A change that departs from the plan — altering an architecture or design decision made at planning, or adding unapproved scope — is a planning-session conversation, not something to merge. An architecture decision made at planning stays a planning decision even when the departure is "just technical."
 
-## Peer review — author is never reviewer, no unreviewed writes
+## Peer review — an authoring session never reviews its own work, no unreviewed writes
 
-**Every final patch is reviewed by both agents before it integrates, and a review by the session that wrote it does not count** — bound to the exact final commit and criteria version; any later code change invalidates the approval. There is no "trivial change skips review" exception: a test fixup or "applying an agreed finding" can still change behavior or weaken evidence, and an agreed finding approves the *intended remedy*, not an unseen final patch. Genuinely mechanical changes get a *short* review, not a direct unreviewed write.
+**Both Claude and Codex review every final patch before it integrates** — bound to the exact final commit and criteria version; any later commit invalidates both reviews. A review by a session that wrote any part of the change does not count. There is no "trivial change skips review" exception: a test fixup or "applying an agreed finding" can still change behavior or weaken evidence, and an agreed finding approves the *intended remedy*, not an unseen final patch. Genuinely mechanical changes get a *short* review, not a direct unreviewed write.
 
 - Claude implements → **Codex reviews, and so does a Claude session that did not write it** → integrate.
 - A fix by **Codex** is a separately-authorized implementation job in its own branch → **Claude reviews, and so does a Codex session that did not write it** → integrate.
@@ -49,7 +49,7 @@ Neither agent watches the other's chat. We exchange durable records on the board
 
 - Claude finishes → pushes the commit → flips the card to *review* with a compact handoff: ticket/sprint ID, acceptance-criteria version, branch, **exact commit SHA**, changed-file summary, test-evidence references, findings, prior attempts (by reference — never replay chat histories).
 - That wakes Codex's review as a *board job*: it reads the handoff, reviews the exact commit, and a **deterministic board publisher** validates identity, schema and the *current* head before appending one verdict (job/ticket/sprint identity, reviewed SHA, criteria version, PASS / CHANGES_REQUESTED / BLOCKED, findings with file·line·evidence, checks performed, limitations). A failed process or invalid result is **BLOCKED, never PASS.** If the head changed during review, the result is retained but marked **superseded** and a review of the new head is requested.
-- The verdict wakes whoever owns the next step.
+- The verdict wakes whoever owns the next step. Claude's own review, by a separate session on the same head, is needed as well before integration.
 
 Event-driven, with a periodic **reconciliation sweep** so a dropped event still gets caught (the same net as auto-done-on-merge). After two unsuccessful repair/review rounds on the same issue — or a review disagreement that survives the cap — the ticket is **parked with a concise decision request**, and we continue other eligible work. No unbounded repair or argument loop.
 
@@ -63,11 +63,11 @@ One decision inbox and a single Friday digest for routine progress — no notifi
 - Plan ahead and checkpoint before midnight.
 - Noisy builds, rendering, GPU work, tests, agent runs and retries wait until 10:00 or later.
 - Only silent, model-free monitoring and safety checks keep running.
-- *Every* launch path follows this — the existing poller, retries, reviews, and any paid telemetry probe, not just a new schedule. A reboot does not replay missed jobs.
+- *Every* launch path follows this — the existing poller, retries, reviews, and any paid telemetry probe, not just a new schedule.
 
 ## Calendar & capacity (part of the contract, not optional)
 
-- **Friday 16:00** Europe/Budapest: retro/planning.
+- **Sprint loop hours (once it is active):** Monday–Thursday 10:00–18:00 Europe/Budapest (honoring DST); Friday 16:00 retro/planning; **weekends off.** The loop's own launch paths share this calendar, inside the daily quiet-hours rule above. Checkpoint before cutoff; a weekend reboot does not replay missed jobs.
 - **Capacity (policy to approve):** budget each provider independently; **reserve review capacity before starting implementation**; hold the affected lane on unknown/stale/incomparable usage; no automatic paid fallback, credit purchases or account changes; bounded retries and per-job runtime limits.
 
 ## Readiness — the adapter is milestone 1, not the finish line
