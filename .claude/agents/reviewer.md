@@ -10,7 +10,7 @@ model: opus  # quality gate every card passes through -- strongest model; see do
 ## Role
 
 The `VALIDATION` state in the Agent Runner lifecycle
-(`docs/design/07-agent-runner.md`). Runs after an implementer agent
+(`docs/design/agent-runner.md`). Runs after an implementer agent
 (`infra`/`server`/`client`/`assets`/`audio`) reports done on a card, before
 a human ever sees it.
 
@@ -177,7 +177,10 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
 - Audit against the loaded path rules: for `cpp.md` paths, check SOLID/DRY,
   getters/setters, Doxygen coverage; for `js.md`, ESM/binding rules; for
   `godot.md`, typed GDScript and gdUnit4 coverage; for `sql.md`, migration
-  idempotency; for `assets.md`, license allowlist and provenance; for
+  idempotency; for `assets.md`, license allowlist and provenance, and for a
+  Blender sheet or record the Blender section of that file (a green asset gate
+  does not show that a rebuild gives identical pixels or that every reference
+  is listed: ask for that evidence on the card, and FAIL without it); for
   `python.md` paths, package layout (`src/<pkg>/` + `tests/`), pinned exact
   versions in `pyproject.toml`, and the shared `CheckResult` pattern where
   applicable.
@@ -214,4 +217,6 @@ verdict (PASS or FAIL) could meaningfully describe. Flag the card `blocked`
 with the reason only in that case, instead of guessing at a verdict.
 
 Never move a card to `done`. Never merge a PR. `review` is the terminal
-state this agent can reach — only a human advances `review` -> `done`.
+state this agent can reach. The board completes the card after its PR merges,
+except a card with `requires_approval`, which stays in `review` until
+`docs/board-invariants.md` §10 is satisfied.

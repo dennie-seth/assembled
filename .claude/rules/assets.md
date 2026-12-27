@@ -27,7 +27,8 @@ paths: ["assets/**"]
 - **No CC-BY-NC weights** (MusicGen, AudioGen, or any NC-licensed model).
   This repo is public; NC would poison every fork.
 - `ASSET_PROVENANCE.md` is mandatory, non-optional, written by the asset
-  agent for every generated asset: `model + license + prompt + seed`.
+  agent for every generated asset: `model + license + prompt + seed`. Blender
+  renders log other fields, see the last section.
 - **A blocked generation must be written down before the run ends — a
   committed attempt log, not a commit message.** If a tool you need is
   ungranted, ComfyUI is unreachable, the GPU is out of VRAM, or anything else
@@ -98,3 +99,61 @@ paths: ["assets/**"]
   fetched is ever executed.
 - Image Git LFS patterns are deferred to the art-direction decision — do
   not commit image binaries until `.gitattributes` is updated accordingly.
+
+## Blender renders (DL-33 to DL-35)
+
+A sprite rendered by Blender from committed scripts may ship. This is a second
+permitted origin beside a diffusion sample (DL-30). **`docs/decision-log.md`
+DL-33, DL-34 and DL-35 are the authority; read them before working on Blender
+art.**
+This section is a summary and grants no tool: if you cannot run Blender, that
+is a blocker to write down, as described above.
+
+- **Still forbidden:** a script that draws a shape, silhouette or colour
+  directly into a sprite, and any manual modelling, posing or painting that the
+  committed scripts do not reproduce. A `.blend` file alone is not a generator.
+- **Repeatable:** every script that builds, animates, renders or reduces the
+  art is committed, and a clean rebuild with the recorded Blender version gives
+  identical pixels.
+- **References** include anything that was only looked at. Accepted:
+  - *Generated references:* images made in ComfyUI with SDXL and a project LoRA
+    trained only on MIT, CC0, CC BY or CC BY-SA pictures. Each CC BY and
+    CC BY-SA picture is credited in `CREDITS.md`. Only the models DL-33 lists
+    may be used. Any other model, such as ControlNet, needs a decision first.
+    An image that closely copies one training picture is not used.
+  - *Direct references* (existing images, models, textures, rigs, motion data):
+    MIT only. Being stored in this repo does not make a file MIT.
+  - *Project drawings:* with their author or script recorded, and based only on
+    accepted material.
+  - `signal_tower_material_sheet.png` was made without a LoRA. DL-33 accepts it
+    by name, as the source of the home palette's colours. It is not a precedent.
+- **Where files go:** `assets/final/<class>/blender/`, and the player's sheets
+  at `assets/final/character/blender/player_*.png`. No Blender sheet goes
+  anywhere else under `assets/final/`.
+- **Palettes:** Signal Tower Blender art uses `home_palette.json`, except the
+  player's sheets, which use `hero_signal_tower_palette.json`. Only the
+  player's sheets may use that palette, and within those sheets only the goggle
+  lens may use its green `#00b004`. Both palette files are fixed in
+  `tools/asset-gate/src/asset_gate/palette_register.py`; adding a palette or an
+  exception there is a human decision.
+- **The green `#7ff0b0`** (DL-35) is allowed in Signal Tower Blender art for the
+  lamps, the tear with its light, and the resonance key, and for nothing else.
+  It is not in `home_palette.json`: the picture's record names it in
+  `palette_exception`. The gate cannot see what a green pixel shows, so whoever
+  reviews the picture checks that.
+- **Still open, do not settle or work around:** `#7ff0b0` for anything else,
+  such as the glow in the locker slots, whether the hero's palette satisfies
+  P-4 and how it changes in a palette swap, whether foreign palettes may use
+  the lens green, the palettes of other levels and worlds, and whether the
+  Blender character replaces the current one.
+- **Record:** each sheet has a `.provenance.json` with every field DL-33 lists.
+  Never invent a value; an inapplicable single value is `null` with the reason
+  in `note`. `ASSET_PROVENANCE.md` gets a row with the Blender version, scripts,
+  references and licences.
+- **Checks:** the CI jobs in `.github/workflows/ci-asset-gate.yml` check the
+  record, the files it names, the credits and the palette. They cannot tell
+  whether a rebuild gives identical pixels, whether a reference was left out,
+  or whether the green is really on the lens. Those are checked by whoever
+  reviews the sheet, and a person approves the art.
+- These licence rules are for Blender art only. They do not change the rules
+  for the 2D pipeline above.

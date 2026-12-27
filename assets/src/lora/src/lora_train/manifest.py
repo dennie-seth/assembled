@@ -14,7 +14,9 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from lora_train.picture_policy import license_allowed
 
 CORPUS_MIN = 30
 CORPUS_MAX = 50
@@ -45,6 +47,9 @@ class Ref:
     attribution: str
     sha256: str | None
     curation_notes: str
+    # Which picture-licence policy this entry is checked against; see
+    # picture_policy.py. Not part of the file format.
+    policy: str = field(default="default", repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not _REF_ID_RE.match(self.id):
@@ -55,10 +60,13 @@ class Ref:
             raise ValueError(
                 f"commons_file must start with 'File:', got {self.commons_file!r}"
             )
-        if self.license not in ALLOWED_LICENSES:
-            raise ValueError(
-                f"license {self.license!r} not in allowed set {sorted(ALLOWED_LICENSES)}"
-            )
+        if self.policy == "default":
+            if self.license not in ALLOWED_LICENSES:
+                raise ValueError(
+                    f"license {self.license!r} not in allowed set {sorted(ALLOWED_LICENSES)}"
+                )
+        elif not license_allowed(self.policy, self.license):
+            raise ValueError(f"license {self.license!r} refused by {self.policy!r} policy")
         if not self.attribution.strip():
             raise ValueError("attribution must not be empty")
         if not self.curation_notes.strip():
@@ -101,10 +109,15 @@ class Corpus:
             raise ValueError("duplicate ref ids found")
 
 
-def load_corpus(path: pathlib.Path | str) -> Corpus:
-    """Load and validate corpus.json."""
+def load_corpus(path: pathlib.Path | str, policy: str = "default") -> Corpus:
+    """Load and validate corpus.json.
+
+    ``policy`` names the picture-licence policy (picture_policy.py). The default
+    is the 2D pipeline's rule set, unchanged; an unknown name raises.
+    """
+    license_allowed(policy, "")  # raises ValueError for an unknown policy name
     data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
-    refs = [Ref(**entry) for entry in data["refs"]]
+    refs = [Ref(**entry, policy=policy) for entry in data["refs"]]
     return Corpus(
         corpus_version=data["corpus_version"],
         selection_criteria=data["selection_criteria"],

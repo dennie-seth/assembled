@@ -59,10 +59,14 @@ analog of `cpp.md`/`js.md`/etc. for `tasks/*.md` instead of source.
   not a reason to skip setting the field right — an accurate
   `deliverable_type: artifact` is still what drives the reviewer's own
   Acceptance-criteria wording above.
-- **Set `requires_approval: true` on every direction card.** A *direction*
-  card is one whose real deliverable is a choice a human has to sign off on
-  before other work is generated against it: concept art, a style or palette
-  sheet, a reference sheet, a chosen visual/audio direction. The flag makes a
+- **Set `requires_approval: true` on every card that chooses an art direction.**
+  Such a card's real deliverable is a direction that other work is made from:
+  concept art, a style or palette sheet, a reference sheet or set, a chosen
+  visual or audio direction. A finished asset set carries the flag only if its
+  card already asks for it or @DennieSeth wants it: do not add it on your own.
+  Do not set it on any other card. @DennieSeth approves both kinds, as defined in
+  `docs/board-invariants.md` §10. Never remove the flag from an existing card.
+  The flag makes a
   reviewer PASS **park** the card in `review` (with a `PARKED FOR HUMAN
   APPROVAL` comment) instead of leaving it completable by anyone — and since
   `dependencyGuard` only counts `done`/`retired`, its dependents stay blocked

@@ -1,0 +1,22 @@
+{
+  "_comment": "The hero's own palette in Signal Tower Blender art (DL-34, docs/decision-log.md). Same `slots` format as home_palette.json. Only assets/final/character/blender/player_*.png may use it; home_palette.json stays the palette for all other Signal Tower art (DL-33). Slot 0 is the transparent background key (stored #040907, never shown). Slots 1..15 run dark to light by Oklab lightness. Slot 15 (#00b004) is the goggle lens green and is only legal through a decided palette_exception naming DL-34. Slot indices are load-bearing: do not reorder or renumber. Whether this palette satisfies P-4 is still open (DL-34).",
+  "source": "front_32.png (sha256:2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60)",
+  "slots": [
+    { "index": 0, "hex": "#040907", "name": "transparent" },
+    { "index": 1, "hex": "#040907", "name": "lines" },
+    { "index": 2, "hex": "#382115", "name": "boots-dark" },
+    { "index": 3, "hex": "#2d281c", "name": "dark-parts" },
+    { "index": 4, "hex": "#2c2b24", "name": "trousers-dark" },
+    { "index": 5, "hex": "#3b3425", "name": "coat-dark" },
+    { "index": 6, "hex": "#473321", "name": "gloves" },
+    { "index": 7, "hex": "#523222", "name": "boots-light" },
+    { "index": 8, "hex": "#3e403a", "name": "helmet-dark" },
+    { "index": 9, "hex": "#5b503a", "name": "coat-mid" },
+    { "index": 10, "hex": "#5d5748", "name": "trousers-light" },
+    { "index": 11, "hex": "#6d6e69", "name": "helmet-mid" },
+    { "index": 12, "hex": "#8e7958", "name": "coat-light" },
+    { "index": 13, "hex": "#828580", "name": "helmet-light" },
+    { "index": 14, "hex": "#978260", "name": "coat-lightest" },
+    { "index": 15, "hex": "#00b004", "name": "goggle-lens" }
+  ]
+}

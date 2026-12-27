@@ -81,8 +81,15 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   template IDs. Never duplicate a template ID or struct layout elsewhere.
 - **Asset license allowlist:** generated assets only from Apache-2.0 /
   OpenRAIL / CC0-derived models. No CC-BY-NC weights (MusicGen, AudioGen) —
-  this repo is public; NC would poison forks. Every generated asset logs
-  `model + license + prompt + seed` in `ASSET_PROVENANCE.md`.
+  this repo is public; NC would poison forks. Every generated asset has an
+  entry in `ASSET_PROVENANCE.md`: `model + license + prompt + seed`, or for a
+  Blender render its Blender version, scripts, references and licences.
+- **Scripted Blender renders are the second permitted origin of shipped 2D
+  art (DL-33 in [docs/decision-log.md](docs/decision-log.md)),** beside
+  diffusion samples. They have their own reference and provenance rules, and
+  the player's sheets have their own palette (DL-34). See the Blender section
+  of `.claude/rules/assets.md`. A script that draws directly into a sprite is
+  still forbidden.
 - **Per-attempt run-id traceability and commit cadence for asset/GPU cards
   is a mechanism, not prose.** The board sets `BOARD_RUN_ID` for every run
   (also documented in the implementer's own prompt). Two mechanisms record
@@ -123,13 +130,16 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   editing — pick a side. Binary merges have no textual resolution.
 - Never add Git LFS patterns for images before the art-direction decision
   (PLAN.md open question 3) lands — see `.gitattributes`.
-- Never auto-move a Kanban card to `done` from automation (Phase 2+) —
-  `review` -> `done` is a human-only gate.
+- A working agent never moves a Kanban card to `done`. A card reaches `done`
+  when its PR has merged into `develop`, which the board records itself, or when
+  @DennieSeth moves it. A card with `requires_approval` stays in `review` even
+  after the merge, until `docs/board-invariants.md` §10 is satisfied.
 
 ## Pointers
 
 - Full plan, phase breakdown, data model, API shape: [docs/PLAN.md](docs/PLAN.md)
 - Branching + binary asset policy: [docs/branching.md](docs/branching.md)
 - Design docs index: [docs/DESIGN.md](docs/DESIGN.md)
+- Merge rule and quiet hours, in force: [docs/design/working-agreement.md](docs/design/working-agreement.md)
 - Environment inventory (dev machine): [docs/env-inventory.md](docs/env-inventory.md)
 - Path-scoped conventions: `.claude/rules/cpp.md`, `.claude/rules/js.md`, `.claude/rules/assets.md`

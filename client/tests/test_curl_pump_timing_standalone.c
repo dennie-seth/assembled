@@ -8,14 +8,9 @@
  * least one OS connect-timeout (~2 s on Linux), making the total >> 500 ms.
  *
  * Build (from repo root):
- *   gcc -DCURL_STATICLIB \
- *       -Iclient/vendor/curl/include \
- *       client/tests/test_curl_pump_timing_standalone.c \
- *       client/vendor/curl/lib/libcurl.a \
- *       -lz -o /tmp/curl_pump_timing_test
- *
- * Run:
- *   /tmp/curl_pump_timing_test
+ *   cmake -S client/tests -B client/tests/build
+ *   cmake --build client/tests/build
+ *   ctest --test-dir client/tests/build --output-on-failure
  *
  * Exit 0 on PASS, 1 on FAIL.
  */

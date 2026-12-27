@@ -41,14 +41,15 @@ ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> revi
 | `ready` | — | human queues the card | Run triggers `in-progress` |
 | `in-progress` | implementer agent (`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
 | `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` (with reasons attached to the card) |
-| `review` | human only | reviewer PASS | human merges and moves to `done`, or bounces back to `in-progress` with notes |
-| `done` | human only | human approval | terminal |
+| `review` | no run | reviewer PASS | the board moves it to `done` once its PR has merged into `develop`, or a person bounces it back to `in-progress` with notes. A card with `requires_approval` stays here even after the merge, until `docs/board-invariants.md` §10 is satisfied |
+| `done` | the board, or a person | PR merged into `develop`, or moved by @DennieSeth | terminal |
 | `blocked` | — | runner failed to launch/complete a run (crash, tool denial, timeout) | human investigates, requeues to `ready` |
 
-**Non-negotiable:** an agent never moves a card to `done` and never merges a
-PR. `review` is the terminal state automation can reach — a human is the only
-actor that can advance `review` -> `done`. This is the one quality gate that
-isn't self-graded. See `CLAUDE.md` invariants and `docs/PLAN.md` §Phase 2.
+**Non-negotiable:** a working agent never moves a card to `done` and never
+merges a PR. `review` is the last state a run can reach. The board completes a
+card once its PR has merged into `develop`. A card with `requires_approval`
+stays in `review` even then, until `docs/board-invariants.md` §10 is satisfied.
+No run grades its own work. See `CLAUDE.md` invariants and `docs/PLAN.md` §Phase 2.
 
 If the runner itself fails — the CLI process won't spawn, the stream dies
 mid-run, the worktree can't be created — the card goes to `blocked` with the
@@ -182,5 +183,5 @@ Reusable procedures agents invoke by name. See `.claude/skills/*/SKILL.md`.
   files, but it cannot Write or Edit production code. A PASS/FAIL verdict
   from an agent that could also silently patch the code to pass would not be
   a real gate.
-- **`review` -> `done` is human-only,** with no exception path. See Lifecycle
-  above.
+- **No run moves a card from `review` to `done`,** with no exception path. The
+  board does it after the PR has merged. See Lifecycle above.

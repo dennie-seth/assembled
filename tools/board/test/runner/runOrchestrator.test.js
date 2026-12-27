@@ -1277,7 +1277,7 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
     expect(buildPromptFn).toHaveBeenCalledWith(expect.objectContaining({ continuing: false }));
   });
 
-  it("force-pushes (force: true) on PASS when the run continued an existing (reused) branch", async () => {
+  it("pushes plainly (no force) on PASS when the run continued an existing (reused) branch", async () => {
     const store = makeStore([baseTask({ status: "review" })]);
     const git = makeGit({ addWorktree: vi.fn(async () => ({ reused: true })) });
     const runner = makeRunner();
@@ -1293,8 +1293,7 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     expect(git.push).toHaveBeenCalledWith({
       worktreeDir: "/repo/worktrees/T-0001",
-      branch: "feature/T-0001",
-      force: true
+      branch: "feature/T-0001"
     });
   });
 
@@ -1412,7 +1411,7 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
     expect(finalTask.status).toBe("review");
   });
 
-  it("force-pushes on PASS when a blocked re-run continued an existing (reused) branch", async () => {
+  it("pushes plainly (no force) on PASS when a blocked re-run continued an existing (reused) branch", async () => {
     const store = makeStore([baseTask({ status: "blocked" })]);
     const git = makeGit({ addWorktree: vi.fn(async () => ({ reused: true })) });
     const runner = makeRunner();
@@ -1428,8 +1427,7 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     expect(git.push).toHaveBeenCalledWith({
       worktreeDir: "/repo/worktrees/T-0001",
-      branch: "feature/T-0001",
-      force: true
+      branch: "feature/T-0001"
     });
   });
 
@@ -2111,7 +2109,7 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     await runPromise;
 
     for (const call of git.push.mock.calls) {
-      expect(call[0].force).not.toBe(true);
+      expect(call[0]).not.toHaveProperty("force");
     }
   });
 });
