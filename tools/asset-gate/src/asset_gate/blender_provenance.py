@@ -55,6 +55,8 @@ MATERIAL_SHEET_SHA256 = "9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca
 
 #: The only home palette file the material sheet may be the source of.
 HOME_PALETTE_FILE = "assets/final/palette/home_palette.json"
+# DL-33 names the script that draws the material sheet's layout drawing.
+MATERIAL_LAYOUT_SCRIPT = "tools/comfy-client/scripts/generate_material_template.py"
 
 SDXL_BASE = {
     "name": "sd_xl_base_1.0.safetensors",
@@ -401,7 +403,11 @@ def _check_lora(c: _Ctx, d: dict, base: str, top: bool, sha: str | None) -> None
 
 def _is_layout_drawing(item: Any) -> bool:
     rec = item.get("record") if isinstance(item, dict) else None
-    return isinstance(rec, dict) and rec.get("kind") == "drawing" and _is_text(rec.get("script"))
+    return (
+        isinstance(rec, dict)
+        and rec.get("kind") == "drawing"
+        and rec.get("script") == MATERIAL_LAYOUT_SCRIPT
+    )
 
 
 def _check_generated(
@@ -433,7 +439,7 @@ def _check_generated(
             c.err(
                 p,
                 "the material sheet was made from a layout drawing; input_images must hold "
-                "that drawing, with its script",
+                f"that drawing, with script exactly {MATERIAL_LAYOUT_SCRIPT}",
             )
     ids = (*anc_ids, id(o))
     shas = (*anc_shas, sha) if sha else anc_shas

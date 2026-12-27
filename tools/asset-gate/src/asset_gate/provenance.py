@@ -11,6 +11,7 @@ Implements `13-asset-pipeline.md` §2 (validation gate, T-0102).
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from asset_gate.blender_provenance import check_blender_provenance, is_blender_record
@@ -83,6 +84,15 @@ def check_provenance_model_hash(
     )
 
 
+def rel_under_assets_final(name: str) -> str | None:
+    """The part of *name* after ``assets/final/`` (forward-slashed), or None."""
+    parts = Path(os.path.abspath(name)).parts
+    for i in range(len(parts) - 3, -1, -1):
+        if parts[i] == "assets" and parts[i + 1] == "final":
+            return "/".join(parts[i + 2 :])
+    return None
+
+
 def invalid_json_result(name: str, exc: Exception) -> CheckResult:
     """A failed check for a sidecar that cannot be read as JSON (never excused)."""
     return CheckResult(
@@ -146,7 +156,11 @@ def sweep_provenance_model_hash(
         except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
             results.append(invalid_json_result(rel_str, exc))
             continue
-        single = check_provenance_model_hash(provenance, rel_str)
+        # Asset class: same assets/final/ lookup as the single command, for any
+        # sweep root; falls back to the root-relative path when not under one.
+        single = check_provenance_model_hash(
+            provenance, rel_under_assets_final(str(path)) or rel_str
+        )
 
         # A baseline entry excuses only a documented pre-existing missing/null
         # model_hash in a JSON object. It never excuses a record that goes to the

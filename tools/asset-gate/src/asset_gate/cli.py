@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -78,17 +77,8 @@ def _cmd_provenance_model_hash(args: argparse.Namespace) -> int:
         return _report_and_exit([provenance_mod.invalid_json_result(str(name), exc)])
     # The asset class comes from the real file when it sits under assets/final/;
     # --path is only for a file that does not (and never overrides one that does).
-    rel = _rel_under_assets_final(str(name)) or getattr(args, "path", None)
+    rel = provenance_mod.rel_under_assets_final(str(name)) or getattr(args, "path", None)
     return _report_and_exit([provenance_mod.check_provenance_model_hash(prov, rel)])
-
-
-def _rel_under_assets_final(name: str) -> str | None:
-    """The part of *name* after ``assets/final/`` (forward-slashed), or None."""
-    parts = Path(os.path.abspath(name)).parts
-    for i in range(len(parts) - 3, -1, -1):
-        if parts[i] == "assets" and parts[i + 1] == "final":
-            return "/".join(parts[i + 2 :])
-    return None
 
 
 def _cmd_provenance_sweep(args: argparse.Namespace) -> int:
