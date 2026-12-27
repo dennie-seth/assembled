@@ -541,6 +541,27 @@ Check the last run with `systemctl --user status board-vet-and-ready.service`,
 `journalctl --user -u board-vet-and-ready.service`, or by reading
 `~/.local/state/board-vet-and-ready/latest.md` directly.
 
+## Quiet hours (T-0485)
+
+The board starts no agent work between 00:00 and 10:00 Europe/Budapest (see
+`docs/board-invariants.md` RUN-6). This is in-process, not a timer: no systemd
+unit changes.
+
+- **The 01:00 `board-vet-and-ready` job stays at 01:00.** It calls no model and
+  only sets cards to `ready`. The cards it readies wait for the first auto-launch
+  tick after 10:00.
+- **Change or disable the window** with `BOARD_QUIET_HOURS` in the board
+  service's environment (the systemd drop-in): `00:00-10:00` is the default,
+  `HH:MM-HH:MM` sets another window (it may cross midnight), `off` disables it.
+  A malformed value logs one warning and uses the default, never "no quiet
+  hours". Restart the board service after changing it.
+- **See it:** `GET /api/poller` shows `lastResult.reason` (for example
+  `quiet hours until 2026-12-28 10:00 Europe/Budapest`); the journal has the same
+  line, plus a line per card skipped because its first attempt would end past
+  midnight.
+- **The Run button is exempt.** A person pressed it, so a manual run is neither
+  refused nor stopped; it logs that it is running in quiet hours.
+
 ## Scheduled approval-ledger export (T-0434)
 
 ### The incident
