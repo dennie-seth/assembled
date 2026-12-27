@@ -471,7 +471,7 @@ export function createAutoLaunchPoller({
         const mins = Math.round(budgetMs / 60000);
         const reason = fit.neverFits
           ? `${candidate.id} (${agentLabel}) needs ${mins} min for a first attempt, longer than the whole time between quiet periods -- it never fits, so it is not started automatically`
-          : `${candidate.id} (${agentLabel}) needs ${mins} min for a first attempt, ending ${formatBudapest(now() + budgetMs)}, past the quiet start at ${formatBudapest(fit.nextStartMs)}`;
+          : `${candidate.id} (${agentLabel}) needs ${mins} min for a first attempt, ending ${formatBudapest(now() + budgetMs)}, at or past the quiet start at ${formatBudapest(fit.nextStartMs)}`;
         logger.log(`${LOG_PREFIX}: ${reason}`);
         quietSkipped.push(reason);
         continue;

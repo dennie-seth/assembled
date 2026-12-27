@@ -129,8 +129,8 @@ export function formatBudapest(ms) {
 }
 
 /**
- * Whether a phase (or run) budget of `budgetMs` starting at `nowMs` ends at or before the next quiet
- * start. `neverFits` means the budget is longer than the whole span between quiet periods, so
+ * Whether a phase (or run) budget of `budgetMs` starting at `nowMs` ends strictly before the next quiet
+ * start (work must end before midnight, not at it). `neverFits` means the budget is longer than the whole span between quiet periods, so
  * waiting will not help. Returns `{ fits, quiet, nextStartMs, resumeMs, neverFits }`; `resumeMs` is
  * when the quiet period (current, or the next one) ends.
  */
@@ -143,10 +143,10 @@ export function checkPhaseFits(nowMs, budgetMs, config) {
   const afterResume = quietState(state.endMs, config);
   const daySpanMs = afterResume.startMs - state.endMs;
   return {
-    fits: nowMs + budgetMs <= state.startMs,
+    fits: nowMs + budgetMs < state.startMs,
     quiet: false,
     nextStartMs: state.startMs,
     resumeMs: state.endMs,
-    neverFits: budgetMs > daySpanMs
+    neverFits: budgetMs >= daySpanMs
   };
 }

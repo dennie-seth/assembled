@@ -42,6 +42,7 @@ import { checkHostStatePreflight } from "./hostStatePreflight.js";
 import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
+import { TRANSITIONS } from "./lifecycle.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 
 /**
@@ -1560,7 +1561,7 @@ export class RunOrchestrator {
     const mins = Math.round(this._phaseTimeoutMsFor(agent) / 60_000);
     const why = fit.quiet
       ? `it is inside quiet hours (until ${formatBudapest(fit.resumeMs)})`
-      : `its ${mins}-minute budget would end after the quiet start at ${formatBudapest(fit.nextStartMs)}`;
+      : `its ${mins}-minute budget would end at or after the quiet start at ${formatBudapest(fit.nextStartMs)}`;
     return `quiet hours: the ${phase} phase was not started because ${why}; automatic runs resume after ${formatBudapest(fit.resumeMs)}`;
   }
 
@@ -1576,7 +1577,7 @@ export class RunOrchestrator {
     const reason = this._quietReason(phase, agent, fit);
     const current = await this.store.get(taskId);
     await this._updateAndBroadcast(taskId, {
-      status: "ready",
+      status: TRANSITIONS["in-progress"].quiet_stop,
       body: appendNote(current?.body ?? "", "Quiet Hours", reason)
     });
     await this._logFinalize(taskId, runLog, reason);
