@@ -562,6 +562,29 @@ unit changes.
 - **The Run button is exempt.** A person pressed it, so a manual run is neither
   refused nor stopped; it logs that it is running in quiet hours.
 
+## Per-run memory limit (T-0486)
+
+On 2026-12-27 a test in a T-0480 run used all 32 GB of WSL memory; the kernel
+killed a process in the board's cgroup and systemd stopped the whole unit
+(`OOMPolicy=stop`). Now each agent child starts in its own scope:
+`systemd-run --user --scope --quiet --collect --property=MemoryMax=20G
+--property=OOMPolicy=continue claude ...`. The scope execs the command in place,
+so the recorded pid, process-group kill and orphan reaper behave as before.
+
+- **The limit** is `BOARD_RUN_MEMORY_MAX` in the board service's environment
+  (the systemd drop-in): default `20G`; any systemd size (`512M`, `8G`, `50%`).
+  `off` starts children exactly as before. A malformed value logs one warning and
+  uses `20G`. Restart the board service after changing it.
+- **Without `systemd-run` or a user session** (CI, no `XDG_RUNTIME_DIR`), children
+  start unscoped and the board logs once: `agent runs have no memory limit`.
+- **Stopping the board** stops every active child itself (they no longer share
+  the unit's cgroup).
+- **Recognise a run that hit the limit:** the run ends abnormally (the `claude`
+  process dies with SIGKILL, exit 137) while the board stays up. `journalctl
+  --user -k` / `journalctl --user | grep -i oom` shows `run-u<N>.scope: A process
+  of this unit has been killed by the OOM killer`. `systemd-cgls` lists live
+  scopes as `run-u<N>.scope`.
+
 ## Scheduled approval-ledger export (T-0434)
 
 ### The incident
