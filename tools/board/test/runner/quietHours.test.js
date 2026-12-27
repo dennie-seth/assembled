@@ -406,8 +406,9 @@ describe("RunOrchestrator and quiet hours", () => {
 
   it("a second phase (reviewer) that would pass midnight is not started", async () => {
     const h = makeHarness({ startIso: "2026-12-28T20:00:00Z" });
+    const implementer = await h.child(1);
     h.clock.ms = iso("2026-12-28T22:30:00Z"); // implementer finishes at 23:30 local
-    (await h.child(1)).emit("exit", 0, null);
+    implementer.emit("exit", 0, null);
     await h.run;
     expect(h.runner.start).toHaveBeenCalledTimes(1);
     const t = await h.store.get("T-0001");

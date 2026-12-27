@@ -1,0 +1,152 @@
+/**
+ * Quiet hours (T-0485): standing owner rule -- no agent work is started, retried or continued
+ * between 00:00 and 10:00 Europe/Budapest, because the laptop is audible at night.
+ *
+ * One pure module decides. It takes an instant (epoch ms) and answers whether it is quiet and
+ * when the relevant quiet period starts and ends. The zone is resolved through `Intl`, never a
+ * fixed offset and never the host's zone, so clock changes (23:00Z->08:00Z in March, 22:00Z->
+ * 09:00Z in October) and a host running in UTC both come out right.
+ *
+ * Fail-safe: a malformed `BOARD_QUIET_HOURS` falls back to the default window, never to "no
+ * quiet hours". Only the literal `off` disables it.
+ */
+
+export const QUIET_HOURS_TIME_ZONE = "Europe/Budapest";
+export const DEFAULT_QUIET_HOURS = "00:00-10:00";
+export const QUIET_HOURS_ENV_VAR = "BOARD_QUIET_HOURS";
+
+const DAY_MS = 24 * 3600_000;
+
+const partsFormat = new Intl.DateTimeFormat("en-GB", {
+  timeZone: QUIET_HOURS_TIME_ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit"
+});
+
+/** Local wall-clock reading of `ms` in Budapest, as if it were UTC (ms precision dropped to s). */
+function localAsUtcMs(ms) {
+  const p = {};
+  for (const { type, value } of partsFormat.formatToParts(new Date(ms))) p[type] = Number(value);
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+}
+
+/** Epoch ms of the given Budapest wall-clock time. `dayStartUtc` is Date.UTC(y, m, d) of the local date. */
+function zonedInstant(dayStartUtc, minutesOfDay) {
+  const wanted = dayStartUtc + minutesOfDay * 60_000;
+  const offsetAt = (t) => localAsUtcMs(t) - Math.floor(t / 1000) * 1000;
+  let guess = wanted - offsetAt(wanted);
+  guess = wanted - offsetAt(guess);
+  return guess;
+}
+
+const TIME_RE = /^(\d{1,2}):(\d{2})$/;
+
+function parseClock(text) {
+  const m = TIME_RE.exec(text);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h > 23 || min > 59) return null;
+  return h * 60 + min;
+}
+
+function buildConfig(raw) {
+  const [a, b, ...rest] = String(raw).split("-");
+  if (rest.length > 0 || b === undefined) return null;
+  const startMinutes = parseClock(a.trim());
+  const endMinutes = parseClock(b.trim());
+  if (startMinutes === null || endMinutes === null || startMinutes === endMinutes) return null;
+  return { enabled: true, startMinutes, endMinutes, raw: `${a.trim()}-${b.trim()}` };
+}
+
+/** Parses a `BOARD_QUIET_HOURS` value. `off` disables; anything unparseable warns once and uses the default. */
+export function parseQuietHours(raw, { logger = console } = {}) {
+  const text = raw === undefined || raw === null ? "" : String(raw).trim();
+  if (text === "") return buildConfig(DEFAULT_QUIET_HOURS);
+  if (text.toLowerCase() === "off") return { enabled: false, startMinutes: 0, endMinutes: 0, raw: "off" };
+  const parsed = buildConfig(text);
+  if (parsed) return parsed;
+  logger.warn?.(
+    `quiet hours: ignoring malformed ${QUIET_HOURS_ENV_VAR}=${JSON.stringify(text)} -- using the default ${DEFAULT_QUIET_HOURS} (use "off" to disable)`
+  );
+  return buildConfig(DEFAULT_QUIET_HOURS);
+}
+
+export function quietHoursFromEnv({ env = process.env, logger = console } = {}) {
+  return parseQuietHours(env[QUIET_HOURS_ENV_VAR], { logger });
+}
+
+/** Every window interval around `ms`: [{startMs, endMs}], ordered, covering yesterday through +3 days. */
+function windowsAround(ms, config) {
+  const local = new Date(localAsUtcMs(ms));
+  const today = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
+  const crossesMidnight = config.endMinutes < config.startMinutes;
+  const out = [];
+  for (let d = -1; d <= 3; d++) {
+    const day = today + d * DAY_MS;
+    out.push({
+      startMs: zonedInstant(day, config.startMinutes),
+      endMs: zonedInstant(day + (crossesMidnight ? DAY_MS : 0), config.endMinutes)
+    });
+  }
+  return out;
+}
+
+/**
+ * `{ quiet, startMs, endMs }`. While quiet, the period is the current one; otherwise the next one.
+ * Disabled config: `{ quiet: false, startMs: null, endMs: null }`. A period is [start, end): 00:00
+ * is quiet, 10:00 is not.
+ */
+export function quietState(ms, config) {
+  if (!config?.enabled) return { quiet: false, startMs: null, endMs: null };
+  const windows = windowsAround(ms, config);
+  const current = windows.find((w) => w.startMs <= ms && ms < w.endMs);
+  if (current) return { quiet: true, ...current };
+  const next = windows.find((w) => w.startMs > ms);
+  return { quiet: false, ...next };
+}
+
+const labelFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: QUIET_HOURS_TIME_ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit"
+});
+
+/** "2026-12-28 10:00 Europe/Budapest" */
+export function formatBudapest(ms) {
+  const p = {};
+  for (const { type, value } of labelFormat.formatToParts(new Date(ms))) p[type] = value;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute} ${QUIET_HOURS_TIME_ZONE}`;
+}
+
+/**
+ * Whether a phase (or run) budget of `budgetMs` starting at `nowMs` ends at or before the next quiet
+ * start. `neverFits` means the budget is longer than the whole span between quiet periods, so
+ * waiting will not help. Returns `{ fits, quiet, nextStartMs, resumeMs, neverFits }`; `resumeMs` is
+ * when the quiet period (current, or the next one) ends.
+ */
+export function checkPhaseFits(nowMs, budgetMs, config) {
+  const state = quietState(nowMs, config);
+  if (!config?.enabled) return { fits: true, quiet: false, nextStartMs: null, resumeMs: null, neverFits: false };
+  if (state.quiet) {
+    return { fits: false, quiet: true, nextStartMs: state.startMs, resumeMs: state.endMs, neverFits: false };
+  }
+  const afterResume = quietState(state.endMs, config);
+  const daySpanMs = afterResume.startMs - state.endMs;
+  return {
+    fits: nowMs + budgetMs <= state.startMs,
+    quiet: false,
+    nextStartMs: state.startMs,
+    resumeMs: state.endMs,
+    neverFits: budgetMs > daySpanMs
+  };
+}

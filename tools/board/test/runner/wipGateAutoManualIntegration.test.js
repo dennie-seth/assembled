@@ -313,7 +313,7 @@ describe("T-0379 integration: a manual launch (not through the poller), through 
 
     await launchFn({ orchestrator, id: "T-0001", trigger: LAUNCH_TRIGGERS.MANUAL, logger: makeLogger() });
 
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
     expect(await listActiveReservations({ runsDir })).toHaveLength(1);
 
     const advisoryFile = (await fs.readdir(runsDir)).find((f) => f.endsWith(".advisory.json"));
@@ -330,7 +330,7 @@ describe("T-0379 integration: a manual launch (not through the poller), through 
       trigger: LAUNCH_TRIGGERS.MANUAL,
       logger: makeLogger()
     });
-    expect(unknownEstimateOrchestrator.runCard).toHaveBeenCalledWith("T-0001");
+    expect(unknownEstimateOrchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
 
     const unmeasuredRunsDir = await fs.mkdtemp(path.join(os.tmpdir(), "wip-gate-integration-test-2-"));
     try {
@@ -349,7 +349,7 @@ describe("T-0379 integration: a manual launch (not through the poller), through 
             evaluateAdmissionFn: (evalArgs) => realEvaluateAdmission({ ...evalArgs, unitConversion: UNIT_CONVERSION })
           })
       });
-      expect(unmeasuredOrchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(unmeasuredOrchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
     } finally {
       await rmRetrying(unmeasuredRunsDir);
     }

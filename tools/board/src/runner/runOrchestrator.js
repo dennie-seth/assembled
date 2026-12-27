@@ -42,6 +42,7 @@ import { checkHostStatePreflight } from "./hostStatePreflight.js";
 import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
+import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 
 /**
  * Default hard cap on total implementer/reviewer runs a card can consume across its bounded
@@ -177,7 +178,7 @@ export function resolvePhaseTimeoutMs(
 }
 
 /** PHASE_TIMEOUT_MS env var: a global override across every agent, or null when unset/invalid. */
-function phaseTimeoutOverrideFromEnv() {
+export function phaseTimeoutOverrideFromEnv() {
   const raw = process.env[PHASE_TIMEOUT_ENV_VAR];
   const parsed = Number(raw);
   return raw && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -389,9 +390,14 @@ export class RunOrchestrator {
     createCardFn = createCardDefault,
     hostIssueRegistry = KNOWN_HOST_ISSUES,
     now = () => new Date(),
+    quietHours = quietHoursFromEnv(),
     sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     onIdle = () => {}
   }) {
+    /** T-0485: the 00:00-10:00 Europe/Budapest window; see quietHours.js. */
+    this.quietHours = quietHours;
+    /** taskId -> launch trigger of the run in flight ("auto" unless the Run button started it). */
+    this._runTriggers = new Map();
     this.store = store;
     this.hub = hub;
     this.runner = runner;
@@ -570,7 +576,7 @@ export class RunOrchestrator {
     }
   }
 
-  async runCard(taskId) {
+  async runCard(taskId, { trigger = "auto" } = {}) {
     const task = await this.store.get(taskId);
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
@@ -598,6 +604,11 @@ export class RunOrchestrator {
     const worktreeDir = path.join(this.worktreesDir, taskId);
 
     this.activeCardIds.add(taskId);
+    // T-0485: a run started by the Run button is exempt from quiet hours (a person pressed it).
+    this._runTriggers.set(taskId, trigger);
+    if (trigger === "manual" && quietState(this.now().getTime(), this.quietHours).quiet) {
+      console.log(`assembled-board: ${taskId} is running in quiet hours (manual trigger -- exempt)`);
+    }
     // T-0367 fix round (Codex review 2026-09-12, P1): minted/persisted before ANY process is
     // spawned (worktree setup, planner, implementer, reviewer, merge-conflict all follow this),
     // so every usage-ledger entry this run produces carries the SAME id -- a rerun of this same
@@ -657,6 +668,7 @@ export class RunOrchestrator {
         await this._preserveBranch(taskId, worktreeDir, branch);
       }
       this.activeCardIds.delete(taskId);
+      this._runTriggers.delete(taskId);
       // Best-effort: the orphan reaper only ever trusts a *present* runstate file, so once
       // there's no more span of runCard() left to protect, clearing it (rather than leaving a
       // stale pid behind) keeps a future restart's liveness check from having to reason about
@@ -701,6 +713,7 @@ export class RunOrchestrator {
   async _runCardInWorktree(taskId, task, worktreeDir, branch, runLog, reused = false) {
     // Unassigned cards run planner first to expand the spec, then a generic implementer.
     if (task.agent === null) {
+      if (await this._stopForQuietHours(taskId, "planning", "planner", runLog)) return;
       const plannerOk = await this._planUnassignedCard(taskId, task, worktreeDir, runLog);
       if (!plannerOk) return;
     }
@@ -898,6 +911,10 @@ export class RunOrchestrator {
       runId: runLog.runId
     });
 
+    if (await this._stopForQuietHours(taskId, "implementer", effectiveAgent, runLog)) {
+      return { stop: true };
+    }
+
     const implementerResult = await this._runPhase({
       taskId,
       task,
@@ -955,6 +972,10 @@ export class RunOrchestrator {
         "no commits on branch — skipping validation; the implementer phase produced no committed changes relative to develop";
       await this._logCapture(taskId, runLog, note);
       await this._blocked(taskId, note);
+      return { stop: true };
+    }
+
+    if (await this._stopForQuietHours(taskId, "reviewer", "reviewer", runLog)) {
       return { stop: true };
     }
 
@@ -1518,6 +1539,48 @@ export class RunOrchestrator {
     }
 
     return { ...result, events, cancelled: entry.cancelled, invocationId };
+  }
+
+  /** Public phase budget lookup -- the auto-launch poller sums these to decide whether a card fits before quiet hours. */
+  phaseTimeoutMsFor(agent) {
+    return this._phaseTimeoutMsFor(agent);
+  }
+
+  /**
+   * T-0485: null when `agent`'s next phase may start now, else the `checkPhaseFits` result
+   * explaining why not. A manually launched run is always exempt.
+   */
+  _quietBlock(taskId, agent) {
+    if (this._runTriggers.get(taskId) === "manual") return null;
+    const fit = checkPhaseFits(this.now().getTime(), this._phaseTimeoutMsFor(agent), this.quietHours);
+    return fit.fits ? null : fit;
+  }
+
+  _quietReason(phase, agent, fit) {
+    const mins = Math.round(this._phaseTimeoutMsFor(agent) / 60_000);
+    const why = fit.quiet
+      ? `it is inside quiet hours (until ${formatBudapest(fit.resumeMs)})`
+      : `its ${mins}-minute budget would end after the quiet start at ${formatBudapest(fit.nextStartMs)}`;
+    return `quiet hours: the ${phase} phase was not started because ${why}; automatic runs resume after ${formatBudapest(fit.resumeMs)}`;
+  }
+
+  /**
+   * T-0485: if the next phase of an automatic run cannot finish before quiet hours, stop the run
+   * between phases -- committed work is kept (runCard's finally pushes it), the card goes back to
+   * `ready` with a note naming the reason and resume time. Deliberately NOT a FAIL: no round, no
+   * escalation, no verdict. Returns true when the caller must stop.
+   */
+  async _stopForQuietHours(taskId, phase, agent, runLog) {
+    const fit = this._quietBlock(taskId, agent);
+    if (!fit) return false;
+    const reason = this._quietReason(phase, agent, fit);
+    const current = await this.store.get(taskId);
+    await this._updateAndBroadcast(taskId, {
+      status: "ready",
+      body: appendNote(current?.body ?? "", "Quiet Hours", reason)
+    });
+    await this._logFinalize(taskId, runLog, reason);
+    return true;
   }
 
   /** Phase budget for the agent this phase runs as -- see resolvePhaseTimeoutMs for precedence. */
@@ -2137,6 +2200,14 @@ export class RunOrchestrator {
       runLog,
       `Merge conflicts against origin/${this.baseBranch} in: ${mergeResult.conflictedFiles.join(", ")} -- handing back to ${effectiveAgent} for resolution.`
     );
+
+    // T-0485: a conflict resolution needs an agent phase. If it does not fit before quiet hours,
+    // follow the existing "sync failed" path instead of starting it.
+    const quietFit = this._quietBlock(taskId, effectiveAgent);
+    if (quietFit) {
+      await this._abortMergeBestEffort(worktreeDir);
+      return { ok: false, reason: this._quietReason("merge-conflict resolution", effectiveAgent, quietFit) };
+    }
 
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
