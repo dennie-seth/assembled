@@ -512,3 +512,111 @@ def test_sweep_fails_a_blender_record_with_a_controlnet(tmp_path):
 
 def test_sha_helper_is_used():
     assert sha(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
+# ------------------------------------------------------------------ fix round 2
+
+
+def test_deleted_negative_node_fails():
+    wf = make_wf()
+    del wf["4"]
+    assert "'4'" in problems(wf)
+
+
+def test_link_to_output_99_fails():
+    wf = make_wf()
+    wf["6"]["inputs"]["model"] = ["1", 99]
+    assert "99" in problems(wf)
+
+
+def test_real_multi_output_links_pass():
+    wf = make_wf()
+    wf["10"]["inputs"]["model"] = ["1", 2]  # CheckpointLoaderSimple has 3 outputs
+    assert check(wf) == []
+
+
+def test_lora_loader_has_two_outputs():
+    wf = make_wf()
+    wf["6"]["inputs"]["model"] = ["10", 2]
+    assert "output 2" in problems(wf)
+
+
+def test_link_to_save_node_fails():
+    wf = make_wf()
+    wf["5"]["inputs"]["extra"] = ["8", 0]
+    assert "output 0" in problems(wf)
+
+
+def test_file_name_shaped_link_in_no_load_node_fails():
+    wf = make_wf()
+    wf["5"]["inputs"]["extra"] = ["x.png", 0]
+    assert "x.png" in problems(wf)
+
+
+def test_negative_not_traceable_to_text_fails():
+    wf = make_wf()
+    wf["6"]["inputs"]["negative"] = ["5", 0]
+    assert "negative" in problems(wf)
+
+
+def test_negative_missing_fails():
+    wf = make_wf()
+    del wf["6"]["inputs"]["negative"]
+    assert "negative" in problems(wf)
+
+
+def _average(strength_link=True) -> dict:
+    wf = make_wf()
+    wf["30"] = {
+        "class_type": "ConditioningAverage",
+        "inputs": {
+            "conditioning_to": ["3", 0],
+            "conditioning_from": ["3", 0],
+            "conditioning_to_strength": ["31", 0] if strength_link else 0.5,
+        },
+    }
+    wf["31"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 0.5}}
+    wf["6"]["inputs"]["positive"] = ["30", 0]
+    return wf
+
+
+def test_linked_strength_is_not_a_prompt():
+    assert check(_average()) == []
+
+
+def test_combine_needs_both_prompt_inputs():
+    wf = make_wf()
+    wf["30"] = {"class_type": "ConditioningCombine", "inputs": {"conditioning_1": ["3", 0]}}
+    wf["6"]["inputs"]["positive"] = ["30", 0]
+    assert "positive" in problems(wf)
+
+
+def test_average_needs_to_and_from():
+    wf = _average(False)
+    del wf["30"]["inputs"]["conditioning_from"]
+    assert "positive" in problems(wf)
+
+
+def test_zero_out_on_positive_path_fails():
+    wf = make_wf()
+    wf["30"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}}
+    wf["6"]["inputs"]["positive"] = ["30", 0]
+    assert "ConditioningZeroOut" in problems(wf)
+
+
+def test_zero_out_inside_combine_on_positive_fails():
+    wf = make_wf()
+    wf["30"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["3", 0]}}
+    wf["31"] = {
+        "class_type": "ConditioningCombine",
+        "inputs": {"conditioning_1": ["3", 0], "conditioning_2": ["30", 0]},
+    }
+    wf["6"]["inputs"]["positive"] = ["31", 0]
+    assert "ConditioningZeroOut" in problems(wf)
+
+
+def test_zero_out_on_negative_side_is_fine():
+    wf = make_wf()
+    wf["30"] = {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}}
+    wf["6"]["inputs"]["negative"] = ["30", 0]
+    assert check(wf) == []
