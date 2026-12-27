@@ -431,11 +431,16 @@ def test_conditioning_link_to_a_bad_slot_fails():
 
 
 def test_shared_nodes_do_not_make_the_walk_exponential():
+    from asset_gate.blender_workflow import _Check
+
     wf = make_wf()
     prev = "3"
-    for i in range(200, 240):
+    for i in range(200, 216):  # 16 nodes: enough to show doubling, harmless if it happens
         wf[str(i)] = {"class_type": "ConditioningCombine", "inputs": {"conditioning_1": [prev, 0], "conditioning_2": [prev, 0]}}
         prev = str(i)
+    c = _Check(make_ref(), wf, WF)
+    assert c.texts([prev, 0]) == (POS,)  # one text, not 2**16 copies
+    assert c.visits == 17  # each node once
     wf["6"]["inputs"]["positive"] = [prev, 0]
     assert check(wf) == []
 
