@@ -70,8 +70,15 @@ def _cmd_art_indexed_preservation(args: argparse.Namespace) -> int:
 
 
 def _cmd_provenance_model_hash(args: argparse.Namespace) -> int:
-    prov = json.loads(args.provenance.read())
-    return _report_and_exit([provenance_mod.check_provenance_model_hash(prov)])
+    name = getattr(args.provenance, "name", "<provenance>")
+    try:
+        prov = json.loads(args.provenance.read())
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        return _report_and_exit([provenance_mod.invalid_json_result(str(name), exc)])
+    # The asset class comes from the real file when it sits under assets/final/;
+    # --path is only for a file that does not (and never overrides one that does).
+    rel = provenance_mod.rel_under_assets_final(str(name)) or getattr(args, "path", None)
+    return _report_and_exit([provenance_mod.check_provenance_model_hash(prov, rel)])
 
 
 def _cmd_provenance_sweep(args: argparse.Namespace) -> int:
@@ -217,6 +224,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="validate model_hash is present and non-null in a provenance sidecar (T-0151)",
     )
     p.add_argument("provenance", type=argparse.FileType("r"), help=".provenance.json path")
+    p.add_argument(
+        "--path",
+        default=None,
+        help=(
+            "the sidecar's path relative to assets/final (e.g. character/x.provenance.json); "
+            "a Blender record under character/ must then carry the character-gate fields"
+        ),
+    )
     p.set_defaults(func=_cmd_provenance_model_hash)
 
     p = sub.add_parser(
