@@ -4,9 +4,8 @@ paths: ["tools/asset-gate/**", "tools/comfy-client/**", "tools/gen-client-base/*
 
 # Python conventions
 
-First Python code in the repo (T-0102). Establishes the pattern for later
-Python tooling (e.g. T-0101's deterministic synthesis script, T-0071's
-`comfy-client`).
+The pattern comes from the repo's first Python package, `tools/asset-gate`
+(T-0102), and applies to every Python package here.
 
 - **Package layout:** `src/<pkg>/` + `tests/`, installed editable
   (`pip install -e ".[dev]"`) into a per-package `.venv/` (gitignored).

@@ -218,6 +218,61 @@ describe("diffPlannerFileView + applyPlannerFileViewDiff", () => {
     expect(await store.get("T-0001")).toMatchObject({ approved_by: null, approved_at: null });
   });
 
+  // AP-7 (T-0495), db-mode half: a planner may not remove the gate from an existing card.
+  it("rejects a planner run turning requires_approval off on a gated card, and writes nothing", async () => {
+    await store.update("T-0001", { requires_approval: true });
+    const { tasksDir, before } = await setupWorktree("T-0016");
+    const raw = await fs.readFile(path.join(tasksDir, "T-0001.md"), "utf8");
+    await fs.writeFile(
+      path.join(tasksDir, "T-0001.md"),
+      raw.replace("requires_approval: true", "requires_approval: false"),
+      "utf8"
+    );
+
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(false);
+    expect(plan.violations.map((v) => v.message).join(" ")).toMatch(/requires_approval/);
+    expect(await store.get("T-0001")).toMatchObject({ requires_approval: true });
+  });
+
+  it("rejects a planner run deleting requires_approval from a gated card, and writes nothing", async () => {
+    await store.update("T-0001", { requires_approval: true });
+    const { tasksDir, before } = await setupWorktree("T-0017");
+    const raw = await fs.readFile(path.join(tasksDir, "T-0001.md"), "utf8");
+    const stripped = raw.replace(/^requires_approval:.*\n/m, "");
+    expect(stripped).not.toMatch(/requires_approval/);
+    await fs.writeFile(path.join(tasksDir, "T-0001.md"), stripped, "utf8");
+
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(false);
+    expect(await store.get("T-0001")).toMatchObject({ requires_approval: true });
+  });
+
+  it("applies a planner run adding the gate to a NEW card", async () => {
+    const { tasksDir, before } = await setupWorktree("T-0018");
+    await fs.writeFile(
+      path.join(tasksDir, "T-0003.md"),
+      serializeTask(makeTask({ id: "T-0003", title: "New gated", requires_approval: true })),
+      "utf8"
+    );
+
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(true);
+    await applyPlannerFileViewDiff({ store, plan });
+    expect(await store.get("T-0003")).toMatchObject({ requires_approval: true });
+  });
+
+  it("still allows other-field edits on a gated card", async () => {
+    await store.update("T-0001", { requires_approval: true });
+    const { tasksDir, before } = await setupWorktree("T-0019");
+    const raw = await fs.readFile(path.join(tasksDir, "T-0001.md"), "utf8");
+    await fs.writeFile(path.join(tasksDir, "T-0001.md"), raw.replace('agent: "infra"', 'agent: "server"'), "utf8");
+
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(true);
+    expect(plan.updates).toEqual([{ id: "T-0001", patch: { agent: "server" } }]);
+  });
+
   it("detects a new card file as a create", async () => {
     const { tasksDir, before } = await setupWorktree("T-0011");
     await fs.writeFile(

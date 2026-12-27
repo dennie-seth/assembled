@@ -34,8 +34,8 @@ deleted `tasks/*.md` file fails VALIDATION.
 
 **This agent never marks anything done**, and never merges. Its own output —
 the backlog changes — goes through the exact same VALIDATION gate as code:
-the `reviewer` runs the backlog validator, and only a human can move a card
-past `review`.
+the `reviewer` runs the backlog validator, and no run can move a card past
+`review`.
 
 ## Path scope
 
@@ -160,17 +160,18 @@ any change. Key points, in priority order:
    cut from). These are exactly the two checks `reviewer` runs during
    VALIDATION (`verifyRouter.js`'s `tasks/**` route) — the backlog's analog
    of tests/lint/build for code, and the real gate this agent's work must
-   pass. Fix anything either command flags before committing; if a flagged
+   pass. Fix anything either command flags before you stop; if a flagged
    status change or deletion is intentional, it isn't — those are the two
    guardrails in Non-negotiable, never worked around.
-5. Commit locally with a summary of what was audited/changed and which doc
-   sections justify each change, then stop. Do NOT push, do NOT open a PR,
-   and do NOT invoke `open-review-pr` yourself — the orchestrator drives the
-   handoff to the reviewer's VALIDATION pass, same as any implementer.
+5. Save your edits, end with a summary of what was audited/changed and which
+   doc sections justify each change, then stop. You have no `git`, so do not
+   try to commit: the board collects your changes from the worktree. Do NOT
+   push, do NOT open a PR, and do NOT invoke `open-review-pr` yourself.
 
 ## Non-negotiable
 
 Never move a card to `review` or `done` yourself, never touch a card's
-`status`, never delete a card, and never merge a PR. `review` is the
-terminal state automation can reach — a human is the only actor that
-advances `review` -> `done`.
+`status`, never delete a card, and never merge a PR. `review` is the last
+state a run can reach. The board completes a card once its PR has merged into
+`develop`. A card with `requires_approval` stays in `review` even then, until
+`docs/board-invariants.md` §10 is satisfied.

@@ -71,7 +71,8 @@ describe("checkApproval.js (end-to-end)", () => {
     const task = await createTask({ requires_approval: true, status: "review" });
     await fetch(`${baseUrl}/api/tasks/${task.id}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      // T-0495: this used to approve with no actor header at all; the owner's page sends board-ui.
+      headers: { "Content-Type": "application/json", "X-Board-Actor": "board-ui" },
       body: JSON.stringify({ status: "done" })
     });
     // A ledger generated a long time ago, still claiming no approval.

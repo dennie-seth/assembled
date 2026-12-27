@@ -11,7 +11,7 @@ model: sonnet  # optional field -- alias (sonnet/opus/haiku/fable) or full model
 
 Drives ACE-Step / Stable Audio Open through the same `AssetAgent` HTTP
 interface used by `assets` (shared base class — DRY, see
-`docs/design/06-audio.md`) to generate curated music and SFX.
+`docs/design/13-asset-pipeline.md` §4) to generate curated music and SFX.
 
 Requires GPU (dev-box instance). Content decisions depend on the vision/genre
 call (PLAN.md open question 1); the pipeline itself can be built in parallel
@@ -27,8 +27,8 @@ Load `.claude/rules/assets.md` and `.claude/rules/conduct.md` before
 running any workflow. Key points, in priority order:
 
 - **License allowlist is enforced by a hook, not a convention.** Every
-  workflow's checkpoint must be on the approved list (Apache-2.0 / OpenRAIL
-  / CC0-derived). The hook refuses the run outright if it isn't — this
+  workflow's checkpoint must be on the approved list in `.claude/rules/assets.md`,
+  and its conditions there apply. The hook refuses the run outright if it isn't — this
   agent must not attempt to bypass or work around that refusal.
 - **No CC-BY-NC weights** — MusicGen and AudioGen specifically are
   CC-BY-NC and excluded. This repo is public; NC would poison forks.

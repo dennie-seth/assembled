@@ -29,7 +29,7 @@ what makes parallel cards safe (see `docs/branching.md`).
 ## Lifecycle
 
 ```
-ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[human]--> done
+ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[see table]--> done
                      ^                                    |
                      |------------------[FAIL + reasons]--+
 
@@ -40,20 +40,22 @@ ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> revi
 |---|---|---|---|
 | `ready` | — | human queues the card | Run triggers `in-progress` |
 | `in-progress` | implementer agent (`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
-| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` (with reasons attached to the card) |
-| `review` | human only | reviewer PASS | human merges and moves to `done`, or bounces back to `in-progress` with notes |
-| `done` | human only | human approval | terminal |
-| `blocked` | — | runner failed to launch/complete a run (crash, tool denial, timeout) | human investigates, requeues to `ready` |
+| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` if the board retries, otherwise `blocked` (with reasons attached to the card); NEEDS_HUMAN_DECISION -> `blocked` |
+| `review` | no run | reviewer PASS | the board moves it to `done` once its PR has merged into `develop`, or a person bounces it back to `in-progress` with notes. A card with `requires_approval` stays here even after the merge, until `docs/board-invariants.md` §10 is satisfied |
+| `done` | the board, or a person | PR merged into `develop`, or moved by @DennieSeth | terminal |
+| `blocked` | — | runner failed to launch/complete a run (crash, timeout), retries are exhausted or stopped for lack of progress, or the reviewer returned NEEDS_HUMAN_DECISION | human investigates, requeues to `ready` |
 
-**Non-negotiable:** an agent never moves a card to `done` and never merges a
-PR. `review` is the terminal state automation can reach — a human is the only
-actor that can advance `review` -> `done`. This is the one quality gate that
-isn't self-graded. See `CLAUDE.md` invariants and `docs/PLAN.md` §Phase 2.
+**Non-negotiable:** a working agent never moves a card to `done` and never
+merges a PR. `review` is the last state a run can reach. The board completes a
+card once its PR has merged into `develop`. A card with `requires_approval`
+stays in `review` even then, until `docs/board-invariants.md` §10 is satisfied.
+No run grades its own work. See `CLAUDE.md` invariants and `docs/PLAN.md` §Phase 2.
 
 If the runner itself fails — the CLI process won't spawn, the stream dies
 mid-run, the worktree can't be created — the card goes to `blocked` with the
 failure reason attached. `blocked` is not a lifecycle state an agent chooses;
-it's what happens when the lifecycle can't run at all.
+the board sets it. A check the reviewer could not run, such as a denied command,
+is a FAIL.
 
 ## Implementer workflow (ordering)
 
@@ -75,10 +77,10 @@ follows the same order, enforced by the `tdd` skill:
 
 | Agent | Path scope | Tools | Model | Role |
 |---|---|---|---|---|
-| `infra` | `tools/**`, `.github/**`, `.claude/**`, `docs/**` | Read, Write, Edit, Grep, Glob, Bash (node/npm/vitest, git) | `sonnet` | Board tooling, CI config, docs, agent/rule/skill authoring |
+| `infra` | `tools/**`, `.github/**`, `docs/**` | Read, Write, Edit, Grep, Glob, Bash (node/npm/vitest, git) | `sonnet` | Board tooling, CI config, docs. `.claude/**` is changed by hand: a board run cannot write there |
 | `server` | `server/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (cmake, doctest/ctest, clang-format, docker compose for a throwaway PG, git) | `sonnet` | Drogon/Postgres backend |
-| `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, gdUnit4, git) | `sonnet` | Godot + GDExtension |
-| `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU; active only after art direction lands (PLAN.md open question 3) |
+| `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, git) | `sonnet` | Godot + GDExtension |
+| `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU |
 | `audio` | `assets/src/**`, `assets/final/audio/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP, ACE-Step / Stable Audio), Grep, Glob | `sonnet` | Generated music/SFX; shares the `AssetAgent` interface with `assets` (DRY) |
 | `planner` | `tasks/**` (read/write), `docs/**` (read-only) | Read, Write, Edit, Grep, Glob — no Bash, no source paths | `opus` | Audits/extends the backlog against the design docs. Never touches `status`, never deletes a card, never marks anything `done`. |
 | `reviewer` | path-aware — loads rules for whatever paths a card actually touched | Read, Grep, Glob, Bash (subsystem tests/lint/build only) | `opus` | The `VALIDATION` gate. Read-only on source: no Write/Edit of production code. |
@@ -127,7 +129,7 @@ touch that path. See `.claude/rules/*.md`.
 | `conduct.md` | all paths (global) | TDD test-first, no free-text UGC, commit trailer, git-flow, never-auto-done, asset provenance |
 | `cpp.md` | `server/**`, `client/**` | clang-format, RAII, CMake, doctest, SOLID/DRY, getters/setters, Doxygen |
 | `js.md` | `tools/**` | ESM, Vite/Vitest, `127.0.0.1` binding, task-store-is-one-file-per-task |
-| `godot.md` | `client/**` (`*.gd`, `*.tscn`, `*.tres`) | GDScript conventions, gdUnit4, scene/node idioms, `shared/` template tables |
+| `godot.md` | `client/**` (`*.gd`, `*.tscn`, `*.tres`) | GDScript conventions, headless tests, scene/node idioms, `shared/` template tables |
 | `assets.md` | `assets/**` | License allowlist hook, provenance, LFS, `art/*` branch policy |
 | `sql.md` | `server/**` (migrations) | Plain SQL + version table, up/down idempotent, FK-as-UGC-guarantee |
 | `planner.md` | `tasks/**` | Card-authoring quality, grounding in design docs, ID/dependency hygiene, never-touch-status / never-delete / never-done guardrails |
@@ -140,10 +142,10 @@ Reusable procedures agents invoke by name. See `.claude/skills/*/SKILL.md`.
 |---|---|---|
 | `tdd` | all implementers | The design -> failing tests -> green -> refactor loop; Definition of Done |
 | `verify` | all implementers, `reviewer` | Run the changed subsystem's test + lint + build, report green/red |
-| `open-review-pr` | all implementers | Commit (with trailer), push `feature/T-NNNN`, open PR to `develop`, move card to `review` — never `done` |
-| `review` | `reviewer` | Run `verify`, audit diff against path rules + `conduct.md`, emit PASS/FAIL with notes, set card state |
+| `open-review-pr` | interactive or manual work outside the Agent Runner | Commit (with trailer), push `feature/T-NNNN`, open PR to `develop`, move card to `review` — never `done` |
+| `review` | `reviewer` | Run `verify`, audit diff against path rules + `conduct.md`, return PASS, FAIL or NEEDS_HUMAN_DECISION with notes. The board moves the card |
 | `new-migration` | `server` | Scaffold a plain-SQL migration + version bump |
-| `new-gdextension-class` | `client` | Scaffold a registered C++ class + GDScript binding + gdUnit4 test |
+| `new-gdextension-class` | `client` | Scaffold a registered C++ class + GDScript binding + headless Godot test |
 | `asset-provenance` | `assets`, `audio` | Append to `ASSET_PROVENANCE.md`; refuse if checkpoint license isn't allowlisted |
 
 ## Guardrails
@@ -182,5 +184,5 @@ Reusable procedures agents invoke by name. See `.claude/skills/*/SKILL.md`.
   files, but it cannot Write or Edit production code. A PASS/FAIL verdict
   from an agent that could also silently patch the code to pass would not be
   a real gate.
-- **`review` -> `done` is human-only,** with no exception path. See Lifecycle
-  above.
+- **No run moves a card from `review` to `done`,** with no exception path. The
+  board does it after the PR has merged. See Lifecycle above.
