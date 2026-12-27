@@ -93,22 +93,25 @@ exactly how much evidence exists: the real history has precisely **two** distinc
 reset cycles with two or more measured readings at all, never more. One is the shipped sample
 above; the other, `resetsAt 1790200800`, spans `2026-09-18T23:36:29.105Z` →
 `2026-09-23T06:11:15.534Z`, has 76 readings, and shows a real 0.49 utilization increase -- a
-genuine candidate, not a reading-count shortage. It never becomes a second sample because of
+genuine candidate. So the main cause of the missing rate is that the history holds too few usable
+weekly cycles: two with enough timed readings, one of them usable, against the five that
+`MIN_SAMPLES_FOR_USABLE_CONVERSION` requires. Censoring is a second, smaller cause: it removed
+one of those two. The second cycle never becomes a sample because of
 `deriveRateSamplesForWindow`'s all-or-nothing censoring rule
 (`usdUtilizationConversion.js`: "A cycle is dropped ... when ... ANY ledger entry inside its
 interval is censored") -- if even one usage-ledger entry recorded during a candidate cycle's
 interval has `costUsd: null`, the whole cycle is discarded rather than approximated from a
 partial, artificially-low subtotal. This one candidate cycle's interval contains exactly **5**
 such entries: `2026-09-19T12:51:19.984Z`, `2026-09-19T15:02:21.990Z`, `2026-09-19T15:06:17.593Z`,
-`2026-09-21T13:31:43.353Z`, `2026-09-21T14:12:42.911Z` -- a censoring-driven gap, not a
-reading-count gap. (Repo-wide, as of this fit, `tasks/.runs/` carries 14 usage-ledger entries with
+`2026-09-21T13:31:43.353Z`, `2026-09-21T14:12:42.911Z`. (Repo-wide, as of this fit, `tasks/.runs/` carries 14 usage-ledger entries with
 `costUsd: null` in total, spanning `2026-09-17T01:08:55.184Z` through `2026-10-03T13:36:43.584Z`;
 the 5 above are the ones that actually matter here, since they're the only ones landing inside
 this one at-risk cycle's own interval -- the other 9 fall outside it and have no bearing on
 `seven_day`'s fit.) Loosening the censoring rule to recover this cycle anyway is exactly the
 "approximate the true spend from a known lower bound" shortcut `deriveRateSamplesForWindow`'s own
 docstring rejects: a rate derived that way would be systematically biased low, which is worse than
-honestly holding `units_not_comparable`. One sample is nowhere near
+honestly holding `units_not_comparable`. And it would not be enough anyway: recovering the cycle
+gives two samples, not five. One sample is nowhere near
 `MIN_SAMPLES_FOR_USABLE_CONVERSION` (5); `fitConversionFromSamples` marks it `usable: false` with
 that reason, and `resolveUnitConversionForAdmission` resolves `seven_day` to `null`.
 
@@ -118,9 +121,10 @@ support one, report that as the finding" -- for `seven_day`, today, it cannot. A
 window with a real conversion does not retroactively make `seven_day` comparable; the two windows
 are evaluated, and now converted, completely independently (`admissionDecision.js`'s
 `evaluateAdmission` narrows `unitConversion` per window kind precisely so one window's evidence
-can never be borrowed by the other). Until a later re-fit accumulates enough `seven_day` reset
-cycles with uncensored spend data across their full interval (see above -- readings are not the
-scarce ingredient here, clean cost data is), `seven_day` keeps holding `units_not_comparable`, on its own --
+can never be borrowed by the other). Until a later re-fit finds five usable `seven_day` reset
+cycles (each with enough timed readings and uncensored spend across its full interval -- see
+above; the number of usable cycles is the scarce ingredient, not any single cycle's readings),
+`seven_day` keeps holding `units_not_comparable`, on its own --
 visible on every decision's `admission.windows.seven_day` -- and because `evaluateAdmission` only
 admits when EVERY window admits, a real `auto` launch under enforcement will still be refused
 overall on `seven_day`'s own, separately honest hold -- proven directly in
@@ -134,8 +138,9 @@ the aggregate stays strict.
 
 ## T-0457: the origin of `costUsd: null`, and why fixing it still doesn't unblock `seven_day`
 
-T-0402's reviewer established that `seven_day` is unfittable because of censoring, not scarcity of
-*readings*. This card re-ran the exact pipeline against the real, larger `tasks/.runs/` evidence
+T-0402's reviewer established that censoring removed one of the two weekly cycles that had enough
+timed readings; this card then showed the main cause is that two cycles is far short of the five
+required, with censoring the second, smaller cause. This card re-ran the exact pipeline against the real, larger `tasks/.runs/` evidence
 that exists today (2026-10-21 -- 1291 files, 475 deduplicated usage-ledger entries, up from the
 436 cited above) via the same `node -e` technique T-0402 used (see "Where the evidence lives"
 above), to answer two questions this card's acceptance criteria require answered from the real
@@ -230,9 +235,8 @@ readings, and **521 of them (82%) carry no `receivedAtMs` at all** and are exclu
 the entire recorded history contains exactly two weekly reset-cycle boundaries with two or more
 timed readings at all, one of which already produced today's one sample. There have not yet been
 enough DISTINCT weekly reset-cycle boundaries, each with enough timed readings, recorded for this
-window to ever reach 5 -- a reading-*cycle* scarcity (not the reading-*count*-per-cycle scarcity
-T-0402's reviewer already ruled out), compounding the censoring gap rather than being explained
-away by it. No change to the censoring rule closes this; only more elapsed calendar time with the
+window to ever reach 5 -- a shortage of usable weekly *cycles*, the main cause, with censoring of
+the other candidate cycle a second, smaller cause on top of it. No change to the censoring rule closes this; only more elapsed calendar time with the
 instrumentation running, accumulating more weekly boundaries, does.
 
 ### Decision: no lower-bound approximation adopted

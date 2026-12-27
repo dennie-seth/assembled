@@ -260,13 +260,13 @@ predicted_remaining_cost_upper_bound
   (`usdUtilizationConversion.js`/`docs/usd-utilization-conversion.md`) — keyed per window, never
   one flat rate shared across both (`evaluateAdmission` narrows `unitConversion` to
   `unitConversion?.[windowKind]` before calling `evaluateWindowAdmission`). `five_hour` clears the
-  minimum-evidence bar from real recorded data and gets a genuine admit/hold; `seven_day` honestly
-  does not yet — not for lack of readings, but because `deriveRateSamplesForWindow`'s
-  all-or-nothing censoring rule drops the one other candidate weekly cycle that has two or more
-  measured readings, since usage-ledger entries recorded inside its interval carry `costUsd: null`
-  (see "Enforcement flag" below for the count and dates) — and keeps holding
-  `units_not_comparable` on its own until a later re-fit lands an uncensored second cycle — a
-  real, cited gap in the evidence, not an unbuilt mechanism.
+  minimum-evidence bar from real recorded data and gets a genuine admit/hold; `seven_day` does
+  not, because the recorded history holds too few usable weekly cycles: two distinct weekly reset
+  cycles with enough timed readings, one of them usable, against the five that
+  `MIN_SAMPLES_FOR_USABLE_CONVERSION` requires. Censoring is a second, smaller cause — it removed
+  the other of the two (see "Enforcement flag" below for the count and dates of the censored
+  entries). `seven_day` keeps holding `units_not_comparable` on its own until a later re-fit finds
+  five usable weekly cycles — a real, cited gap in the evidence, not an unbuilt mechanism.
 - A healthy reading in one window never masks an exhausted other: `evaluateAdmission` combines
   both windows and is only "admitted" when *every* window admits. An earlier T-0402 attempt
   carved out an exception for `units_not_comparable` on its own, on the theory that a documented
@@ -320,24 +320,27 @@ external burn allowance.
   `docs/usd-utilization-conversion.md` for the full citation. `five_hour` now gets a genuine
   admit/hold from real recorded evidence, proven end to end (no mocked formula) in
   `wipGateAutoManualIntegration.test.js`'s T-0402 integration suite. `seven_day` has no usable
-  rate, and the cause is **censoring, not a reading-count shortage**: the real history has exactly
-  two `seven_day` reset cycles with two or more measured readings at all (one shipped as the
-  sample; the other, `resetsAt 1790200800`, spans `2026-09-18T23:36:29.105Z` →
-  `2026-09-23T06:11:15.534Z`, 76 readings, a real 0.49 utilization increase). That second cycle
-  never becomes a second sample because `deriveRateSamplesForWindow`'s all-or-nothing censoring
-  rule drops a candidate cycle outright the moment ANY usage-ledger entry inside its interval is
-  censored (`costUsd: null`) — and this cycle's interval contains exactly **5** such entries:
+  rate. The main cause is that the recorded history holds too few distinct weekly reset cycles
+  with enough timed readings: **two**, one of them usable, against the **five** that
+  `MIN_SAMPLES_FOR_USABLE_CONVERSION` requires. Censoring is a second, smaller cause that removed
+  one of the two. The two cycles are the one shipped as the sample and the other,
+  `resetsAt 1790200800`, which spans `2026-09-18T23:36:29.105Z` → `2026-09-23T06:11:15.534Z`, has
+  76 readings and a real 0.49 utilization increase. That second cycle never becomes a second
+  sample because `deriveRateSamplesForWindow`'s all-or-nothing censoring rule drops a candidate
+  cycle outright the moment ANY usage-ledger entry inside its interval is censored
+  (`costUsd: null`) — and this cycle's interval contains exactly **5** such entries:
   `2026-09-19T12:51:19.984Z`, `2026-09-19T15:02:21.990Z`, `2026-09-19T15:06:17.593Z`,
   `2026-09-21T13:31:43.353Z`, `2026-09-21T14:12:42.911Z`. (Repo-wide, as of this fit, 14 usage-
   ledger entries anywhere in `tasks/.runs/` carry `costUsd: null`, spanning
-  `2026-09-17T01:08:55.184Z` through `2026-10-03T13:36:43.584Z` — the 5 above are the ones that
-  actually matter, since they're the only ones landing inside this one at-risk cycle's own
-  interval.) One sample is nowhere near `MIN_SAMPLES_FOR_USABLE_CONVERSION` (5), so `seven_day`
-  honestly still holds `units_not_comparable` on its own. Because `evaluateAdmission` only ever
-  admits when EVERY window admits, turning this flag on **today** still holds every real `auto`
-  launch overall, on `seven_day`'s own separate, legitimate, censoring-driven gap, not a
-  fabricated one or a lack of underlying data. See "How to enable safely" below for what changes
-  once an uncensored second `seven_day` cycle lands.
+  `2026-09-17T01:08:55.184Z` through `2026-10-03T13:36:43.584Z`; only the 5 above land inside this
+  cycle's interval.) Recovering all 5 would give 2 samples, not 5, so no single further cycle is
+  enough: `seven_day` needs five usable weekly cycles, and until then it holds
+  `units_not_comparable` on its own. **What the code does on this head:** `evaluateAdmission`
+  (`tools/board/src/runner/admissionDecision.js:175-193`) admits only when EVERY window admits
+  (line 193: `decisions.every((d) => d.admitted === true)`). So turning this flag on **today**
+  holds every real `auto` launch overall, on `seven_day`'s own separate, legitimate evidence gap,
+  not a fabricated one. A five-hour-only required-window policy was decided on T-0439 but is
+  **not in the code**; see "T-0457" and "How to enable safely" below.
 - **The boundary never falls through to an unconditional launch under the flag (fix round 2 finding
   4).** `decide()` is bounded at `cardLaunch.js` itself (on top of `buildLaunchDecide`'s own
   internal bound), so a throwing or never-settling decide resolves to `advisory: null` — an
@@ -419,20 +422,22 @@ window, while a human can still launch a heavier card manually.
   of variation ~0.40, cleared against `MIN_SAMPLES_FOR_USABLE_CONVERSION`/
   `MAX_COEFFICIENT_OF_VARIATION`) and now gets a genuine `admitted: true/false` from real evidence,
   proven end to end (no mocked formula) in `wipGateAutoManualIntegration.test.js`'s T-0402
-  integration test. `seven_day` honestly is NOT usable yet — not for lack of readings, but because
-  the one other candidate reset cycle in the real recorded history is dropped by the censoring
-  rule described in "Enforcement flag" above (5 `costUsd: null` ledger entries land inside its
-  interval) — and keeps holding `units_not_comparable` on its own, independent of `five_hour`'s
-  result, until a later re-fit (`deriveUsdUtilizationConversionFromRuns`, no code change required)
-  lands an uncensored second cycle. A conversion is never a hard-coded guess — both
+  integration test. `seven_day` is NOT usable: the recorded history holds only two weekly reset
+  cycles with enough timed readings, one of them usable, against the five that
+  `MIN_SAMPLES_FOR_USABLE_CONVERSION` requires. Censoring (5 `costUsd: null` ledger entries inside
+  the other cycle's interval, see "Enforcement flag" above) is a second, smaller cause. It keeps
+  holding `units_not_comparable` on its own, independent of `five_hour`'s result, until a later
+  re-fit (`deriveUsdUtilizationConversionFromRuns`, no code change required) finds five usable
+  weekly cycles. A conversion is never a hard-coded guess — both
   windows' numbers are fitted from, and gated on, actually recorded usage-ledger spend and
   `rate_limit_event` utilization readings, with an explicit minimum-sample-count +
   maximum-spread threshold below which a window is not used.
 - **Turning enforcement on**, once ready: set `WIP_GATE_ENFORCEMENT_ENABLED=1` (or `true`/`on`/`yes`)
   on the board process. Because `evaluateAdmission` only admits when EVERY window admits, and
-  `seven_day` still holds `units_not_comparable` (above, with the censoring-driven cause and the
-  entry dates cited), every real `auto` launch will still be refused overall today — on
-  `seven_day`'s own gap, not a fabricated one — until a re-fit makes `seven_day` usable too (see
+  `seven_day` still holds `units_not_comparable` (above, with the cause and the censored-entry
+  dates cited), every real `auto` launch will still be refused overall today
+  (`admissionDecision.js:193`) — on `seven_day`'s own gap, not a fabricated one — until a re-fit
+  finds five usable weekly cycles and makes `seven_day` usable too (see
   "How to enable safely" below). Manual (Run button) launches are
   unaffected by the capacity-fit limit either way, but still subject to the overrun stop and every
   other existing guard. This card does not flip the flag on the live board; that remains
@@ -440,20 +445,23 @@ window, while a human can still launch a heavier card manually.
 
 ### T-0457: revisiting `seven_day`'s place in the required-window set
 
-T-0439's five-hour-only enforcement policy (recorded on that card, not restated here) was a
-deliberate stopgap because `seven_day` had no usable conversion. T-0457 investigated the root
-cause -- `docs/usd-utilization-conversion.md`'s "origin of `costUsd: null`" and "diagnosis"
-sections have the full citation against the real recorded evidence -- and the finding is: a
-weekly rate still does not exist today. Recovering every recoverable piece of censored cost data
-would not change that; the real bottleneck is a shortage of distinct weekly reset-cycle boundaries
-with enough timed readings, not the censoring rule itself (see that doc for the numbers). Per this
-card's own acceptance criteria, **the required-window policy is not changed by this card** --
-enforcement stays `five_hour`-only, exactly as T-0439 left it. This section exists only so the next
-person who re-fits `seven_day` and gets a usable rate knows where to come update this runbook:
-once `resolveUnitConversionForAdmission(DEFAULT_USD_UTILIZATION_CONVERSION).seven_day` is non-null,
-revisit whether `seven_day` should rejoin the windows this runbook's "How to enable safely" section
-below treats as required -- that is a separate, deliberate decision (the same way T-0439's
-five-hour-only call was), not an automatic consequence of the rate existing.
+T-0439 decided that enforcement should be `five_hour`-only, as a deliberate stopgap because
+`seven_day` had no usable conversion. **That policy is not in the code on this head**:
+`evaluateAdmission` (`tools/board/src/runner/admissionDecision.js:193`) admits only when every
+window admits, so with the flag on every automatic launch is held while `seven_day` has no rate.
+T-0457 investigated the root cause -- `docs/usd-utilization-conversion.md`'s "origin of
+`costUsd: null`" and "diagnosis" sections have the full citation against the real recorded
+evidence -- and the finding is: a weekly rate still does not exist today. Recovering every
+recoverable piece of censored cost data would not change that; the real bottleneck is a shortage
+of distinct weekly reset-cycle boundaries with enough timed readings (two, against the five
+required), with censoring a second, smaller cause (see that doc for the numbers). Per this
+card's own acceptance criteria, **the required-window policy is not changed by this card**.
+This section exists only so the next person who re-fits `seven_day` and gets a usable rate
+knows where to come update this runbook: once
+`resolveUnitConversionForAdmission(DEFAULT_USD_UTILIZATION_CONVERSION).seven_day` is non-null,
+the every-window rule in the code stops holding launches on `seven_day`. Whether to instead
+narrow the required windows to `five_hour` (T-0439's decision) is a separate, deliberate change
+to which windows are required, not an automatic consequence of the rate existing or not.
 
 ## How to enable safely
 
@@ -569,9 +577,10 @@ is deferred to a later card.
 ## What this card deliberately does not do
 
 - Derives and ships a USD-to-window-utilization conversion rate for `five_hour` (T-0402 — see
-  `docs/usd-utilization-conversion.md`); `seven_day` honestly still has no usable rate — a
-  censoring-driven gap, not a shortage of readings (see "Enforcement flag" above for the count
-  and dates) — so turning enforcement on today still holds every real `auto` launch overall — on
+  `docs/usd-utilization-conversion.md`); `seven_day` honestly still has no usable rate — the
+  recorded history holds too few usable weekly cycles (two with enough timed readings, one of them
+  usable, against the five required), with censoring a second, smaller cause (see "Enforcement
+  flag" above for the count and dates of the censored entries) — so turning enforcement on today still holds every real `auto` launch overall — on
   `seven_day`'s own separate gap, not a fabricated one (see "Enforcement flag"/"How to enable
   safely"). An earlier draft of this card let `five_hour`'s own genuine fit admit the aggregate
   despite that gap; @DennieSeth's review of PR #449 rejected that (a window that can't be
