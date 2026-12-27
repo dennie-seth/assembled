@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ClaudeCliRunner, DEFAULT_ENV_ALLOWLIST } from "../../src/runner/claudeCliRunner.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 
 // T-0486: each agent child runs in its own memory-limited systemd scope. No test here allocates
 // memory; the real-process tests use a stand-in for `systemd-run` that just execs the command.
@@ -50,8 +51,8 @@ function isAlive(pid) {
 }
 
 const tmpDirs = [];
-afterEach(() => {
-  for (const d of tmpDirs.splice(0)) fs.rmSync(d, { recursive: true, force: true });
+afterEach(async () => {
+  for (const d of tmpDirs.splice(0)) await rmTemp(d);
 });
 
 describe("scope wrapping", () => {
