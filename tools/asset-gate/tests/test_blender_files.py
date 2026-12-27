@@ -30,7 +30,7 @@ PNG_REL = "assets/final/blender/sheet.png"
 
 CREDIT_SA = "- [Moscow Narkomfin 6831](https://commons.wikimedia.org/wiki/File:Moscow_Narkomfin_6831.jpg) by Ludvig14, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (`ref_a`)"
 CREDIT_BY = "- [Main building 0042](https://commons.wikimedia.org/wiki/File:Main_building_0042.jpg) by Sunny365days, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/) (`ref_b`)"
-CREDITS_INTRO = "## Training photos\n\nEach photo below was used to train the LoRA.\n\n"
+CREDITS_INTRO = "## Training photos\n\nEach was used to train the LoRA.\n\n"
 
 
 def sha(data: bytes) -> str:
@@ -1094,17 +1094,47 @@ def test_a_negated_statement_in_the_section_intro_fails(built):
     fails_naming(run(repo, rec), "training")
 
 
-@pytest.mark.parametrize("statement", ["was used to train the LoRA", "Used to train the LoRA."])
-def test_both_accepted_training_statements_pass(built, statement):
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "Each was used to train the LoRA.",
+        "All were used to train the LoRA.",
+        "It was used to train the LoRA.",
+        "Used to train the LoRA.",
+        "EACH WAS USED TO TRAIN THE LORA.",
+    ],
+)
+def test_the_four_accepted_training_sentences_pass(built, statement):
     repo, rec = built
-    set_credits(repo, credits_doc(CREDIT_SA + " This " + statement, CREDIT_BY + " " + statement, intro="## Photos\n\nSome photos.\n\n"))
+    on_lines = credits_doc(CREDIT_SA + " " + statement, CREDIT_BY + " " + statement, intro="## Photos\n\nSome photos.\n\n")
+    set_credits(repo, on_lines)
+    res = run(repo, rec)
+    assert res.passed, res.reason
+    set_credits(repo, credits_doc(CREDIT_SA, CREDIT_BY, intro="## Photos\n\nCC BY. " + statement + "\n\n"))
     res = run(repo, rec)
     assert res.passed, res.reason
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "None of these photos were used to train the LoRA.",
+        "Not all of these pictures were used to train the LoRA.",
+        "These were never intended to be used to train the LoRA.",
+        "This photo was used to train the LoRA.",
+    ],
+)
+def test_other_sentences_about_training_are_refused(built, statement):
+    repo, rec = built
+    set_credits(repo, credits_doc(CREDIT_SA + " " + statement, CREDIT_BY + " " + statement, intro="## Photos\n\nSome photos.\n\n"))
+    fails_naming(run(repo, rec), "training")
+    set_credits(repo, credits_doc(CREDIT_SA, CREDIT_BY, intro="## Photos\n\n" + statement + "\n\n"))
+    fails_naming(run(repo, rec), "training")
+
+
 def test_a_line_break_in_the_statement_counts_as_a_space(built):
     repo, rec = built
-    intro = "## Photos\n\nEach photo below was used to train\nthe LoRA.\n\n"
+    intro = "## Photos\n\nEach was used to train\nthe LoRA.\n\n"
     set_credits(repo, credits_doc(CREDIT_SA, CREDIT_BY, intro=intro))
     res = run(repo, rec)
     assert res.passed, res.reason
@@ -1212,3 +1242,65 @@ def test_uploader_with_a_full_author_text_in_the_mapping_is_compared_exactly(tmp
 def test_invalid_credits_mapping_fails_the_manifest_check(tmp_path, mapping):
     repo, rec = build(tmp_path, with_credits(mapping))
     fails_naming(run(repo, rec), "assets/src/lora/manifest.json", "credits")
+
+
+# ------------------------------------------------------------- fix round 2 (T-0478)
+
+
+def test_hero_sheet_is_recognised_when_the_sweeps_run_the_way_ci_runs_them(tmp_path, monkeypatch):
+    repo, rec = hero_case(tmp_path, monkeypatch)
+    rec["palette_source"]["taken_from"] = rec["project_drawings"][0]["sha256"]  # not the DL-34 picture
+    repo.write(HERO_SIDECAR, json.dumps(rec))
+    cwd = repo.root / "tools" / "asset-gate"
+    cwd.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    a = sweep_provenance_generator_resolvable(Path("../../assets"), Path("../../"), baseline=frozenset())
+    b = sweep_generator_hash_matches(Path("../../assets"), Path("../../"))
+    assert [r.passed for r in a] == [False] and [r.passed for r in b] == [False]
+    assert "DL-34" in a[0].reason and "DL-34" in b[0].reason
+
+
+def test_direct_call_with_dotdot_sidecar_path_still_sees_a_hero_sheet(tmp_path, monkeypatch):
+    repo, rec = hero_case(tmp_path, monkeypatch)
+    rec["palette_source"]["taken_from"] = rec["project_drawings"][0]["sha256"]
+    cwd = repo.root / "tools" / "asset-gate"
+    cwd.mkdir(parents=True)
+    monkeypatch.chdir(cwd)
+    res = check_blender_files(rec, Path("../../" + HERO_SIDECAR), Path("../../"))
+    fails_naming(res, "DL-34")
+
+
+def test_licence_text_that_is_an_lfs_pointer_fails(built):
+    repo, rec = built
+    repo.write("assets/src/blender/LICENSE.rig", lfs_pointer("a" * 64))
+    fails_naming(run(repo, rec), "assets/src/blender/LICENSE.rig", "content is missing")
+
+
+@pytest.mark.parametrize("address", ["Mariupol_2007_(33).jpg", "Mariupol_2007_%2833%29.jpg"])
+@pytest.mark.parametrize("in_credit", ["Mariupol_2007_(33).jpg", "Mariupol_2007_%2833%29.jpg"])
+def test_source_address_with_round_brackets_matches(tmp_path, address, in_credit):
+    m = copy.deepcopy(MANIFEST)
+    m["pictures"][0]["source_url"] = "https://commons.wikimedia.org/wiki/File:" + address
+    repo, rec = build(tmp_path, m)
+    line = (
+        "- [Mariupol 2007 (33)](https://commons.wikimedia.org/wiki/File:" + in_credit + ") by Ludvig14, "
+        "[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (`ref_a`)"
+    )
+    set_credits(repo, credits_doc(line, CREDIT_BY))
+    res = run(repo, rec)
+    assert res.passed, res.reason
+
+
+def test_mapped_author_for_an_uploader_picture_must_carry_the_note(tmp_path):
+    m = copy.deepcopy(MANIFEST)
+    m["pictures"][0] = {
+        "id": "ref_a",
+        "source_url": "https://commons.wikimedia.org/wiki/File:Moscow_Narkomfin_6831.jpg",
+        "uploader": "UploaderName",
+        "license": "CC-BY-SA-4.0",
+        "sha256": "a" * 64,
+    }
+    m["credits"] = {"ref_a": {"author": "UploaderName"}}
+    repo, rec = build(tmp_path, m)
+    set_credits(repo, credits_doc(CREDIT_SA.replace("by Ludvig14", "by UploaderName"), CREDIT_BY))
+    fails_naming(run(repo, rec), "ref_a", "author")
