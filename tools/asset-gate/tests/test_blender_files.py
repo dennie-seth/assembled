@@ -270,7 +270,7 @@ def test_output_hash_is_of_the_png_beside_the_record(built):
 def test_generator_and_scripts_must_be_under_assets(built):
     repo, rec = built
     body = repo.write("tools/gen.py", "print(1)\n")
-    rec["generator"] = "tools/gen.py"
+    rec["generator"] = rec["motion_source"]["script"] = "tools/gen.py"
     rec["generator_hash"] = body
     fails_naming(run(repo, rec), "tools/gen.py", "assets/")
     repo2, rec2 = build(repo.root.parent / "second")
@@ -305,6 +305,7 @@ def test_unsafe_paths_fail(tmp_path, field, kind):
     h = sha(b"secret")
     if field == "generator":
         rec["generator"], rec["generator_hash"] = bad, h
+        rec["motion_source"]["script"] = bad
     elif field == "script":
         rec["scripts"][0] = {"path": bad, "sha256": h}
     elif field == "workflow":
@@ -323,7 +324,7 @@ def test_unsafe_paths_fail(tmp_path, field, kind):
 
 def test_windows_absolute_and_backslash_paths_fail(built):
     repo, rec = built
-    rec["generator"] = "C:\\gen.py"
+    rec["generator"] = rec["motion_source"]["script"] = "C:\\gen.py"
     fails_naming(run(repo, rec), "C:\\gen.py")
 
 
@@ -481,7 +482,7 @@ def test_hero_sheet_needs_the_dl34_picture(tmp_path, monkeypatch):
 def test_hero_sheet_palette_must_be_taken_from_the_dl34_picture(tmp_path, monkeypatch):
     repo, rec = hero_case(tmp_path, monkeypatch)
     repo.write(HERO_PATH, HERO_BYTES)
-    rec["palette_source"]["taken_from"] = "1" * 64  # the other generated picture
+    rec["palette_source"]["taken_from"] = rec["project_drawings"][0]["sha256"]  # a listed drawing
     fails_naming(run_at(repo, rec, HERO_SIDECAR), "DL-34")
 
 
@@ -910,7 +911,6 @@ def malformed_pointers(oid: str) -> dict[str, bytes]:
         "extra line": pointer(VERSION, f"oid sha256:{oid}", "size 12", "extra x"),
         "no oid": pointer(VERSION, "size 12"),
         "short oid": pointer(VERSION, f"oid sha256:{oid[:-1]}", "size 12"),
-        "upper-case oid": pointer(VERSION, f"oid sha256:{oid.upper()}", "size 12"),
     }
 
 

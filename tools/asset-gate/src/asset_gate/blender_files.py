@@ -3,7 +3,9 @@
 Implements DL-33 (``docs/decision-log.md``, "Provenance") and DL-34 for
 sidecars whose record goes to ``blender_provenance``: every file the record
 names must exist in the repo and match its recorded sha256. T-0476 judged the
-record's shape; this module opens the files.
+record's shape; this module opens the files, and only after the shape check
+has passed (a record that fails it is reported with its reasons and no file is
+opened, so a wrongly typed field can never raise here).
 
 Rules, by kind of file:
 
@@ -12,18 +14,26 @@ Rules, by kind of file:
   training manifest, project drawing and ``palette_source.file`` -- nested ones
   included -- and the PNG beside the sidecar (``output_sha256``). Absent, not a
   regular file, a Git LFS pointer in place of the content, or a different
-  sha256 all fail, naming the path.
-* **Required, no hash:** each direct reference's ``license_text_path`` must be
-  readable and not empty (DL-33 records no hash for it).
+  sha256 all fail, naming the path. Every reference is checked, also a second
+  one to a picture already seen: it may record another workflow or LoRA.
+* **Required, no hash:** a drawing's ``script`` (anywhere in the repo, it need
+  not be under ``assets/``), and each direct reference's ``license_text_path``,
+  which must be readable UTF-8 text and not empty (DL-33 records no hash).
 * **Optional:** a generated reference's picture and a LoRA's weight file. Absent
   is reported (``details["absent"]``) and does not fail; present must match. A
   weight file may be a Git LFS pointer whose ``oid`` is the recorded sha256.
-  The exception is the DL-34 hero picture (``HERO_PICTURE_SHA256``): a sheet
-  whose ``palette_source.taken_from`` is that picture needs it in the repo.
+  The exception is the DL-34 hero picture (``HERO_PICTURE_SHA256``): a hero
+  sheet -- ``assets/final/character/blender/player_*`` with world Signal
+  Tower -- must take its palette from it, list it in ``generated_references``,
+  and have it in the repo, matching.
+* **Git LFS pointers** are exactly three lines (version, one ``oid sha256:``,
+  one ``size`` with a whole number), LF or CRLF; anything else that starts like
+  a pointer is a broken pointer and never matches.
 * **Paths:** repo-relative, forward slashes. Absolute paths, a path that leaves
   the repo with ``..``, and a symlink that points outside it all fail.
 * **LoRA training manifests** must pass ``lora_manifest`` (T-0477), and every
-  CC-BY / CC-BY-SA picture in them needs a credit in ``CREDITS.md``.
+  CC-BY / CC-BY-SA picture in them needs a credit line in ``CREDITS.md``,
+  compared part by part (see ``_check_credits``).
 """
 
 from __future__ import annotations
@@ -35,16 +45,22 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import unquote
 
+from asset_gate.blender_provenance import check_blender_provenance
 from asset_gate.result import CheckResult
 
 CHECK_NAME = "blender_files"
 
 #: DL-34: the approved hero picture ``front_32.png``.
 HERO_PICTURE_SHA256 = "2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60"
+_HERO_SHEET_DIR = ("assets", "final", "character", "blender")
 
 _SHA = re.compile(r"[0-9a-f]{64}")
 _LFS_MAGIC = b"version https://git-lfs.github.com/spec/v1"
-_LFS_OID = re.compile(rb"^oid sha256:([0-9a-f]{64})$", re.MULTILINE)
+_LFS_POINTER = re.compile(
+    rb"version https://git-lfs\.github\.com/spec/v1(?P<nl>\r?\n)"
+    rb"oid sha256:(?P<oid>[0-9a-f]{64})(?P=nl)"
+    rb"size [0-9]+(?P=nl)?"
+)
 _CC = re.compile(r"CC-BY(-SA)?-(\d\.\d)")
 _MAX_DEPTH = 40
 
@@ -54,11 +70,11 @@ def _is_sha(v: Any) -> bool:
 
 
 def _lfs_pointer(data: bytes) -> bytes | None:
-    """The oid of a Git LFS pointer (b"" if it has none), or None if not a pointer."""
+    """The oid of a Git LFS pointer, b"" for a broken one, None if not a pointer."""
     if len(data) > 1024 or not data.startswith(_LFS_MAGIC):
         return None
-    m = _LFS_OID.search(data)
-    return m.group(1) if m else b""
+    m = _LFS_POINTER.fullmatch(data)
+    return m.group("oid") if m else b""
 
 
 class _Ctx:
@@ -66,9 +82,8 @@ class _Ctx:
         self.repo = repo.resolve()
         self.errors: list[str] = []
         self.absent: list[str] = []
-        self.generated: list[dict] = []
-        self.manifests: dict[str, bytes] = {}
-        self.seen: set[tuple] = set()
+        self.manifests: set[str] = set()
+        self.hero_sheet = False
 
     def err(self, msg: str) -> None:
         if msg not in self.errors:
@@ -87,7 +102,11 @@ class _Ctx:
         ):
             self.err(f"{rel}: path must be relative to the repo, with forward slashes")
             return None
-        real = (self.repo / rel).resolve()
+        try:
+            real = (self.repo / rel).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.err(f"{rel}: cannot be resolved (symlink loop?): {exc}")
+            return None
         if not real.is_relative_to(self.repo):
             self.err(f"{rel}: path leaves the repo (.. or a symlink pointing outside it)")
             return None
@@ -149,13 +168,29 @@ class _Ctx:
             if weights and _is_sha(recorded) and oid.decode() == recorded:
                 return
             if weights:
-                self.err(f"{rel}: Git LFS pointer's oid is not the recorded sha256 of the {what}")
+                self.err(
+                    f"{rel}: Git LFS pointer is broken or its oid is not the recorded "
+                    f"sha256 of the {what}"
+                )
             else:
                 self.err(f"{rel}: {what} is a Git LFS pointer, the content is missing")
             return
         actual = hashlib.sha256(data).hexdigest()
         if actual != recorded:
             self.err(f"{rel}: sha256 mismatch for {what}: recorded {recorded}, file is {actual}")
+
+    def read_text(self, rel: str) -> str | None:
+        """The UTF-8 text of a repo file, or None after recording why not."""
+        real = self.resolve(rel)
+        if real is None:
+            return None
+        try:
+            return real.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self.err(f"{rel}: does not exist")
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            self.err(f"{rel}: cannot be read as UTF-8 text: {exc}")
+        return None
 
 
 # ------------------------------------------------------------------- the walk
@@ -174,10 +209,9 @@ def _walk_input(c: _Ctx, item: Any, depth: int) -> None:
 def _walk_drawing(c: _Ctx, d: Any, depth: int) -> None:
     if not isinstance(d, dict) or depth > _MAX_DEPTH:
         return
-    key = ("drawing", d.get("path"), d.get("sha256"))
-    if key not in c.seen:
-        c.seen.add(key)
-        c.required_hashed(d.get("path"), d.get("sha256"), "project drawing")
+    c.required_hashed(d.get("path"), d.get("sha256"), "project drawing")
+    if d.get("script") is not None:
+        c.read_required(d["script"])
     for item in d.get("based_on") or []:
         _walk_input(c, item, depth)
 
@@ -185,26 +219,35 @@ def _walk_drawing(c: _Ctx, d: Any, depth: int) -> None:
 def _walk_generated(c: _Ctx, g: Any, depth: int) -> None:
     if not isinstance(g, dict) or depth > _MAX_DEPTH:
         return
-    c.generated.append(g)
-    key = ("generated", g.get("path"), g.get("sha256"), g.get("workflow_path"))
-    if key not in c.seen:
-        c.seen.add(key)
-        c.required_hashed(g.get("workflow_path"), g.get("workflow_sha256"), "workflow")
-        if g.get("sha256") == HERO_PICTURE_SHA256:
-            c.required_hashed(g.get("path"), HERO_PICTURE_SHA256, "DL-34 hero picture")
-        elif g.get("path") is not None:
-            c.optional_hashed(g.get("path"), g.get("sha256"), "generated picture", weights=False)
-        lora = g.get("lora")
-        if isinstance(lora, dict) and lora.get("path") is not None:
-            c.optional_hashed(lora.get("path"), lora.get("sha256"), "LoRA weights", weights=True)
+    # Every record is checked, also a second one to a picture already seen:
+    # it may record another workflow or another LoRA.
+    c.required_hashed(g.get("workflow_path"), g.get("workflow_sha256"), "workflow")
+    if c.hero_sheet and g.get("sha256") == HERO_PICTURE_SHA256:
+        c.required_hashed(g.get("path"), HERO_PICTURE_SHA256, "DL-34 hero picture")
+    elif g.get("path") is not None:
+        c.optional_hashed(g.get("path"), g.get("sha256"), "generated picture", weights=False)
+    lora = g.get("lora")
+    if isinstance(lora, dict) and lora.get("path") is not None:
+        c.optional_hashed(lora.get("path"), lora.get("sha256"), "LoRA weights", weights=True)
     for item in g.get("input_images") or []:
         _walk_input(c, item, depth)
 
 
 # --------------------------------------------------------------------- credits
 
+#: ``- [title](source address) by author, [CC BY-SA 4.0](licence address) (`id`)`
+_CREDIT_LINE = re.compile(
+    r"[-*]\s+\[(?P<title>.+?)\]\((?P<url>[^)\s]+)\)\s+by\s+(?P<author>.+?),\s+"
+    r"\[(?P<lname>[^\]]+)\]\((?P<lurl>[^)\s]+)\)\s+\(`(?P<id>[^`]+)`\)(?P<rest>.*)"
+)
+_TRAINED = re.compile(r"used to train the lora", re.IGNORECASE)
+_NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n't", re.IGNORECASE)
+_COMMONS_SUFFIX = " / Wikimedia Commons"
+_UPLOADER_NOTE = "(uploader; no author named"
+
 
 def _title_of(url: str) -> str:
+    """The file name in a Commons address, without ``File:`` and the extension."""
     seg = unquote(url.split("?")[0].rstrip("/").rsplit("/", 1)[-1])
     if seg.startswith("File:"):
         seg = seg[5:]
@@ -213,74 +256,143 @@ def _title_of(url: str) -> str:
     return stem if dot and 0 < len(ext) <= 5 else seg
 
 
-def _credit_blocks(text: str) -> list[tuple[str, str]]:
-    """(entry text, the section's shared introductory text) for each bullet."""
-    blocks: list[tuple[str, str]] = []
-    sections: list[list[str]] = [[]]
-    bullets: list[tuple[int, list[str]]] = []
+def _credit_entries(text: str) -> list[tuple[str, str]]:
+    """(entry text, the text at the start of its section) for each bullet.
+
+    A section runs from one heading to the next; its start is what comes before
+    its first bullet. Line breaks inside an entry or the start text are spaces.
+    """
+    entries: list[tuple[list[str], list[str]]] = []
+    intro: list[str] = []
+    seen_bullet = False
     current: list[str] | None = None
     for line in text.splitlines():
+        stripped = line.strip()
         if line.startswith("#"):
-            sections.append([])
-            current = None
-        elif line.lstrip().startswith(("- ", "* ")):
-            current = [line]
-            bullets.append((len(sections) - 1, current))
-        elif not line.strip():
+            intro, seen_bullet, current = [], False, None
+        elif stripped.startswith(("- ", "* ")):
+            seen_bullet = True
+            current = [stripped]
+            entries.append((current, intro))
+        elif not stripped:
             current = None
         elif current is not None:
-            current.append(line)
-        else:
-            sections[-1].append(line)
-    for idx, lines in bullets:
-        blocks.append((unquote(" ".join(lines)), " ".join(sections[idx])))
-    return blocks
+            current.append(stripped)
+        elif not seen_bullet:
+            intro.append(stripped)
+    return [(" ".join(parts), " ".join(start)) for parts, start in entries]
 
 
-def _check_credits(c: _Ctx, manifest_rel: str, pictures: list) -> None:
-    needed = [(p, _CC.fullmatch(p.license)) for p in pictures]
+def _states_training(text: str) -> bool:
+    """True if the text says it was used to train the LoRA, and never says it was not."""
+    words = " ".join(text.split())
+    found = False
+    for m in _TRAINED.finditer(words):
+        before = words[: m.start()].split()[-2:]
+        if any(_NEGATION.search(w) for w in before):
+            return False
+        found = True
+    return found
+
+
+def _author_problem(pic: Any, mapped: str | None, got: str) -> str | None:
+    if mapped is not None:
+        return None if got == mapped else f"author {mapped!r} (credit has {got!r})"
+    if pic.author_from == "uploader":
+        # The name, then the note, compared as two parts.
+        if got.startswith(f"{pic.author} {_UPLOADER_NOTE}") and got.endswith(")"):
+            return None
+        return (
+            f"author {pic.author!r} followed by '{_UPLOADER_NOTE}...)' "
+            f"(an uploader with no author named; credit has {got!r})"
+        )
+    expected = pic.author.removesuffix(_COMMONS_SUFFIX)
+    return None if got == expected else f"author {expected!r} (credit has {got!r})"
+
+
+def _credit_problems(
+    pic: Any, m: re.Match, intro: str, mapping: dict, name: str, link: str
+) -> list[str]:
+    problems = []
+    title = mapping.get("title", _title_of(pic.source))
+    if m["title"] != title:
+        problems.append(f"title {title!r} (credit has {m['title']!r})")
+    problem = _author_problem(pic, mapping.get("author"), m["author"])
+    if problem:
+        problems.append(problem)
+    if m["lname"] != name:
+        problems.append(f"licence name {name!r} (credit has {m['lname']!r})")
+    if m["lurl"] != link:
+        problems.append(f"licence link {link} (credit has {m['lurl']})")
+    if not _states_training(m.string + " " + intro):
+        problems.append("the statement that it was used for LoRA training")
+    return problems
+
+
+def _check_credits(c: _Ctx, manifest_rel: str, manifest: Any) -> None:
+    """Every CC-BY / CC-BY-SA picture needs a line in CREDITS.md that matches it.
+
+    The line format is the one ``CREDITS.md`` uses::
+
+        - [title](source address) by author, [CC BY-SA 4.0](licence address) (`id`)
+
+    Each part is compared exactly: the source address after decoding percent
+    codes, the title (the file name in the address, unless the manifest's
+    ``credits`` mapping gives it), the author (the picture's author without a
+    final `` / Wikimedia Commons``, or the mapping's text; an uploader is the
+    name plus the note ``(uploader; no author named...)``), the licence name
+    with its version and the licence address. The statement ``used to train
+    the LoRA`` may be on the line or at the start of its section; a negated
+    one fails. If several lines have one address, one correct line is enough.
+    """
+    needed = [(p, _CC.fullmatch(p.license)) for p in manifest.pictures]
     needed = [(p, m) for p, m in needed if m]
     if not needed:
         return
     real = c.resolve("CREDITS.md")
-    if real is None or not real.is_file():
-        c.err(f"CREDITS.md: missing; {manifest_rel} has CC-BY / CC-BY-SA pictures needing credit")
+    if real is None:
         return
-    blocks = _credit_blocks(real.read_text(encoding="utf-8", errors="replace"))
-    for pic, m in needed:
-        sa, ver = bool(m.group(1)), m.group(2)
+    text = c.read_text("CREDITS.md")
+    if text is None:
+        c.err(f"CREDITS.md: needed for the CC-BY / CC-BY-SA pictures in {manifest_rel}")
+        return
+    parsed = []
+    for entry, intro in _credit_entries(text):
+        m = _CREDIT_LINE.fullmatch(entry)
+        if m:
+            parsed.append((m, intro))
+    for pic, cc in needed:
+        sa, ver = bool(cc.group(1)), cc.group(2)
         name = f"CC BY{'-SA' if sa else ''} {ver}"
         link = f"https://creativecommons.org/licenses/{'by-sa' if sa else 'by'}/{ver}/"
         url = unquote(pic.source)
-        candidates = [(e, i) for e, i in blocks if url in e]
-        if not candidates:
-            c.err(f"CREDITS.md: no credit for picture {pic.id} ({pic.source}) from {manifest_rel}")
-            continue
-        entry, intro = candidates[0]
-        missing = [
-            label
-            for label, ok in (
-                (f"title {_title_of(pic.source)!r}", _title_of(pic.source) in entry),
-                (f"author {pic.author!r}", pic.author in entry),
-                (f"licence name {name!r}", name in entry),
-                (f"licence link {link}", link in entry),
-                (
-                    "the statement that it was used for LoRA training",
-                    bool(re.search(r"train", entry + " " + intro, re.I))
-                    and "lora" in (entry + " " + intro).lower(),
-                ),
+        mapping = manifest.credits.get(pic.id, {})
+        lines = [(m, intro) for m, intro in parsed if unquote(m["url"]) == url]
+        if not lines:
+            c.err(
+                f"CREDITS.md: no credit line for picture {pic.id} ({pic.source}) from "
+                f"{manifest_rel}; expected '- [title](address) by author, [{name}](link) (`id`)'"
             )
-            if not ok
-        ]
-        if missing:
-            c.err(f"CREDITS.md: credit for picture {pic.id} lacks {', '.join(missing)}")
+            continue
+        first: list[str] | None = None
+        for m, intro in lines:
+            problems = _credit_problems(pic, m, intro, mapping, name, link)
+            if not problems:
+                first = None
+                break
+            first = first or problems
+        if first:
+            c.err(
+                f"CREDITS.md: credit for picture {pic.id} has a wrong or missing "
+                + "; ".join(first)
+            )
 
 
 def _check_manifest(c: _Ctx, rel: Any, recorded: Any) -> None:
     data = c.required_hashed(rel, recorded, "LoRA training manifest")
     if data is None or rel in c.manifests:
         return
-    c.manifests[rel] = data
+    c.manifests.add(rel)
     from asset_gate.lora_manifest import _load
 
     mod = _load()
@@ -289,10 +401,20 @@ def _check_manifest(c: _Ctx, rel: Any, recorded: Any) -> None:
     except (mod.BlenderManifestError, OSError, ValueError) as exc:
         c.err(f"{rel}: fails the Blender training manifest check: {exc}")
         return
-    _check_credits(c, rel, manifest.pictures)
+    _check_credits(c, rel, manifest)
 
 
 # ---------------------------------------------------------------------- driver
+
+
+def _repo_rel(c: _Ctx, path: Path) -> str | None:
+    try:
+        return path.absolute().relative_to(c.repo).as_posix()
+    except ValueError:
+        try:
+            return path.resolve().relative_to(c.repo).as_posix()
+        except (ValueError, OSError, RuntimeError):
+            return None
 
 
 def _sidecar_png(c: _Ctx, sidecar: Path) -> str | None:
@@ -300,75 +422,37 @@ def _sidecar_png(c: _Ctx, sidecar: Path) -> str | None:
     if not sidecar.name.endswith(suffix):
         c.err(f"{sidecar.name}: not a .provenance.json sidecar; cannot find the PNG beside it")
         return None
-    png = sidecar.with_name(sidecar.name[: -len(suffix)] + ".png")
-    try:
-        return png.absolute().relative_to(c.repo).as_posix()
-    except ValueError:
-        try:
-            return png.resolve().relative_to(c.repo).as_posix()
-        except ValueError:
-            c.err(f"{png}: the sidecar is outside the repo")
-            return None
+    png = _repo_rel(c, sidecar.with_name(sidecar.name[: -len(suffix)] + ".png"))
+    if png is None:
+        c.err(f"{sidecar}: the sidecar is outside the repo")
+    return png
 
 
-def check_blender_files(
-    record: dict, sidecar_path: Path | str, repo_root: Path | str
-) -> CheckResult:
-    """Check every file a Blender record names (DL-33, DL-34, T-0478).
+def _is_hero_sheet(png_rel: str | None, record: dict) -> bool:
+    """A Signal Tower sheet at ``assets/final/character/blender/player_*.png`` (DL-34)."""
+    if png_rel is None:
+        return False
+    parts = PurePosixPath(png_rel).parts
+    if len(parts) != len(_HERO_SHEET_DIR) + 1 or parts[:-1] != _HERO_SHEET_DIR:
+        return False
+    if not (parts[-1].startswith("player_") and parts[-1].endswith(".png")):
+        return False
+    world = (record.get("palette_source") or {}).get("world")
+    return isinstance(world, str) and world.strip().casefold() == "signal tower"
 
-    Args:
-        record: the Blender provenance record (a dict).
-        sidecar_path: the ``*.provenance.json`` the record was read from; the
-            PNG ``output_sha256`` hashes sits beside it with the same stem.
-        repo_root: the repository root every path in the record is relative to.
 
-    Returns:
-        ``CheckResult`` that passes iff no required file is missing, unsafe,
-        an LFS pointer or mismatching. ``details["errors"]`` lists the
-        problems and ``details["absent"]`` the optional files that were not
-        there (reported, not failed).
-    """
-    c = _Ctx(Path(repo_root))
-    if not isinstance(record, dict):
-        c.err("record is not an object")
-    else:
-        gen = record.get("generator")
-        c.required_hashed(
-            gen, record.get("generator_hash"), "generator (generator_hash)", under_assets=True
+def _result(c: _Ctx, shape: CheckResult | None = None) -> CheckResult:
+    if shape is not None:
+        errors = [
+            f"{e['field']}: {e['message']}" if e["field"] else e["message"]
+            for e in shape.details.get("errors", [])
+        ]
+        return CheckResult(
+            check=CHECK_NAME,
+            passed=False,
+            reason=f"{shape.reason}; no file it names was opened",
+            details={"errors": errors, "absent": []},
         )
-        for s in record.get("scripts") or []:
-            if isinstance(s, dict):
-                c.required_hashed(s.get("path"), s.get("sha256"), "script", under_assets=True)
-
-        for d in record.get("direct_references") or []:
-            if not isinstance(d, dict):
-                continue
-            data = c.read_required(d.get("license_text_path"))
-            if data is not None and not data.strip():
-                c.err(f"{d.get('license_text_path')}: licence text is empty")
-
-        for g in record.get("generated_references") or []:
-            _walk_generated(c, g, 1)
-        for d in record.get("project_drawings") or []:
-            _walk_drawing(c, d, 1)
-        for t in record.get("lora_training") or []:
-            if isinstance(t, dict):
-                _check_manifest(c, t.get("manifest_path"), t.get("manifest_sha256"))
-
-        ps = record.get("palette_source")
-        if isinstance(ps, dict):
-            c.required_hashed(ps.get("file"), record.get("palette_sha256"), "palette file")
-            if ps.get("taken_from") == HERO_PICTURE_SHA256:
-                if not any(g.get("sha256") == HERO_PICTURE_SHA256 for g in c.generated):
-                    c.err(
-                        f"{HERO_PICTURE_SHA256}: the DL-34 hero picture is the palette source but "
-                        "no generated reference lists it"
-                    )
-
-        png = _sidecar_png(c, Path(sidecar_path))
-        if png is not None:
-            c.required_hashed(png, record.get("output_sha256"), "finished sheet (output_sha256)")
-
     if c.errors:
         n = len(c.errors)
         return CheckResult(
@@ -384,3 +468,78 @@ def check_blender_files(
         reason += "; not checked (absent): " + ", ".join(c.absent)
     details = {"errors": [], "absent": list(c.absent)}
     return CheckResult(check=CHECK_NAME, passed=True, reason=reason, details=details)
+
+
+def check_blender_files(
+    record: Any, sidecar_path: Path | str, repo_root: Path | str
+) -> CheckResult:
+    """Check every file a Blender record names (DL-33, DL-34, T-0478).
+
+    The record check of ``blender_provenance`` (T-0476) runs first; if it
+    fails, its reasons are reported and no file is opened.
+
+    Args:
+        record: the Blender provenance record (a dict).
+        sidecar_path: the ``*.provenance.json`` the record was read from; the
+            PNG ``output_sha256`` hashes sits beside it with the same stem.
+        repo_root: the repository root every path in the record is relative to.
+
+    Returns:
+        ``CheckResult`` that passes iff no required file is missing, unsafe,
+        an LFS pointer or mismatching. ``details["errors"]`` lists the
+        problems and ``details["absent"]`` the optional files that were not
+        there (reported, not failed).
+    """
+    c = _Ctx(Path(repo_root))
+    sidecar = Path(sidecar_path)
+    rel = _repo_rel(c, sidecar)
+    if rel is not None and rel.startswith("assets/"):
+        rel = rel[len("assets/") :]  # the way a sweep rooted at assets/ names it
+    shape = check_blender_provenance(record, rel)
+    if not shape.passed:
+        return _result(c, shape)
+
+    png = _sidecar_png(c, sidecar)
+    c.hero_sheet = _is_hero_sheet(png, record)
+
+    c.required_hashed(
+        record.get("generator"),
+        record.get("generator_hash"),
+        "generator (generator_hash)",
+        under_assets=True,
+    )
+    for s in record["scripts"]:
+        c.required_hashed(s.get("path"), s.get("sha256"), "script", under_assets=True)
+
+    for d in record["direct_references"]:
+        text = c.read_text(d.get("license_text_path"))
+        if text is not None and not text.strip():
+            c.err(f"{d.get('license_text_path')}: licence text is empty")
+
+    for g in record["generated_references"]:
+        _walk_generated(c, g, 1)
+    for d in record["project_drawings"]:
+        _walk_drawing(c, d, 1)
+    for t in record["lora_training"]:
+        _check_manifest(c, t.get("manifest_path"), t.get("manifest_sha256"))
+
+    ps = record["palette_source"]
+    c.required_hashed(ps.get("file"), record.get("palette_sha256"), "palette file")
+    if c.hero_sheet:
+        if ps.get("taken_from") != HERO_PICTURE_SHA256:
+            c.err(
+                f"{png}: a Signal Tower hero sheet takes its palette from the DL-34 picture "
+                f"{HERO_PICTURE_SHA256}, not {ps.get('taken_from')}"
+            )
+        if not any(
+            isinstance(g, dict) and g.get("sha256") == HERO_PICTURE_SHA256
+            for g in record["generated_references"]
+        ):
+            c.err(
+                f"{HERO_PICTURE_SHA256}: the DL-34 hero picture must be an entry in "
+                "generated_references of a hero sheet"
+            )
+
+    if png is not None:
+        c.required_hashed(png, record.get("output_sha256"), "finished sheet (output_sha256)")
+    return _result(c)
