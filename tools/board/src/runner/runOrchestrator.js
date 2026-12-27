@@ -1893,7 +1893,7 @@ export class RunOrchestrator {
     this.hub.broadcast({ type: "run-event", id: taskId, phase: "escalation", event });
   }
 
-  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, reused = false, effectiveAgent = task.agent ?? "generic") {
+  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, _reused = false, effectiveAgent = task.agent ?? "generic") {
     await this._regenerateApprovalLedger(taskId, worktreeDir);
     await this._promoteEvidence(taskId, worktreeDir);
 
