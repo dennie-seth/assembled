@@ -694,6 +694,9 @@ def _validate(rec: dict, rel_path: Path | str | None) -> list[tuple[str, str]]:
     for i, item in enumerate(items or []):
         _check_generated(c, item, f"{p}[{i}]", top=True, anc_ids=(), anc_shas=(), depth=1)
 
+    # Walk project drawings before judging lora_training: a LoRA reached only
+    # through project_drawings[].based_on must count as used.
+    _check_projects_drawings(c, rec)
     _check_lora_training(c, rec)
     _check_motion_source(c, rec, script_paths)
     if rec.get("motion_class") is not None and "motion_source" in rec:
@@ -701,7 +704,6 @@ def _validate(rec: dict, rel_path: Path | str | None) -> list[tuple[str, str]]:
             c.err("motion_source", "is null, but motion_class is set; it needs a motion source")
     _check_palette(c, rec)
     _sha(c, rec, "palette_sha256", "")
-    _check_projects_drawings(c, rec)
     _sha(c, rec, "output_sha256", "")
     _text(c, rec, "run_id", "", nullable=True)
     note = _text(c, rec, "note", "")
