@@ -40,7 +40,16 @@ import { checkImpossibleAcceptancePreflight } from "./impossibleAcceptancePrefli
 import { checkEdgeCasesPreflight } from "./edgeCasesPreflight.js";
 import { checkHostStatePreflight } from "./hostStatePreflight.js";
 import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
-import { freezeContract, recordAmendmentIfChanged, loadPromptContract } from "./acceptanceContract.js";
+import {
+  freezeContract,
+  recordAmendmentIfChanged,
+  loadPromptContract,
+  judgeContractVersion,
+  contractVersionTag,
+  acceptanceHashOfBody,
+  contractPath
+} from "./acceptanceContract.js";
+import { readAcceptanceEditor } from "../lib/db/dbTaskHistory.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
 import { TRANSITIONS } from "./lifecycle.js";
@@ -901,13 +910,39 @@ export class RunOrchestrator {
    * storage error: the contract is an aid, never a reason to take a run down).
    */
   async _contractForRun(taskId, task, runLog) {
-    if (!this.tasksDir || !runLog?.runId) return undefined;
+    if (!this.tasksDir || !runLog?.runId) return { contract: undefined };
     try {
       await freezeContract({ tasksDir: this.tasksDir, task, runId: runLog.runId, now: this.now });
-      await recordAmendmentIfChanged({ tasksDir: this.tasksDir, task, runId: runLog.runId, by: "card-edit", now: this.now });
-      return await loadPromptContract(this.tasksDir, taskId, runLog.runId);
+      const hash = acceptanceHashOfBody(task.body ?? "");
+      await recordAmendmentIfChanged({
+        tasksDir: this.tasksDir,
+        task,
+        runId: runLog.runId,
+        by: hash ? this._acceptanceEditor(taskId, hash) : "unknown",
+        now: this.now
+      });
+      return { contract: await loadPromptContract(this.tasksDir, taskId, runLog.runId) };
+    } catch (err) {
+      // The contract is what the run is judged against: if it cannot be stored, read or parsed, no
+      // agent may be started on the live Acceptance. Block the card, naming the file.
+      const file = err?.file ?? contractPath(this.tasksDir, taskId, runLog.runId);
+      await this._blocked(
+        taskId,
+        `acceptance contract storage failure: ${err?.message ?? err} (contract file ${file}). ` +
+          `No agent was started. See docs/acceptance-contract.md for how to clear this.`
+      );
+      return { blocked: true };
+    }
+  }
+
+  /** T-0449: the actor of the card edit that produced this Acceptance wording, else "unknown". */
+  _acceptanceEditor(taskId, hash) {
+    const db = this.store?.db;
+    if (!db) return "unknown";
+    try {
+      return readAcceptanceEditor(db, taskId, hash, acceptanceHashOfBody) ?? "unknown";
     } catch {
-      return undefined;
+      return "unknown";
     }
   }
 
@@ -918,7 +953,9 @@ export class RunOrchestrator {
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
     const verdictEntries = await this.readVerdictEntriesFn(this.tasksDir, taskId);
     // T-0449: freeze at first attempt (idempotent after), surface any edit since as an amendment.
-    const contract = await this._contractForRun(taskId, task, runLog);
+    const contractResult = await this._contractForRun(taskId, task, runLog);
+    if (contractResult.blocked) return { stop: true };
+    const contract = contractResult.contract;
     const prompt = this.buildPromptFn({
       contract,
       task: { ...task, agent: effectiveAgent },
@@ -1055,21 +1092,25 @@ export class RunOrchestrator {
       return { stop: true };
     }
 
-    const verdict = this.crossCheckVerdictFn({
+    const crossChecked = this.crossCheckVerdictFn({
       verdict: selfReportedVerdict,
       events: reviewerResult.events,
       changedPaths,
       task,
       baseBranch: this.baseBranch
     });
-    if (verdict.downgraded) {
-      await this._logCrossCheck(taskId, runLog, verdict.notes);
+    if (crossChecked.downgraded) {
+      await this._logCrossCheck(taskId, runLog, crossChecked.notes);
     }
-    // T-0449: the verdict records the contract version it assessed (self-reported, else the
-    // version this run was judged against).
-    if (contract && verdict.contractVersion === undefined) {
-      verdict.contractVersion = contract.current.version;
-    }
+    // T-0449: the verdict records the contract version the reviewer REPORTED beside the one in
+    // force; a PASS for any other version (or none) is not accepted. The runner never fills the
+    // version in. The reported version comes from the self-reported verdict, so a cross-check
+    // downgrade (which builds a new verdict object) keeps it.
+    const verdict = judgeContractVersion({
+      verdict: crossChecked,
+      reported: selfReportedVerdict.contractVersion,
+      inForce: contract?.current.version
+    });
 
     // T-0367: reviewer_fail covers every non-PASS verdict (FAIL and NEEDS_HUMAN_DECISION alike)
     // -- both are a completed, real reviewer verdict, not a truncation, so complete stays true.
@@ -1784,7 +1825,7 @@ export class RunOrchestrator {
       heading: "Validation: FAIL",
       timestamp: this.now().toISOString(),
       text:
-        (verdict.contractVersion ? `[acceptance contract v${verdict.contractVersion}] ` : "") +
+        contractVersionTag(verdict) +
         this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts })
     });
     await this._updateAndBroadcast(taskId, { status: retrying ? "in-progress" : "blocked" });
@@ -2024,7 +2065,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: PASS",
       timestamp: this.now().toISOString(),
-      text: verdict.contractVersion ? `[acceptance contract v${verdict.contractVersion}] ${verdict.notes}` : verdict.notes
+      text: `${contractVersionTag(verdict)}${verdict.notes}`
     });
     // PASS clears the auto-retry counter -- the card is starting a clean slate for review,
     // not carrying over how many attempts a previous round of FAILs consumed. It also clears the

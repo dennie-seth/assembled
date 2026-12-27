@@ -22,7 +22,13 @@ if (args.includes("--show")) {
   console.log(JSON.stringify(state ? { current: currentContract(state), pending: pendingAmendments(state) } : null, null, 2));
   process.exit(state ? 0 : 1);
 }
-const res = await refreezeContract({ tasksDir, taskId, runId, by: flag("--by") ?? process.env.USER ?? "operator" });
+let res;
+try {
+  res = await refreezeContract({ tasksDir, taskId, runId, by: flag("--by") ?? process.env.USER ?? "operator" });
+} catch (err) {
+  console.error(`re-freeze failed: ${err.message}`);
+  process.exit(3);
+}
 if (!res.ok) {
   console.error(`no contract for ${taskId} run ${runId}`);
   process.exit(1);

@@ -37,7 +37,7 @@ function assistantEvent(text) {
 }
 
 function verdictBlock(verdict, notes) {
-  return `\`\`\`verdict\n${JSON.stringify({ verdict, notes })}\n\`\`\``;
+  return `\`\`\`verdict\n${JSON.stringify({ verdict, notes, contract_version: 1 })}\n\`\`\``;
 }
 
 function makeStore(initialTasks) {
@@ -132,6 +132,9 @@ function makeOrchestrator({ store, git, runner, worktreesDir, buildPromptFn }) {
       createPr: vi.fn(async () => "https://github.com/example/repo/pull/1")
     },
     repoRoot: "/repo",
+    // T-0449: the run's acceptance contract is stored under tasksDir, and a contract that cannot
+    // be written now blocks the run, so this fixture needs a real, writable folder.
+    tasksDir: path.join(worktreesDir, "..", "tasks-contract"),
     worktreesDir,
     runsDir: "/repo/tasks/.runs",
     agentsDir: "/repo/.claude/agents",
