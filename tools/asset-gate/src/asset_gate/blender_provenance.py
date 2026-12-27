@@ -20,15 +20,24 @@ Record shape. DL-33 is the authority; the names it leaves open are fixed here:
   material sheet DL-33 names), and then ``note`` must be non-empty;
 * ``input_images[]`` items are ``{sha256, workflow_input, record}`` where
   ``record`` is ``{kind: generated|drawing|picture, sha256, ...}`` checked by
-  the rules for that kind, to any depth (capped at ``MAX_DEPTH``). A ``picture``
-  is accepted only if its sha256 is a listed MIT direct reference;
+  the rules for that kind. The depth limit is ``MAX_DEPTH`` = 32 levels (a
+  generated reference or project drawing is level 1; each image below it adds
+  one): 32 levels pass, 33 fail with "nested deeper than 32 levels". Every
+  kind, ``picture`` included, is refused if it contains itself. A ``picture``
+  record holds only ``kind`` and ``sha256`` and is accepted only if that
+  sha256 is a listed MIT direct reference;
+* the material sheet (``MATERIAL_SHEET_SHA256``) is recognised by hash wherever
+  it appears and is allowed only as a ``generated_references`` entry with
+  ``lora: null``, named by ``palette_source.taken_from`` with ``palette_source.file``
+  exactly ``assets/final/palette/home_palette.json`` and world Signal Tower; its
+  ``input_images`` must hold the layout drawing it was made from, with a script;
+* a record with a non-null ``motion_class`` needs a ``motion_source``;
 * ``base_model`` is SDXL base 1.0 and ``other_models`` are the two IP-Adapter
   files DL-33 lists, each matched on name, source, licence and sha256 together.
 """
 
 from __future__ import annotations
 
-import difflib
 import re
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -43,6 +52,9 @@ MAX_DEPTH = 32
 #: DL-33: the material sheet, accepted with no LoRA only as the colour source
 #: of the Signal Tower home palette.
 MATERIAL_SHEET_SHA256 = "9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460"
+
+#: The only home palette file the material sheet may be the source of.
+HOME_PALETTE_FILE = "assets/final/palette/home_palette.json"
 
 SDXL_BASE = {
     "name": "sd_xl_base_1.0.safetensors",
@@ -80,24 +92,58 @@ _KINDS = ("generated", "drawing", "picture")
 # --------------------------------------------------------------------- routing
 
 
+def _one_edit_from_blender(word: str) -> bool:
+    """True if *word* is one added, missing, wrong or swapped letter away from
+    ``blender`` (or is ``blender``)."""
+    target = "blender"
+    if word == target:
+        return True
+    if len(word) == len(target):
+        diff = [i for i in range(len(word)) if word[i] != target[i]]
+        if len(diff) == 1:
+            return True  # wrong letter
+        return (
+            len(diff) == 2
+            and diff[1] == diff[0] + 1
+            and word[diff[0]] == target[diff[1]]
+            and word[diff[1]] == target[diff[0]]
+        )  # two neighbouring letters swapped
+    if abs(len(word) - len(target)) != 1:
+        return False
+    longer, shorter = (word, target) if len(word) > len(target) else (target, word)
+    return any(longer[:i] + longer[i + 1 :] == shorter for i in range(len(longer)))
+
+
 def is_blender_record(provenance: Any) -> bool:
     """True if the record must go through `check_blender_provenance`.
 
-    That is: ``origin`` exactly ``"blender"``; any ``blender_*`` key; or an
-    ``origin`` that is a misspelling or other case of blender (those are
-    refused, not waved through to the model-hash check).
+    A fixed rule, not a similarity score. A record goes to the Blender check
+    when ANY of these holds:
+
+    1. a key starts with ``blender_`` in any letter case (``Blender_version``);
+    2. ``origin`` is present and is not a string (``null``, a list, an object);
+    3. ``origin`` contains ``blender`` in any letter case
+       (``blender 5.1``, ``blender-render``);
+    4. ``origin``, stripped and lowercased, is exactly ``blender`` or is
+       one added, missing, wrong or swapped letter away from it
+       (``Blender``, `` blender``, ``blendr``, ``blenders``, ``blendre``, and
+       ``blended``, which is one wrong letter away and is refused on purpose).
+
+    Everything else keeps the old model-hash check -- ``blend`` (two letters
+    short), ``diffusion``, a missing ``origin``, a key named just ``blender``.
+    Only an ``origin`` that is exactly ``blender`` can pass the Blender check.
     """
     if not isinstance(provenance, dict):
         return False
-    if any(isinstance(k, str) and k.startswith("blender_") for k in provenance):
+    if any(isinstance(k, str) and k.casefold().startswith("blender_") for k in provenance):
         return True
-    origin = provenance.get("origin")
-    if not isinstance(origin, str):
+    if "origin" not in provenance:
         return False
-    if origin == "blender":
+    origin = provenance["origin"]
+    if not isinstance(origin, str):
         return True
-    normal = origin.strip().casefold()
-    return difflib.SequenceMatcher(None, normal, "blender").ratio() >= 0.8
+    lowered = origin.casefold()
+    return "blender" in lowered or _one_edit_from_blender(lowered.strip())
 
 
 # ------------------------------------------------------------------- machinery
@@ -108,7 +154,10 @@ class _Ctx:
         self.errors: list[tuple[str, str]] = []
         self.direct_shas: set[str] = set()
         self.top_generated_shas: set[str] = set()
+        self.drawing_shas: set[str] = set()
         self.loras: set[str] = set()
+        #: palette_source names the material sheet, at the one home palette file,
+        #: for the Signal Tower world -- the only way the material sheet is allowed.
         self.material_null_lora_ok = False
 
     def err(self, field: str, message: str) -> None:
@@ -344,8 +393,15 @@ def _check_lora(c: _Ctx, d: dict, base: str, top: bool, sha: str | None) -> None
         return
     _text(c, o, "path", p)
     s = _sha(c, o, "sha256", p)
+    if sha == MATERIAL_SHEET_SHA256:
+        c.err(p, "the material sheet was made with no LoRA; it may not be given one")
     if s:
         c.loras.add(s)
+
+
+def _is_layout_drawing(item: Any) -> bool:
+    rec = item.get("record") if isinstance(item, dict) else None
+    return isinstance(rec, dict) and rec.get("kind") == "drawing" and _is_text(rec.get("script"))
 
 
 def _check_generated(
@@ -365,6 +421,20 @@ def _check_generated(
     _check_lora(c, o, path, top, sha)
     _check_other_models(c, o, path)
     items, p = _list(c, o, "input_images", path)
+    if sha == MATERIAL_SHEET_SHA256 and top:
+        if not c.material_null_lora_ok:
+            c.err(
+                f"{path}.sha256",
+                "the material sheet is allowed only as the colour source of the Signal Tower "
+                "home palette (named by the palette source, file "
+                "assets/final/palette/home_palette.json)",
+            )
+        if items is not None and not any(_is_layout_drawing(i) for i in items):
+            c.err(
+                p,
+                "the material sheet was made from a layout drawing; input_images must hold "
+                "that drawing, with its script",
+            )
     ids = (*anc_ids, id(o))
     shas = (*anc_shas, sha) if sha else anc_shas
     for i, item in enumerate(items or []):
@@ -379,6 +449,11 @@ def _check_drawing(
         return
     _text(c, o, "path", path)
     sha = _sha(c, o, "sha256", path)
+    if sha == MATERIAL_SHEET_SHA256:
+        c.err(
+            f"{path}.sha256",
+            "the material sheet is an SDXL picture, never a project drawing",
+        )
     named = False
     for key in ("author", "script"):
         v = o.get(key)
@@ -434,6 +509,15 @@ def _check_input_image(
     elif kind == "drawing":
         _check_drawing(c, rec, rp, anc_ids=anc_ids, anc_shas=anc_shas, depth=depth)
     else:
+        if not _enter(c, rec, rp, anc_ids, anc_shas, depth):
+            return
+        for key in rec:
+            if key not in ("kind", "sha256"):
+                c.err(
+                    _join(rp, str(key)),
+                    "a picture record holds only kind and sha256; its licence is on the "
+                    "matching direct_references entry",
+                )
         s = _sha(c, rec, "sha256", rp)
         if s and s not in c.direct_shas:
             c.err(
@@ -495,8 +579,20 @@ def _check_palette(c: _Ctx, rec: dict) -> None:
         _text(c, ps, "file", "palette_source")
         taken = _sha(c, ps, "taken_from", "palette_source")
         _text(c, ps, "world", "palette_source")
-        if taken and taken not in c.direct_shas | c.top_generated_shas:
-            c.err("palette_source.taken_from", "is not the sha256 of a listed reference")
+        if taken and taken not in c.direct_shas | c.top_generated_shas | c.drawing_shas:
+            c.err(
+                "palette_source.taken_from",
+                "is not the sha256 of a listed reference or project drawing",
+            )
+        if taken == MATERIAL_SHEET_SHA256:
+            if ps.get("file") != HOME_PALETTE_FILE:
+                c.err(
+                    "palette_source.file",
+                    f"must be exactly {HOME_PALETTE_FILE!r} when taken from the material sheet",
+                )
+            world = ps.get("world")
+            if not (isinstance(world, str) and world.strip().casefold() == "signal tower"):
+                c.err("palette_source.world", "must be Signal Tower for the material sheet")
     st = _obj(c, rec, "palette_status", "")
     if st is not None:
         v, p = _get(c, st, "status", "palette_status")
@@ -581,20 +677,28 @@ def _validate(rec: dict, rel_path: Path | str | None) -> list[tuple[str, str]]:
                 c.top_generated_shas.add(s)
     ps = rec.get("palette_source")
     if isinstance(ps, dict):
-        world, pfile = ps.get("world"), ps.get("file")
+        world = ps.get("world")
         c.material_null_lora_ok = (
             ps.get("taken_from") == MATERIAL_SHEET_SHA256
             and isinstance(world, str)
             and world.strip().casefold() == "signal tower"
-            and isinstance(pfile, str)
-            and PurePosixPath(pfile.replace("\\", "/")).name == "home_palette.json"
+            and ps.get("file") == HOME_PALETTE_FILE
         )
+    drawings = rec.get("project_drawings")
+    if isinstance(drawings, list):
+        for d in drawings:
+            s = d.get("sha256") if isinstance(d, dict) else None
+            if _is_sha(s) and s != MATERIAL_SHEET_SHA256:
+                c.drawing_shas.add(s)
     items, p = _list(c, rec, "generated_references", "")
     for i, item in enumerate(items or []):
         _check_generated(c, item, f"{p}[{i}]", top=True, anc_ids=(), anc_shas=(), depth=1)
 
     _check_lora_training(c, rec)
     _check_motion_source(c, rec, script_paths)
+    if rec.get("motion_class") is not None and "motion_source" in rec:
+        if rec["motion_source"] is None:
+            c.err("motion_source", "is null, but motion_class is set; it needs a motion source")
     _check_palette(c, rec)
     _sha(c, rec, "palette_sha256", "")
     _check_projects_drawings(c, rec)

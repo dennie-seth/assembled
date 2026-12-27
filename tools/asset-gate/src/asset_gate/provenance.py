@@ -83,6 +83,16 @@ def check_provenance_model_hash(
     )
 
 
+def invalid_json_result(name: str, exc: Exception) -> CheckResult:
+    """A failed check for a sidecar that cannot be read as JSON (never excused)."""
+    return CheckResult(
+        check="provenance_model_hash",
+        passed=False,
+        reason=f"{name}: not valid JSON ({type(exc).__name__}: {exc})",
+        details={"path": name, "invalid_json": True},
+    )
+
+
 def _default_baseline_path() -> Path:
     return Path(__file__).parent / _BASELINE_FILENAME
 
@@ -129,14 +139,25 @@ def sweep_provenance_model_hash(
     """
     results = []
     for path in sorted(Path(root).rglob("*.provenance.json")):
-        provenance = json.loads(path.read_text())
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         rel_str = str(rel).replace("\\", "/")
+        try:
+            provenance = json.loads(path.read_text())
+        except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+            results.append(invalid_json_result(rel_str, exc))
+            continue
         single = check_provenance_model_hash(provenance, rel_str)
 
-        # A baseline entry excuses a documented pre-existing null-hash gap. It
-        # never excuses a wrong Blender record (T-0476): those are new.
-        if not single.passed and rel_str in baseline and not is_blender_record(provenance):
+        # A baseline entry excuses only a documented pre-existing missing/null
+        # model_hash in a JSON object. It never excuses a record that goes to the
+        # Blender check (T-0476: those are new), nor a non-object sidecar.
+        if (
+            not single.passed
+            and rel_str in baseline
+            and isinstance(provenance, dict)
+            and not is_blender_record(provenance)
+            and provenance.get("model_hash") is None
+        ):
             results.append(
                 CheckResult(
                     check="provenance_model_hash",
