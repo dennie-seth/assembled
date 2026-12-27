@@ -348,7 +348,8 @@ export async function loadPromptContract(tasksDir, taskId, runId) {
  */
 export function judgeContractVersion({ verdict, reported, inForce }) {
   if (inForce === undefined || inForce === null) return verdict;
-  const { contractVersion: _selfReported, ...rest } = verdict;
+  const rest = { ...verdict };
+  delete rest.contractVersion;
   const shown = Number.isInteger(reported) ? reported : "not reported";
   const out = { ...rest, contractVersionReported: shown, contractVersionInForce: inForce };
   if (verdict.verdict === "PASS" && reported !== inForce) {
