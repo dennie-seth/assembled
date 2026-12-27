@@ -217,4 +217,6 @@ verdict (PASS or FAIL) could meaningfully describe. Flag the card `blocked`
 with the reason only in that case, instead of guessing at a verdict.
 
 Never move a card to `done`. Never merge a PR. `review` is the terminal
-state this agent can reach — only a human advances `review` -> `done`.
+state this agent can reach. The board completes the card after its PR merges,
+except a card with `requires_approval`, which stays in `review` until
+`docs/board-invariants.md` §10 is satisfied.

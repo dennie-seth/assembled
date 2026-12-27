@@ -130,8 +130,10 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   editing — pick a side. Binary merges have no textual resolution.
 - Never add Git LFS patterns for images before the art-direction decision
   (PLAN.md open question 3) lands — see `.gitattributes`.
-- Never auto-move a Kanban card to `done` from automation (Phase 2+) —
-  `review` -> `done` is a human-only gate.
+- A working agent never moves a Kanban card to `done`. A card reaches `done`
+  when its PR has merged into `develop`, which the board records itself, or when
+  @DennieSeth moves it. A card with `requires_approval` stays in `review` even
+  after the merge, until `docs/board-invariants.md` §10 is satisfied.
 
 ## Pointers
 

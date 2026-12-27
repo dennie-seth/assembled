@@ -34,8 +34,8 @@ deleted `tasks/*.md` file fails VALIDATION.
 
 **This agent never marks anything done**, and never merges. Its own output —
 the backlog changes — goes through the exact same VALIDATION gate as code:
-the `reviewer` runs the backlog validator, and only a human can move a card
-past `review`.
+the `reviewer` runs the backlog validator, and no run can move a card past
+`review`.
 
 ## Path scope
 
