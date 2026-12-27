@@ -68,7 +68,8 @@ evaluates anything it fetches.
 
 ### Licence verification is a gate, not a note
 
-`referenceLicense.js`'s `evaluateLicense` accepts only `cc0`, `pdm` (public domain),
+With **no purpose** given, `referenceLicense.js`'s `evaluateLicense` applies the
+older list unchanged: it accepts only `cc0`, `pdm` (public domain),
 `by`, or `by-sa` after normalization — everything else, including a missing or
 unparseable licence field, is **rejected**, never accepted with an "unknown
 licence" note. `referenceSourcing.js` calls this *before* ever downloading an
@@ -90,6 +91,25 @@ read from that specific asset's own metadata (via each source's
 - The version comes from the source's own data: the licence string, Openverse's
   `license_version`, or the Wikimedia licence URL. A missing, malformed, nonexistent
   or conflicting version (string vs field) is refused.
+- Between the parts of a licence string there is exactly one space or one hyphen
+  (`CC BY -4.0`, `CC BY-SA--4.0`, `CC01.0` are refused). The version field must be a
+  text; a list, number, null or missing value is refused, not converted. `cc0`
+  with a version must be `1.0`.
+- **Licence address rule (with a purpose only).** The source's own licence address
+  (Openverse `license_url`, Wikimedia `LicenseUrl`) is parsed, never requested, and
+  must agree with the licence name. Known forms: host `creativecommons.org` or
+  `www.creativecommons.org` (http/https), path `/licenses/<kind>/<version>/` or
+  `/publicdomain/zero/1.0/`, with or without the last slash, optionally
+  `deed.xx` or `legalcode`; `opensource.org/licenses/MIT` and `/license/mit` mean
+  MIT. Kind and version must equal those of the name and version field; if the name
+  has no version the address may supply it. A country part (`/3.0/de/`) is refused
+  because the record has no place for it. A Creative Commons address of another
+  kind, or for an MIT picture, is refused; an address on any other host never
+  supplies a version and, for a Creative Commons licence, is refused. No address at
+  all is fine if the version comes from the name or the version field.
+- The command line takes `--purpose <value>` or `--purpose=<value>` once, on
+  `fetch` only. Any other `--` option, a repeated `--purpose`, `--purpose` on
+  `search`, or an extra argument is a usage error (exit 64) before any request.
 - An unknown or empty purpose is an error (exit 2), checked before any request; it
   never falls back to the default rules.
 - The saved provenance record keeps the original `license`, the `licenseNormalized`
