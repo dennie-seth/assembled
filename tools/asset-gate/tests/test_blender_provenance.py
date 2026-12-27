@@ -141,7 +141,7 @@ def layout_drawing_input() -> dict:
         "kind": "drawing",
         "path": "assets/src/draw/layout.png",
         "sha256": h("6"),
-        "script": "tools/draw.py",
+        "script": "tools/comfy-client/scripts/generate_material_template.py",
         "based_on": [],
     }
     return {"sha256": h("6"), "workflow_input": "layout.png", "record": drawing}
@@ -854,6 +854,25 @@ def test_sweep_from_assets_root_applies_character_rule_under_final(tmp_path, rec
     write(tmp_path, "final/character/w.provenance.json", rec)
     (res,) = sweep_provenance_model_hash(tmp_path)
     assert not res.passed and "motion_class" in res.reason
+
+
+@pytest.mark.parametrize("root_rel", ["assets", "assets/final", "assets/final/character"])
+def test_sweep_finds_asset_class_for_any_sweep_root(tmp_path, rec, root_rel):
+    write(tmp_path, "assets/final/character/w.provenance.json", rec)
+    (res,) = sweep_provenance_model_hash(tmp_path / root_rel)
+    assert not res.passed and "motion_class" in res.reason
+
+
+def test_sweep_baseline_lookup_stays_relative_to_sweep_root(tmp_path):
+    write(tmp_path, "assets/final/character/w.provenance.json", {"model_hash": None})
+    root = tmp_path / "assets/final/character"
+    (res,) = sweep_provenance_model_hash(root, baseline=frozenset({"w.provenance.json"}))
+    assert res.passed
+
+
+def test_material_sheet_layout_script_must_be_the_named_one(rec):
+    rec["generated_references"][1]["input_images"][0]["record"]["script"] = "tools/draw.py"
+    fails(rec, "generated_references[1].input_images")
 
 
 def test_check_with_final_prefixed_character_path_needs_fields(rec):
