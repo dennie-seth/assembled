@@ -16,6 +16,25 @@ import { createAutoLaunchPoller } from "../../src/runner/autoLaunchPoller.js";
 import { launchCardRun, LAUNCH_TRIGGERS } from "../../src/runner/cardLaunch.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+// The quiet stop's target status must come from lifecycle.js's `quiet_stop` transition. A test can
+// repoint that entry (globalThis hook) to prove the orchestrator reads it rather than hard-coding it.
+vi.mock("../../src/runner/lifecycle.js", async (importOriginal) => {
+  const actual = await importOriginal();
+  const inProgress = actual.TRANSITIONS["in-progress"];
+  return {
+    ...actual,
+    TRANSITIONS: {
+      ...actual.TRANSITIONS,
+      "in-progress": {
+        ...inProgress,
+        get quiet_stop() {
+          return globalThis.__quietStopTarget ?? inProgress.quiet_stop;
+        }
+      }
+    }
+  };
+});
+
 const HOUR = 3600_000;
 const MIN = 60_000;
 const quiet = parseQuietHours("00:00-10:00", { logger: { warn() {} } });
@@ -92,9 +111,17 @@ describe("quietHours module", () => {
   });
 
   describe("checkPhaseFits", () => {
-    it("fits when the budget ends at or before the next quiet start", () => {
+    it("fits when the budget ends strictly before the next quiet start", () => {
       expect(checkPhaseFits(iso("2026-12-28T21:00:00Z"), 40 * MIN, quiet).fits).toBe(true);
-      expect(checkPhaseFits(iso("2026-12-28T22:20:00Z"), 40 * MIN, quiet).fits).toBe(true);
+      expect(checkPhaseFits(iso("2026-12-28T22:19:59Z"), 40 * MIN, quiet).fits).toBe(true);
+    });
+    it("does not fit when the budget ends exactly at the quiet start", () => {
+      expect(checkPhaseFits(iso("2026-12-28T22:20:00Z"), 40 * MIN, quiet).fits).toBe(false);
+    });
+    it("a budget exactly as long as the whole span between quiet periods never fits", () => {
+      const r = checkPhaseFits(iso("2026-12-28T12:00:00Z"), 14 * HOUR, quiet); // 09:00Z to 23:00Z
+      expect(r.fits).toBe(false);
+      expect(r.neverFits).toBe(true);
     });
     it("does not fit when the budget passes the quiet start", () => {
       const r = checkPhaseFits(iso("2026-12-28T22:21:00Z"), 40 * MIN, quiet);
@@ -203,11 +230,18 @@ describe("auto-launch poller and quiet hours", () => {
     expect(lines(logger)).toMatch(/2026-12-29 00:00/);
   });
 
-  it("starts an infra card at 22:40 local exactly (fits to midnight)", async () => {
+  it("starts an infra card at 22:39:59 local (ends before midnight)", async () => {
+    const launchFn = vi.fn(async ({ id }) => ({ id }));
+    const { poller } = makePoller({ tasks: [task()], nowIso: "2026-12-28T21:39:59Z", launchFn });
+    await poller.tick();
+    expect(launchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips an infra card at 22:40:00 local exactly (would end at midnight)", async () => {
     const launchFn = vi.fn(async ({ id }) => ({ id }));
     const { poller } = makePoller({ tasks: [task()], nowIso: "2026-12-28T21:40:00Z", launchFn });
     await poller.tick();
-    expect(launchFn).toHaveBeenCalledTimes(1);
+    expect(launchFn).not.toHaveBeenCalled();
   });
 
   it("an assets card that does not fit is skipped while the infra card behind it starts", async () => {
@@ -290,7 +324,7 @@ const verdictEvent = (verdict, notes) => ({
   message: { content: [{ type: "text", text: `\`\`\`verdict\n${JSON.stringify({ verdict, notes })}\n\`\`\`` }] }
 });
 
-function makeHarness({ startIso, trigger }) {
+function makeHarness({ startIso, trigger, agent = "infra" }) {
   const tasks = new Map([
     [
       "T-0001",
@@ -300,7 +334,7 @@ function makeHarness({ startIso, trigger }) {
         status: "ready",
         priority: "P1",
         phase: 2,
-        agent: "infra",
+        agent,
         depends_on: [],
         body: "## Context\nx\n\n## Acceptance\n- [ ] works\n",
         comments: []
@@ -431,5 +465,55 @@ describe("RunOrchestrator and quiet hours", () => {
     await h.run;
     expect(h.runner.start).not.toHaveBeenCalled();
     expect((await h.store.get("T-0001")).status).toBe("ready");
+  });
+
+  describe("the stop goes through the lifecycle's quiet_stop transition", () => {
+    const withTarget = async (fn) => {
+      globalThis.__quietStopTarget = "blocked"; // a sentinel no hard-coded "ready" would match
+      try {
+        await fn();
+      } finally {
+        delete globalThis.__quietStopTarget;
+      }
+    };
+
+    it("before the planner", () =>
+      withTarget(async () => {
+        const h = makeHarness({ startIso: "2026-12-28T02:00:00Z", agent: null });
+        await h.run;
+        expect(h.runner.start).not.toHaveBeenCalled();
+        expect((await h.store.get("T-0001")).status).toBe("blocked");
+      }));
+
+    it("before the implementer", () =>
+      withTarget(async () => {
+        const h = makeHarness({ startIso: "2026-12-28T02:00:00Z" });
+        await h.run;
+        expect((await h.store.get("T-0001")).status).toBe("blocked");
+      }));
+
+    it("before a retry", () =>
+      withTarget(async () => {
+        const h = makeHarness({ startIso: "2026-12-28T20:00:00Z" });
+        (await h.child(1)).emit("exit", 0, null);
+        const reviewer = await h.child(2);
+        reviewer.stdout.emit("data", ndjson(verdictEvent("FAIL", "tests red")));
+        h.clock.ms = iso("2026-12-28T22:30:00Z");
+        reviewer.emit("exit", 0, null);
+        await h.run;
+        expect(h.runner.start).toHaveBeenCalledTimes(2);
+        expect((await h.store.get("T-0001")).status).toBe("blocked");
+      }));
+
+    it("before the reviewer", () =>
+      withTarget(async () => {
+        const h = makeHarness({ startIso: "2026-12-28T20:00:00Z" });
+        const implementer = await h.child(1);
+        h.clock.ms = iso("2026-12-28T22:30:00Z");
+        implementer.emit("exit", 0, null);
+        await h.run;
+        expect(h.runner.start).toHaveBeenCalledTimes(1);
+        expect((await h.store.get("T-0001")).status).toBe("blocked");
+      }));
   });
 });
