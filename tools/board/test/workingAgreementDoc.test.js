@@ -13,12 +13,18 @@ import { fileURLToPath } from "node:url";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const AGREEMENT_DOC = path.join(REPO_ROOT, "docs", "design", "working-agreement.md");
 
+/** Copied from v2. Only Dennie answers this, so an edit here must be deliberate. */
+const OPEN_DECISION =
+  "## Open decision for Dennie\n\n" +
+  "Does the pilot auto-merge directly to the live `develop` (accepting that each auto-merge restarts the running board, and folding that into the approved low-risk class), or run on an **isolated integration branch** first and promote in batches? Claude's lean: isolate the pilot, since the first auto-merges are exactly when we most want a buffer between \"agents merged it\" and \"the live board restarted on it.\"" +
+  "\n";
+
 describe("docs/design/working-agreement.md is the v3 working agreement", () => {
   let buf;
   let text;
   beforeAll(() => {
     buf = fs.existsSync(AGREEMENT_DOC) ? fs.readFileSync(AGREEMENT_DOC) : Buffer.alloc(0);
-    text = buf.toString("utf8");
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
   });
 
   it("exists on the branch head", () => {
@@ -49,6 +55,10 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
   });
 
   it("states the merge rule for develop", () => {
+    expect(text).toContain("A change merges to `develop` only through a pull request");
+    expect(text).toContain("the **required CI checks are green** on that SHA");
+    expect(text).toContain("**all findings and review threads are resolved**");
+    expect(text).toContain("there is **no outstanding human gate**");
     expect(text).toContain("reviewed by **both Claude and Codex on the exact head SHA**");
     expect(text).toContain("A new commit needs both reviews again");
     expect(text).toContain("Claude may then merge without asking Dennie");
@@ -60,11 +70,22 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
     expect(text).toContain("No force pushes, and no direct pushes to protected branches");
   });
 
-  it("states the daily quiet hours and drops the old working week", () => {
+  it("says a session never reviews its own work", () => {
+    expect(text).toContain("A review by a session that wrote any part of the change does not count");
+  });
+
+  it("states the daily quiet hours", () => {
     expect(text).toContain("**Quiet hours:** every day 00:00–10:00 Europe/Budapest");
-    expect(text).toContain("silent, model-free monitoring and safety checks");
-    expect(text).not.toContain("Monday–Thursday");
-    expect(text).not.toContain("weekends off");
+    expect(text).toContain("Plan ahead and checkpoint before midnight");
+    expect(text).toContain(
+      "Noisy builds, rendering, GPU work, tests, agent runs and retries wait until 10:00 or later"
+    );
+    expect(text).toContain("Only silent, model-free monitoring and safety checks keep running");
+  });
+
+  it("keeps the sprint loop's own hours out of the quiet hours", () => {
+    expect(text).toContain("**Sprint loop hours (once it is active):** Monday–Thursday 10:00–18:00");
+    expect(text).not.toContain("09:00–18:00");
   });
 
   it("is linked from CLAUDE.md", () => {
@@ -73,10 +94,6 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
   });
 
   it("carries the unresolved 'Open decision for Dennie' section verbatim", () => {
-    expect(text).toContain("## Open decision for Dennie");
-    expect(text).toContain(
-      "Does the pilot auto-merge directly to the live `develop`"
-    );
-    expect(text).toContain("Claude's lean: isolate the pilot");
+    expect(text.slice(text.indexOf("## Open decision for Dennie"))).toBe(OPEN_DECISION);
   });
 });
