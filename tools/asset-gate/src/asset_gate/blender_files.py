@@ -180,15 +180,16 @@ class _Ctx:
             self.err(f"{rel}: sha256 mismatch for {what}: recorded {recorded}, file is {actual}")
 
     def read_text(self, rel: str) -> str | None:
-        """The UTF-8 text of a repo file, or None after recording why not."""
-        real = self.resolve(rel)
-        if real is None:
+        """The UTF-8 text of a repo file, or None after recording why not.
+
+        Read through ``read_required``, so a Git LFS pointer is not text.
+        """
+        data = self.read_required(rel)
+        if data is None:
             return None
         try:
-            return real.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            self.err(f"{rel}: does not exist")
-        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
             self.err(f"{rel}: cannot be read as UTF-8 text: {exc}")
         return None
 
@@ -237,11 +238,13 @@ def _walk_generated(c: _Ctx, g: Any, depth: int) -> None:
 
 #: ``- [title](source address) by author, [CC BY-SA 4.0](licence address) (`id`)`
 _CREDIT_LINE = re.compile(
-    r"[-*]\s+\[(?P<title>.+?)\]\((?P<url>[^)\s]+)\)\s+by\s+(?P<author>.+?),\s+"
-    r"\[(?P<lname>[^\]]+)\]\((?P<lurl>[^)\s]+)\)\s+\(`(?P<id>[^`]+)`\)(?P<rest>.*)"
+    r"[-*]\s+\[(?P<title>.+?)\]\((?P<url>(?:[^()\s]|\([^()\s]*\))+)\)\s+by\s+(?P<author>.+?),\s+"
+    r"\[(?P<lname>[^\]]+)\]\((?P<lurl>(?:[^()\s]|\([^()\s]*\))+)\)\s+\(`(?P<id>[^`]+)`\)(?P<rest>.*)"
 )
-_TRAINED = re.compile(r"used to train the lora", re.IGNORECASE)
-_NEGATION = re.compile(r"\b(?:not|never|no|nor|cannot|without)\b|n't", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+_TRAINING_SENTENCE = re.compile(
+    r"(?:each was |all were |it was )?used to train the lora\b", re.IGNORECASE
+)
 _COMMONS_SUFFIX = " / Wikimedia Commons"
 _UPLOADER_NOTE = "(uploader; no author named"
 
@@ -284,20 +287,26 @@ def _credit_entries(text: str) -> list[tuple[str, str]]:
 
 
 def _states_training(text: str) -> bool:
-    """True if the text says it was used to train the LoRA, and never says it was not."""
-    words = " ".join(text.split())
-    found = False
-    for m in _TRAINED.finditer(words):
-        before = words[: m.start()].split()[-2:]
-        if any(_NEGATION.search(w) for w in before):
-            return False
-        found = True
-    return found
+    """True if a sentence of the text starts with one of the four accepted forms.
+
+    The forms, in any letter case, line breaks counting as spaces:
+    "Each was used to train the LoRA", "All were used to train the LoRA",
+    "It was used to train the LoRA" and "Used to train the LoRA". Nothing else
+    counts, so "None of these were used to train the LoRA" does not.
+    """
+    for sentence in _SENTENCE_END.split(" ".join(text.split())):
+        if _TRAINING_SENTENCE.match(sentence):
+            return True
+    return False
 
 
 def _author_problem(pic: Any, mapped: str | None, got: str) -> str | None:
     if mapped is not None:
-        return None if got == mapped else f"author {mapped!r} (credit has {got!r})"
+        if got != mapped:
+            return f"author {mapped!r} (credit has {got!r})"
+        if pic.author_from == "uploader" and _UPLOADER_NOTE not in mapped:
+            return f"author text for an uploader needs '{_UPLOADER_NOTE}...)' (has {mapped!r})"
+        return None
     if pic.author_from == "uploader":
         # The name, then the note, compared as two parts.
         if got.startswith(f"{pic.author} {_UPLOADER_NOTE}") and got.endswith(")"):
@@ -324,7 +333,7 @@ def _credit_problems(
         problems.append(f"licence name {name!r} (credit has {m['lname']!r})")
     if m["lurl"] != link:
         problems.append(f"licence link {link} (credit has {m['lurl']})")
-    if not _states_training(m.string + " " + intro):
+    if not _states_training(m["rest"]) and not _states_training(intro):
         problems.append("the statement that it was used for LoRA training")
     return problems
 
@@ -340,10 +349,14 @@ def _check_credits(c: _Ctx, manifest_rel: str, manifest: Any) -> None:
     codes, the title (the file name in the address, unless the manifest's
     ``credits`` mapping gives it), the author (the picture's author without a
     final `` / Wikimedia Commons``, or the mapping's text; an uploader is the
-    name plus the note ``(uploader; no author named...)``), the licence name
-    with its version and the licence address. The statement ``used to train
-    the LoRA`` may be on the line or at the start of its section; a negated
-    one fails. If several lines have one address, one correct line is enough.
+    name plus the note ``(uploader; no author named...)``; a mapped author text
+    for an uploader picture must carry that note too), the licence name
+    with its version and the licence address. The training statement is a
+    sentence that starts with one of "Each was used to train the LoRA", "All
+    were used to train the LoRA", "It was used to train the LoRA" or "Used to
+    train the LoRA" (any letter case), after the picture id on the line or at
+    the start of its section. If several lines have one address, one correct
+    line is enough.
     """
     needed = [(p, _CC.fullmatch(p.license)) for p in manifest.pictures]
     needed = [(p, m) for p, m in needed if m]
@@ -409,7 +422,8 @@ def _check_manifest(c: _Ctx, rel: Any, recorded: Any) -> None:
 
 def _repo_rel(c: _Ctx, path: Path) -> str | None:
     try:
-        return path.absolute().relative_to(c.repo).as_posix()
+        # Drop the ``..`` parts first: CI passes ``../../assets``.
+        return Path(os.path.normpath(path.absolute())).relative_to(c.repo).as_posix()
     except ValueError:
         try:
             return path.resolve().relative_to(c.repo).as_posix()
