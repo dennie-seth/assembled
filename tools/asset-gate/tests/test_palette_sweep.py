@@ -107,11 +107,20 @@ def put(root: Path, rel: str, im: Image.Image, rec: dict | None) -> None:
 
 @pytest.fixture
 def root(tmp_path: Path) -> Path:
-    return tmp_path / "assets" / "final"
+    """``<tmp repo>/assets/final``, holding copies of the real palette files."""
+    final = tmp_path / "repo" / "assets" / "final"
+    (final / "palette").mkdir(parents=True)
+    for f in (HERO_FILE, HOME_FILE):
+        (tmp_path / "repo" / f).write_bytes((REPO / f).read_bytes())
+    return final
 
 
-def sweep(root, validator=accept):
-    return ps.sweep_palettes(root, repo_root=REPO, record_validator=validator)
+def repo_of(root: Path) -> Path:
+    return root.parents[1]
+
+
+def sweep(root, validator=accept, **kw):
+    return ps.sweep_palettes(root, repo_root=repo_of(root), record_validator=validator, **kw)
 
 
 def failed(results):
@@ -402,7 +411,7 @@ def test_2d_without_hero_colours_is_not_reported(root):
 
 def test_real_validator_rejects_incomplete_record(root):
     put(root, HERO_REL, hero_img(), record())
-    res = ps.sweep_palettes(root, repo_root=REPO)
+    res = ps.sweep_palettes(root, repo_root=repo_of(root))
     assert failed(res)
 
 
@@ -416,7 +425,7 @@ def test_cli_palette_sweep_exit_codes(root, capsys):
     argv = ["palette-sweep", str(REPO / "assets/final"), "--repo-root", str(REPO)]
     assert cli.main(argv) == 0
     put(root, HERO_REL, hero_img(), None)
-    assert cli.main(["palette-sweep", str(root), "--repo-root", str(REPO)]) == 1
+    assert cli.main(["palette-sweep", str(root), "--repo-root", str(repo_of(root))]) == 1
 
 
 # ------------------------------------------------------------ unchanged API
@@ -441,3 +450,134 @@ def test_workflow_has_job_and_credits_filters():
     pr, _, push = head.partition("  push:")
     assert '"CREDITS.md"' in pr and '"CREDITS.md"' in push
     assert "palette-sweep ../../assets/final" in rest
+
+
+# ------------------------------------------------------- fix round 1 (T-0479)
+
+
+def test_exception_use_must_match_register(root):
+    put(root, HERO_REL, hero_img(True), record(palette_exception={**GOGGLE, "use": "coat"}))
+    assert failed(sweep(root))
+
+
+def test_exception_use_ignores_case_and_outer_spaces(root):
+    put(root, HERO_REL, hero_img(True), record(palette_exception={**GOGGLE, "use": " Goggle LENS "}))
+    assert not failed(sweep(root))
+
+
+def test_final_folder_inside_final_is_not_a_hero_path(root):
+    put(root, "final/character/blender/player_walk.png", hero_img(), record())
+    assert failed(sweep(root))
+
+
+def test_sweep_of_assets_dir_and_subfolders_use_same_paths(root):
+    put(root, HERO_REL, hero_img(), record())
+    assert not failed(sweep(root.parent))
+    assert not failed(sweep(root / "character"))
+    assert not failed(sweep(root / "character" / "blender"))
+
+
+def test_sweep_root_given_with_dotdot_parts(root):
+    put(root, HERO_REL, hero_img(), record())
+    assert not failed(sweep(root / "props" / ".." / "character"))
+
+
+def test_blender_sheet_outside_assets_final_is_not_checked(root):
+    other = repo_of(root) / "elsewhere"
+    put(other, "props/blender/x.png", hero_img(), None)
+    assert not failed(sweep(other))
+
+
+def test_transparent_indexed_image_with_hero_table_fails_in_blender_folder(root):
+    put(root, "props/blender/ghost.png", indexed(hero_table(), [0]), record("home"))
+    assert failed(sweep(root))
+
+
+def test_png_extension_in_any_case_is_found(root):
+    put(root, "props/blender/lamp.PNG", hero_img(), None)
+    res = failed(sweep(root))
+    assert any("lamp.PNG" in r.reason for r in res)
+    assert any("lowercase" in r.reason for r in res)
+
+
+def test_uppercase_png_outside_blender_is_checked_for_hero_mapping(root):
+    put(root, "tiles/x.PNG", hero_img(), None)
+    assert failed(sweep(root))
+
+
+def test_swapped_unused_slots_fail(root):
+    table = hero_table()
+    table[5], table[6] = table[6], table[5]
+    put(root, HERO_REL, indexed(table, [1, 2, 3]), record())
+    assert failed(sweep(root))
+
+
+def test_entry_after_slot_15_ignored_unless_used(root):
+    table = hero_table() + [(1, 2, 3)]
+    put(root, HERO_REL, indexed(table, [1, 2]), record())
+    assert not failed(sweep(root))
+    put(root, HERO_REL, indexed(table, [1, 16]), record())
+    assert failed(sweep(root))
+
+
+def test_changed_register_palette_file_fails_without_any_blender_sheet(root):
+    put(root, "tiles/x.png", Image.new("RGB", (4, 4), (9, 9, 9)), None)
+    hero = repo_of(root) / HERO_FILE
+    hero.write_text(hero.read_text() + " ")
+    assert any(HERO_FILE in r.reason for r in failed(sweep(root)))
+
+
+def test_missing_register_palette_file_fails_and_names_it(root):
+    put(root, "tiles/x.png", Image.new("RGB", (4, 4), (9, 9, 9)), None)
+    (repo_of(root) / HOME_FILE).unlink()
+    assert any(HOME_FILE in r.reason for r in failed(sweep(root)))
+
+
+def test_missing_sweep_root_fails(tmp_path):
+    assert failed(ps.sweep_palettes(tmp_path / "nope", repo_root=tmp_path))
+
+
+def test_sweep_root_without_png_fails(root):
+    assert failed(sweep(root))
+
+
+def test_ci_arguments_from_tools_asset_gate_pass(monkeypatch):
+    monkeypatch.chdir(REPO / "tools" / "asset-gate")
+    assert cli.main(["palette-sweep", "../../assets/final", "--repo-root", "../../"]) == 0
+
+
+def test_real_record_and_file_checks_pass_for_hero_and_home(tmp_path, monkeypatch):
+    import dataclasses
+
+    import test_blender_files as tbf
+
+    repo, rec = tbf.hero_case(tmp_path / "bf", monkeypatch)
+    hero_sha = tbf.sha(tbf.HERO_BYTES)
+    repo.write(tbf.HERO_PATH, tbf.HERO_BYTES)
+    for f in (HERO_FILE, HOME_FILE):
+        repo.write(f, (REPO / f).read_bytes())
+    home_ref = "4" * 64  # a reference listed in the throwaway record
+    register = tuple(
+        dataclasses.replace(e, reference_sha256=hero_sha if e.name == "hero" else home_ref)
+        for e in REGISTER
+    )
+    final = repo.root / "assets/final"
+    (final / "blender" / "sheet.png").unlink()  # the throwaway record's own placeholder sheet
+    (final / "blender" / "sheet.provenance.json").unlink(missing_ok=True)
+    hero_png = final / "character/blender/player_idle.png"
+    save(hero_img(), hero_png)
+    rec["palette_source"] = {"file": HERO_FILE, "taken_from": hero_sha, "world": "Signal Tower"}
+    rec["palette_sha256"] = sha(REPO / HERO_FILE)
+    rec["palette_exception"] = None
+    rec["output_sha256"] = sha(hero_png)
+    home_rec = json.loads(json.dumps(rec))
+    home_rec["palette_source"] = {"file": HOME_FILE, "taken_from": home_ref, "world": "Signal Tower"}
+    home_rec["palette_sha256"] = sha(REPO / HOME_FILE)
+    home_png = final / "props/blender/lamp.png"
+    save(indexed([HOME_PAL.rgb_by_index[i] for i in range(16)], [1, 2], transparent0=False), home_png)
+    home_rec["output_sha256"] = sha(home_png)
+    for rel, r in (("character/blender/player_idle", rec), ("props/blender/lamp", home_rec)):
+        (final / (rel + ".provenance.json")).write_text(json.dumps(r))
+    res = ps.sweep_palettes(final, repo_root=repo.root, register=register)
+    assert not failed(res), [r.reason for r in failed(res)]
+    assert any("2 in blender folders" in r.reason for r in res)
