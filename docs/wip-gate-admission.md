@@ -459,7 +459,9 @@ card's own acceptance criteria, **the required-window policy is not changed by t
 This section exists only so the next person who re-fits `seven_day` and gets a usable rate
 knows where to come update this runbook: once
 `resolveUnitConversionForAdmission(DEFAULT_USD_UTILIZATION_CONVERSION).seven_day` is non-null,
-the every-window rule in the code stops holding launches on `seven_day`. Whether to instead
+the every-window rule in the code stops holding launches on the *units* hold. A usable rate removes
+only that hold: `seven_day` can still refuse on missing evidence (`no_measured_window_reading`,
+`estimate_unknown`, `reserved_cost_unknown`) or on capacity (`admitted: false`). Whether to instead
 narrow the required windows to `five_hour` (T-0439's decision) is a separate, deliberate change
 to which windows are required, not an automatic consequence of the rate existing or not.
 
@@ -476,18 +478,27 @@ that don't fit. Before flipping it on the live board:
   genuinely high utilization, not every tick refusing. `advisoryLogger.js`'s recorded decisions
   (`*.advisory.json` under `tasks/.runs/`) carry the full per-window breakdown for anything that
   needs a closer look after the fact. Until `seven_day` has its own usable conversion, expect
-  every real `auto` launch to hold on `windows.seven_day.holdReason === "units_not_comparable"`
-  — that is this gate correctly refusing to admit against an unmeasurable budget, not a bug to
-  route around; `five_hour`'s own sub-decision on the same recorded breakdown is still a genuine
-  `admitted: true/false` and is the signal to watch for whether the derived rate itself looks
-  sane day to day.
-- **A real capacity hold vs. a units problem, at a glance.** `holdReason: "units_not_comparable"`
-  on a window means its OWN conversion wasn't usable at decision time (a withheld/unusable rate,
-  or the window's own reading itself unmeasured) — this is a units/evidence problem, not the gate
-  doing its job. Any other hold reason (an explicit `admitted: false`, `no_measured_window_reading`,
-  `estimate_unknown`, `reserved_cost_unknown`, `oversized_estimate_never_fits`) is the gate
-  correctly comparing a real estimate against a real budget and refusing because it doesn't fit —
-  exactly the capacity-fit limit this card set exists to add.
+  every real `auto` launch to be held overall (`evaluateAdmission` needs every window to admit,
+  `admissionDecision.js:193`). When a reading, the estimate and the reserved cost are all known,
+  `windows.seven_day.holdReason` is `"units_not_comparable"` — this gate correctly refusing to
+  admit against an unmeasurable budget, not a bug to route around. When one of those three is
+  missing, `seven_day` shows the missing-evidence reason instead (`no_measured_window_reading`,
+  `estimate_unknown` or `reserved_cost_unknown`), because those are returned before any
+  conversion is tried. `five_hour`'s own sub-decision on the same recorded breakdown is a genuine
+  `admitted: true/false` only when its own evidence is present, and is then the signal to watch
+  for whether the derived rate itself looks sane day to day.
+- **Three kinds of hold, as the code returns them, and how to tell them apart at a glance.**
+  1. *Missing evidence* — `no_measured_window_reading`, `estimate_unknown`,
+     `reserved_cost_unknown`. Returned before any conversion is tried
+     (`admissionDecision.js:86-101`). The gate has nothing to compare yet; this is not an
+     estimate being weighed against a budget.
+  2. *Units* — `units_not_comparable`. Returned only when the reading, the estimate and the
+     reserved cost are all known but the window has no usable conversion
+     (`admissionDecision.js:110-112`). A units/evidence problem, not the gate doing its job.
+  3. *Capacity* — `admitted: false`, carrying `oversized_estimate_never_fits` or no hold reason
+     (`admissionDecision.js:119-132`). Only here has the gate compared a real estimate against a
+     real budget and refused because it doesn't fit — the capacity-fit limit this card set
+     exists to add.
 - **Roll back.** Unset `WIP_GATE_ENFORCEMENT_ENABLED` (or set it to any value outside
   `admissionDecision.js`'s `ENABLE_VALUES`) and restart the board process guardedly — the same
   startup-recovery path (`reconcileReservationsOnStartup`) that already releases any lease an

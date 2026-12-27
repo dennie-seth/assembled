@@ -312,10 +312,12 @@ touching the committed `five_hour` values regardless.
 
 ### What would actually change the verdict
 
-Per T-0439's five-hour-only enforcement policy and this card's own scope (it must not change the
-required-window set -- see `docs/wip-gate-admission.md`'s new T-0457 section): nothing here
-changes behaviour today. A later `seven_day` re-fit becomes possible once more weekly reset-cycle
-boundaries with 2+ timed readings accumulate in `tasks/.runs/` -- purely a function of elapsed
+T-0439 decided that enforcement should be `five_hour`-only, but that policy is **decided and not
+in the code**: `evaluateAdmission` (`admissionDecision.js:193`) admits only when every window
+admits, so with the flag on every automatic launch is held while `seven_day` has no rate. This
+card's own scope (it must not change the required-window set -- see `docs/wip-gate-admission.md`'s
+T-0457 section) means nothing here changes behaviour today. A later `seven_day` re-fit becomes possible once five usable weekly reset-cycle
+boundaries (each with 2+ timed readings) accumulate in `tasks/.runs/` -- purely a function of elapsed
 calendar time with this instrumentation running, not a code change. Separately, a future,
 differently-scoped card fixing `runOrchestrator.js`'s phase-finalization event-snapshot race (see
 above) would recover a handful of historical entries' true cost, but would not, on its own, close
@@ -335,9 +337,9 @@ initially did.
 Re-fit periodically (e.g. whenever `docs/wip-gate-admission.md`'s "how to enable safely" runbook
 calls for it) and especially once `seven_day` has accumulated more reset cycles with two or more
 timed readings each -- per T-0457's finding above, that (a shortage of DISTINCT weekly reset-cycle
-boundaries with enough readings, not a shortage of readings within the one cycle that exists) is
-now the dominant gap, compounded by -- but not solely explained by -- censoring of the one
-candidate cycle that does exist.
+boundaries with enough readings) is the dominant gap: two weekly cycles have enough timed
+readings, one is the shipped sample, and censoring removed the other (`resetsAt 1790200800`),
+against the five a usable rate needs.
 
 Also treat a known Anthropic pricing change for a model that appears in the evidence (check each
 candidate sample's contributing entries' own `models` field) as a mandatory extra re-fit trigger,
