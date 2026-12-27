@@ -7,14 +7,25 @@ import unittest
 TESTS = pathlib.Path(__file__).resolve().parent
 
 
+# A port is a 4-5 digit number either assigned to a *_PORT constant (typed or
+# untyped, any spacing) or written after a loopback host in a URL.
+PORT = re.compile(
+    r"(?:_PORT\s*(?::\s*int\s*=|:=|=)\s*|(?:127\.0\.0\.1|localhost):)(\d{4,5})\b"
+)
+
+
 def find_ports(text):
     """Return every port the text declares, as strings, in order of appearance."""
-    raise NotImplementedError
+    return PORT.findall(text)
 
 
 def shared_ports(texts_by_name):
     """Map each port used by two or more files to the sorted names of those files."""
-    raise NotImplementedError
+    users = collections.defaultdict(set)
+    for name, text in texts_by_name.items():
+        for port in find_ports(text):
+            users[port].add(name)
+    return {port: sorted(names) for port, names in users.items() if len(names) > 1}
 
 
 class FindPortsTest(unittest.TestCase):
