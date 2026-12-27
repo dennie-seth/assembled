@@ -212,6 +212,45 @@ describe("clearing the flag and moving to done/retired in one request", () => {
   });
 });
 
+describe("clearing the flag and moving on, on an already approved gated card", () => {
+  it.each(["done", "retired"])("is refused with 409 for board-ui (status %s)", async (status) => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    expect((await patch(task.id, { status: "done" }, BOARD_UI)).status).toBe(200);
+    const res = await patch(task.id, { requires_approval: false, status }, BOARD_UI);
+    expect(res.status).toBe(409);
+    expect((await store.get(task.id)).requires_approval).toBe(true);
+  });
+
+  it("board-ui can still retire an approved gated card in a plain request", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    expect((await patch(task.id, { status: "done" }, BOARD_UI)).status).toBe(200);
+    expect((await patch(task.id, { status: "retired" }, BOARD_UI)).status).toBe(200);
+    expect((await store.get(task.id)).status).toBe("retired");
+  });
+});
+
+describe("a sender header with no usable name", () => {
+  it.each([",", ", ", " , ,", "unknown, ", "unknown,unknown"])("%j is nameless", (v) => {
+    expect(isNamelessActor(v)).toBe(true);
+  });
+
+  it.each(["agent", "Alice, Bob", "agent, @DennieSeth"])("%j is not nameless", (v) => {
+    expect(isNamelessActor(v)).toBe(false);
+  });
+
+  it("two blank X-Board-Actor headers arrive as ', ' and a move to done gets 409", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    const headers = new Headers(JSON_CT);
+    headers.append("X-Board-Actor", "");
+    headers.append("X-Board-Actor", "");
+    const res = await patch(task.id, { status: "done" }, headers);
+    expect(res.status).toBe(409);
+    const after = await store.get(task.id);
+    expect(after.status).toBe("review");
+    expect(after.approved_by).toBe(null);
+  });
+});
+
 describe("the owner's page still works (board-ui)", () => {
   it("moving to done approves and records the configured owner", async () => {
     const task = await createTask({ requires_approval: true, status: "review" });
