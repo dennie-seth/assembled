@@ -1,0 +1,12 @@
+{
+  "manifest_version": "1",
+  "_comment": "T-0477 / DL-33: training record of the existing style LoRA (soviet_brutalism_style_v1) for use as a Blender-reference LoRA. Points at the unchanged corpus.json and training_config.toml; if either file changes, update its sha256 here.",
+  "pictures_file": {
+    "path": "corpus.json",
+    "sha256": "a7b55d3717803267eb003b81afd841c3dd058f9a9ee4f0dc1d64ff1fa347f1e1"
+  },
+  "training_settings_file": {
+    "path": "training_config.toml",
+    "sha256": "dfe1acd6dbe9cd0dbaddbac6697577496fc99bd8c33102d0baed6a4e59579c43"
+  }
+}
