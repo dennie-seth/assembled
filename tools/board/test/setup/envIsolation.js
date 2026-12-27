@@ -18,3 +18,7 @@
 // scope, which is why this only clears the inherited value and installs no other policy.
 delete process.env.BOARD_TASK_STORE;
 delete process.env.BOARD_DB_PATH;
+
+// T-0485: quiet hours default ON; the suite must not depend on the wall-clock hour in Budapest.
+// Tests of the window itself pass an explicit config (see test/runner/quietHours.test.js).
+process.env.BOARD_QUIET_HOURS = "off";

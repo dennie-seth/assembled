@@ -21,6 +21,7 @@ import { createSelfImprovementLoop } from "../runner/selfImprovementTrigger.js";
 import { createAutoPullPoller } from "../runner/autoPullPoller.js";
 import { createMergeReconciler } from "../runner/mergeReconciler.js";
 import { createAutoLaunchPoller } from "../runner/autoLaunchPoller.js";
+import { quietHoursFromEnv } from "../runner/quietHours.js";
 import { createDrainWaitTracker, loadPersistedDrainWaitState } from "../runner/drainMode.js";
 import { drainPendingUsageWrites } from "../runner/usageLedger.js";
 import { reconcileReservationsOnStartup } from "../runner/launchReservation.js";
@@ -105,7 +106,10 @@ export async function startBoardServer({
   const ptyBridge = new PtyBridge({ cwd: REPO_ROOT });
   const agentsDir = path.join(REPO_ROOT, ".claude", "agents");
   const restartCoordinator = createRestartCoordinator();
+  // T-0485: read BOARD_QUIET_HOURS once; the runner and the auto-launch poller share this value.
+  const quietHours = quietHoursFromEnv();
   const orchestrator = new RunOrchestrator({
+    quietHours,
     store,
     hub,
     runner: new ClaudeCliRunner(),
@@ -198,6 +202,7 @@ export async function startBoardServer({
   const autoLaunchPoller = createAutoLaunchPoller({
     store,
     orchestrator,
+    quietHours,
     runsDir: path.join(tasksDir, ".runs"),
     drainTracker: createDrainWaitTracker({ seed: drainWaitSeed })
   });
