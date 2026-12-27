@@ -96,6 +96,21 @@ _NO_LOAD = {
     *_CONDITIONING,
     *_PRIMITIVES,
 }
+_OUTPUTS = {  # number of outputs; every other listed type has 1
+    "CheckpointLoaderSimple": 3,
+    "LoraLoader": 2,
+    "LoadImage": 2,
+    "SamplerCustom": 2,
+    "ImagePadForOutpaint": 2,
+    "SaveImage": 0,
+    "PreviewImage": 0,
+}
+_PROMPT_INPUTS = {  # the inputs of a conditioning node that carry a prompt
+    "ConditioningCombine": ("conditioning_1", "conditioning_2"),
+    "ConditioningConcat": ("conditioning_to", "conditioning_from"),
+    "ConditioningAverage": ("conditioning_to", "conditioning_from"),
+}
+_ZERO = "\0zeroed"  # marks a prompt removed by ConditioningZeroOut
 _SUPPORTED = {*_CHECKPOINT, *_LORA, *_EXTRA, *_IMAGE, *_SAMPLERS, _TEXT, *_NO_LOAD}
 _FILE_EXT = (
     ".safetensors", ".ckpt", ".pt", ".pth", ".bin", ".gguf", ".onnx", ".sft",
@@ -195,11 +210,28 @@ class _Check:
         n = self.wf.get(nid)
         if not isinstance(n, dict):
             return None
-        cls = n["class_type"]
-        single_output = cls in _PRIMITIVES or cls in _CONDITIONING or cls == _TEXT
-        if link[1] < 0 or (single_output and link[1] != 0):
+        if not 0 <= link[1] < _OUTPUTS.get(n["class_type"], 1):
             return None
         return nid, n
+
+    def links(self) -> None:
+        """Every link in every node must name an existing node and one of its outputs."""
+        for nid, node in self.wf.items():
+            for key, v in node["inputs"].items():
+                if not _is_link(v):
+                    continue
+                target = self.wf.get(str(v[0]))
+                if not isinstance(target, dict):
+                    self.err(
+                        f"{_label(nid, node)}: input {key!r} links to node {v[0]!r}, "
+                        "which does not exist"
+                    )
+                elif self.node(v) is None:
+                    count = _OUTPUTS.get(target["class_type"], 1)
+                    self.err(
+                        f"{_label(nid, node)}: input {key!r} links to output {v[1]} of node "
+                        f"{v[0]!r} ({target['class_type']}), which has {count} output(s)"
+                    )
 
     def literal(self, v: Any, hops: int = 0) -> Any:
         """A literal value, following links only through primitive nodes."""
@@ -234,13 +266,14 @@ class _Check:
         elif cls in _CONDITIONING:
             out: list[str] = []
             ok = True
-            for key, v in node["inputs"].items():
-                if key.startswith("conditioning") and _is_link(v):
-                    sub = self.texts(v, (*path, nid))
-                    if sub is None:
-                        ok = False
-                        break
-                    out += sub
+            for key in _PROMPT_INPUTS.get(cls, ("conditioning",)):
+                sub = self.texts(node["inputs"].get(key), (*path, nid))
+                if sub is None:
+                    ok = False
+                    break
+                out += sub
+            if ok and cls == "ConditioningZeroOut":
+                out.append(_ZERO)
             res = tuple(dict.fromkeys(out)) if ok and out else None
         self._memo[nid] = res
         return res
@@ -362,8 +395,13 @@ class _Check:
                 self.err(f"{lab}: seed {got} differs from the record's seed {seed}")
             pos = self.texts(node["inputs"].get("positive"))
             neg = self.texts(node["inputs"].get("negative"))
+            if neg is None:
+                self.err(f"{lab}: negative prompt cannot be traced to a text node")
             if pos is None:
                 self.err(f"{lab}: positive prompt cannot be traced to a text node")
+                continue
+            if _ZERO in pos:
+                self.err(f"{lab}: positive prompt passes through ConditioningZeroOut (removed)")
                 continue
             for t in pos:
                 if t != prompt:
@@ -414,6 +452,7 @@ def check_workflow(ref: dict, data: bytes, workflow_path: str) -> list[str]:
         return [why or f"{workflow_path}: unreadable"]
     c = _Check(ref, wf, workflow_path)
     c.forbidden()
+    c.links()
     c.models()
     c.images()
     c.sampling()
