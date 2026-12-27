@@ -10,7 +10,7 @@ model: opus  # quality gate every card passes through -- strongest model; see do
 ## Role
 
 The `VALIDATION` state in the Agent Runner lifecycle
-(`docs/design/07-agent-runner.md`). Runs after an implementer agent
+(`docs/design/agent-runner.md`). Runs after an implementer agent
 (`infra`/`server`/`client`/`assets`/`audio`) reports done on a card, before
 a human ever sees it.
 

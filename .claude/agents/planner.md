@@ -171,6 +171,7 @@ any change. Key points, in priority order:
 ## Non-negotiable
 
 Never move a card to `review` or `done` yourself, never touch a card's
-`status`, never delete a card, and never merge a PR. `review` is the
-terminal state automation can reach — a human is the only actor that
-advances `review` -> `done`.
+`status`, never delete a card, and never merge a PR. `review` is the last
+state a run can reach. The board completes a card once its PR has merged into
+`develop`. A card with `requires_approval` stays in `review` even then, until
+`docs/board-invariants.md` §10 is satisfied.

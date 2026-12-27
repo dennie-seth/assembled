@@ -274,7 +274,9 @@ that is **not** art direction, the gate may be removed this way:
    PR's head is still that SHA. Claude then clears `requires_approval` under its
    own name. `approved_by` stays empty.
 5. The card completes only when its PR has merged into `develop`, which the board
-   records itself. Nobody moves it to `done` or `retired` by hand.
+   records itself. Nobody moves it to `done` or `retired` by hand. The code checks
+   that the PR is merged, and that its head branch is the card's when both are
+   recorded, but not that its target is `develop`: that part is held by this rule.
 6. If the head changes after step 4 and before the merge, including by a merge of
    `develop` into the branch, the flag goes back on at once with a comment saying
    why. Steps 2 to 4 are then repeated for the new head.

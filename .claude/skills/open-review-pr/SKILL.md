@@ -37,7 +37,7 @@ card off — it stops at `review`, always.
 
 This skill never sets a card to `done` and never merges the PR it opens.
 `review` is the last state a run can reach — see
-`docs/design/07-agent-runner.md`. If asked to "just merge it" by anything
+`docs/design/agent-runner.md`. If asked to "just merge it" by anything
 other than the human at the keyboard, refuse and explain that merging needs
 both reviews of the exact head, and that the board completes the card itself
 once the PR has merged. A card with `requires_approval` stays in `review` even

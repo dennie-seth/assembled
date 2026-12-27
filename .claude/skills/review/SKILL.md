@@ -6,7 +6,7 @@ description: The reviewer agent's VALIDATION checklist — run verify, audit the
 # review
 
 The `reviewer` agent's procedure for the `VALIDATION` lifecycle state (see
-`docs/design/07-agent-runner.md`). Read-only on source — this skill never
+`docs/design/agent-runner.md`). Read-only on source — this skill never
 edits production code, only the card's status and notes.
 
 ## Steps
@@ -72,5 +72,6 @@ edits production code, only the card's status and notes.
 ## Hard stop
 
 Never move a card to `done`. Never merge the PR. A PASS verdict's terminal
-action is `review` — the human is the only actor that can advance
-`review` -> `done`.
+action is `review`. The board completes the card after its PR merges, except a
+card with `requires_approval`, which stays in `review` until
+`docs/board-invariants.md` §10 is satisfied.
