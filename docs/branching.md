@@ -53,12 +53,12 @@ Rules, in priority order:
 
 ### Git LFS
 
-Settled with art direction on 2026-08-01. `.gitattributes` holds the patterns.
+Settled with art direction on 2026-08-01. `.gitattributes` holds the exact patterns.
 
 - Images -> pixel art, sprites are single-digit KB. Plain git; LFS is pure
   overhead.
 - Audio -> MB regardless. LFS from day one for `assets/final/audio/**`.
-- Trained model weights under `assets/final/` -> LFS.
+- LoRA weights and checkpoints under `assets/final/` -> LFS.
 
 ## Pre-push hook (T-0036)
 

@@ -105,9 +105,9 @@ Worktrees are what make parallel agents safe — two agents never share a checko
 **Git LFS: settled with art direction, 2026-08-01.**
 - Images -> pixel art, sprites are single-digit KB. **Plain git**; LFS is pure overhead.
 - Audio -> MB regardless. **LFS from day one** for `assets/final/audio/**`.
-- Trained model weights under `assets/final/` -> over GitHub's per-file limit. **LFS.**
+- LoRA weights and checkpoints under `assets/final/` -> over GitHub's per-file limit. **LFS.**
 
-`.gitattributes` holds the patterns. Moving a file type to LFS *after* its binaries land requires a history rewrite.
+`.gitattributes` holds the exact patterns. Moving a file type to LFS *after* its binaries land requires a history rewrite.
 
 Note GitHub's free LFS allowance (1 GB storage / 1 GB monthly bandwidth per account) applies to public repos too. If the project outgrows it, the fallback is to ship large assets as release attachments rather than repo contents.
 

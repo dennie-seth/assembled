@@ -64,6 +64,10 @@ with notes, in the format your prompt gives.
      T-0136 gap: an uploader CLI shipped with fully mocked tests,
      ruff+pytest green, and not one image was ever actually fetched or
      attached — nothing checked for the attachment itself.
+   - **Your prompt's exceptions win over this list.** It may name acceptance
+     items as structurally unsatisfiable, or allow a pre-registered finding in
+     place of a file. Follow it exactly there, and nowhere else. Run the
+     deliverable command it gives, including `--require-artifact`.
 5. **Return one verdict** in the format your prompt gives. The board reads it
    and moves the card.
    - **PASS** — `verify` green and the audit finds nothing disqualifying.

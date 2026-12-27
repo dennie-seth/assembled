@@ -40,10 +40,10 @@ ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> revi
 |---|---|---|---|
 | `ready` | — | human queues the card | Run triggers `in-progress` |
 | `in-progress` | implementer agent (`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
-| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` (with reasons attached to the card) |
+| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` (with reasons attached to the card); NEEDS_HUMAN_DECISION -> `blocked` |
 | `review` | no run | reviewer PASS | the board moves it to `done` once its PR has merged into `develop`, or a person bounces it back to `in-progress` with notes. A card with `requires_approval` stays here even after the merge, until `docs/board-invariants.md` §10 is satisfied |
 | `done` | the board, or a person | PR merged into `develop`, or moved by @DennieSeth | terminal |
-| `blocked` | — | runner failed to launch/complete a run (crash, tool denial, timeout) | human investigates, requeues to `ready` |
+| `blocked` | — | runner failed to launch/complete a run (crash, timeout), retries are used up, or the reviewer returned NEEDS_HUMAN_DECISION | human investigates, requeues to `ready` |
 
 **Non-negotiable:** a working agent never moves a card to `done` and never
 merges a PR. `review` is the last state a run can reach. The board completes a
@@ -54,7 +54,8 @@ No run grades its own work. See `CLAUDE.md` invariants and `docs/PLAN.md` §Phas
 If the runner itself fails — the CLI process won't spawn, the stream dies
 mid-run, the worktree can't be created — the card goes to `blocked` with the
 failure reason attached. `blocked` is not a lifecycle state an agent chooses;
-it's what happens when the lifecycle can't run at all.
+the board sets it. A check the reviewer could not run, such as a denied command,
+is a FAIL.
 
 ## Implementer workflow (ordering)
 
@@ -141,8 +142,8 @@ Reusable procedures agents invoke by name. See `.claude/skills/*/SKILL.md`.
 |---|---|---|
 | `tdd` | all implementers | The design -> failing tests -> green -> refactor loop; Definition of Done |
 | `verify` | all implementers, `reviewer` | Run the changed subsystem's test + lint + build, report green/red |
-| `open-review-pr` | all implementers | Commit (with trailer), push `feature/T-NNNN`, open PR to `develop`, move card to `review` — never `done` |
-| `review` | `reviewer` | Run `verify`, audit diff against path rules + `conduct.md`, emit PASS/FAIL with notes, set card state |
+| `open-review-pr` | interactive or manual work outside the Agent Runner | Commit (with trailer), push `feature/T-NNNN`, open PR to `develop`, move card to `review` — never `done` |
+| `review` | `reviewer` | Run `verify`, audit diff against path rules + `conduct.md`, return PASS, FAIL or NEEDS_HUMAN_DECISION with notes. The board moves the card |
 | `new-migration` | `server` | Scaffold a plain-SQL migration + version bump |
 | `new-gdextension-class` | `client` | Scaffold a registered C++ class + GDScript binding + headless Godot test |
 | `asset-provenance` | `assets`, `audio` | Append to `ASSET_PROVENANCE.md`; refuse if checkpoint license isn't allowlisted |

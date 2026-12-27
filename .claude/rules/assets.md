@@ -98,7 +98,8 @@ paths: ["assets/**"]
   owned by the consuming card (e.g. T-0273), moves them. Nothing
   fetched is ever executed.
 - Images use plain git, not LFS (settled 2026-08-01, `docs/PLAN.md`). Audio
-  finals and trained model weights use LFS; `.gitattributes` has the patterns.
+  finals, LoRA weights and checkpoints under `assets/final/` use LFS;
+  `.gitattributes` has the exact patterns.
 
 ## Blender renders (DL-33 to DL-35)
 
