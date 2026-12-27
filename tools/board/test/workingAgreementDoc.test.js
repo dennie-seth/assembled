@@ -58,8 +58,7 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
     expect(text).toContain("A change merges to `develop` only through a pull request");
     expect(text).toContain("the **required CI checks are green** on that SHA");
     expect(text).toContain("**all findings and review threads are resolved**");
-    expect(text).toContain("there is **no outstanding human gate**");
-    expect(text).toContain("reviewed by **both Claude and Codex on the exact head SHA**");
+    expect(text).toContain("it **passes review by both Claude and Codex on the exact head SHA**");
     expect(text).toContain("A new commit needs both reviews again");
     expect(text).toContain("Claude may then merge without asking Dennie");
     expect(text).not.toContain("explicit human approval for low-risk auto-merge");
@@ -70,12 +69,24 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
     expect(text).toContain("No force pushes, and no direct pushes to protected branches");
   });
 
+  it("points to the approval gate instead of restating it", () => {
+    expect(text).toContain("Merging does not settle a card's approval gate");
+    expect(text).toContain("`docs/board-invariants.md` §10");
+  });
+
+  it("keeps the extra conditions for work done by the sprint loop", () => {
+    expect(text).toContain("must also belong to the **approved sprint scope**");
+    expect(text).toContain("have **no outstanding human gate**");
+    expect(text).toContain("where the merge deploys, pass integration validation");
+  });
+
   it("says a session never reviews its own work", () => {
     expect(text).toContain("A review by a session that wrote any part of the change does not count");
   });
 
   it("states the daily quiet hours", () => {
     expect(text).toContain("**Quiet hours:** every day 00:00–10:00 Europe/Budapest");
+    expect(text).toContain("They are planned downtime");
     expect(text).toContain("Plan ahead and checkpoint before midnight");
     expect(text).toContain(
       "Noisy builds, rendering, GPU work, tests, agent runs and retries wait until 10:00 or later"
@@ -85,6 +96,7 @@ describe("docs/design/working-agreement.md is the v3 working agreement", () => {
 
   it("keeps the sprint loop's own hours out of the quiet hours", () => {
     expect(text).toContain("**Sprint loop hours (once it is active):** Monday–Thursday 10:00–18:00");
+    expect(text).toContain("**weekends off.**");
     expect(text).not.toContain("09:00–18:00");
   });
 
