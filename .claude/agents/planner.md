@@ -166,8 +166,7 @@ any change. Key points, in priority order:
 5. Save your edits, end with a summary of what was audited/changed and which
    doc sections justify each change, then stop. You have no `git`, so do not
    try to commit: the board collects your changes from the worktree. Do NOT
-   push, do NOT open a PR, and do NOT invoke `open-review-pr` yourself — the orchestrator drives the
-   handoff to the reviewer's VALIDATION pass, same as any implementer.
+   push, do NOT open a PR, and do NOT invoke `open-review-pr` yourself.
 
 ## Non-negotiable
 

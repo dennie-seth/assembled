@@ -29,7 +29,7 @@ what makes parallel cards safe (see `docs/branching.md`).
 ## Lifecycle
 
 ```
-ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[PR merged]--> done
+ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[see table]--> done
                      ^                                    |
                      |------------------[FAIL + reasons]--+
 
@@ -40,10 +40,10 @@ ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> revi
 |---|---|---|---|
 | `ready` | — | human queues the card | Run triggers `in-progress` |
 | `in-progress` | implementer agent (`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
-| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` (with reasons attached to the card); NEEDS_HUMAN_DECISION -> `blocked` |
+| `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` if the board retries, otherwise `blocked` (with reasons attached to the card); NEEDS_HUMAN_DECISION -> `blocked` |
 | `review` | no run | reviewer PASS | the board moves it to `done` once its PR has merged into `develop`, or a person bounces it back to `in-progress` with notes. A card with `requires_approval` stays here even after the merge, until `docs/board-invariants.md` §10 is satisfied |
 | `done` | the board, or a person | PR merged into `develop`, or moved by @DennieSeth | terminal |
-| `blocked` | — | runner failed to launch/complete a run (crash, timeout), retries are used up, or the reviewer returned NEEDS_HUMAN_DECISION | human investigates, requeues to `ready` |
+| `blocked` | — | runner failed to launch/complete a run (crash, timeout), retries are exhausted or stopped for lack of progress, or the reviewer returned NEEDS_HUMAN_DECISION | human investigates, requeues to `ready` |
 
 **Non-negotiable:** a working agent never moves a card to `done` and never
 merges a PR. `review` is the last state a run can reach. The board completes a
