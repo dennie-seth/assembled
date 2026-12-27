@@ -53,14 +53,12 @@ Rules, in priority order:
 
 ### Git LFS
 
-- Pixel art -> sprites are single-digit KB. Plain git is fine; LFS is pure
-  overhead.
-- Painted/high-res 2D -> MB per asset. LFS required.
-- Audio -> MB regardless. LFS from day one for `assets/final/audio/**`.
+Settled with art direction on 2026-08-01. `.gitattributes` holds the patterns.
 
-The LFS decision for images is deferred to the art-direction call (see
-`docs/PLAN.md` open question 3) and must land before any image binary is
-committed — see `.gitattributes`.
+- Images -> pixel art, sprites are single-digit KB. Plain git; LFS is pure
+  overhead.
+- Audio -> MB regardless. LFS from day one for `assets/final/audio/**`.
+- Trained model weights under `assets/final/` -> LFS.
 
 ## Pre-push hook (T-0036)
 

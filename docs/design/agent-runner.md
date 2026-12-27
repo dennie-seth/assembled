@@ -29,7 +29,7 @@ what makes parallel cards safe (see `docs/branching.md`).
 ## Lifecycle
 
 ```
-ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[human]--> done
+ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> review --[PR merged]--> done
                      ^                                    |
                      |------------------[FAIL + reasons]--+
 
@@ -76,10 +76,10 @@ follows the same order, enforced by the `tdd` skill:
 
 | Agent | Path scope | Tools | Model | Role |
 |---|---|---|---|---|
-| `infra` | `tools/**`, `.github/**`, `.claude/**`, `docs/**` | Read, Write, Edit, Grep, Glob, Bash (node/npm/vitest, git) | `sonnet` | Board tooling, CI config, docs, agent/rule/skill authoring |
+| `infra` | `tools/**`, `.github/**`, `docs/**` | Read, Write, Edit, Grep, Glob, Bash (node/npm/vitest, git) | `sonnet` | Board tooling, CI config, docs. `.claude/**` is changed by hand: a board run cannot write there |
 | `server` | `server/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (cmake, doctest/ctest, clang-format, docker compose for a throwaway PG, git) | `sonnet` | Drogon/Postgres backend |
-| `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, gdUnit4, git) | `sonnet` | Godot + GDExtension |
-| `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU; active only after art direction lands (PLAN.md open question 3) |
+| `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, git) | `sonnet` | Godot + GDExtension |
+| `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU |
 | `audio` | `assets/src/**`, `assets/final/audio/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP, ACE-Step / Stable Audio), Grep, Glob | `sonnet` | Generated music/SFX; shares the `AssetAgent` interface with `assets` (DRY) |
 | `planner` | `tasks/**` (read/write), `docs/**` (read-only) | Read, Write, Edit, Grep, Glob — no Bash, no source paths | `opus` | Audits/extends the backlog against the design docs. Never touches `status`, never deletes a card, never marks anything `done`. |
 | `reviewer` | path-aware — loads rules for whatever paths a card actually touched | Read, Grep, Glob, Bash (subsystem tests/lint/build only) | `opus` | The `VALIDATION` gate. Read-only on source: no Write/Edit of production code. |
@@ -128,7 +128,7 @@ touch that path. See `.claude/rules/*.md`.
 | `conduct.md` | all paths (global) | TDD test-first, no free-text UGC, commit trailer, git-flow, never-auto-done, asset provenance |
 | `cpp.md` | `server/**`, `client/**` | clang-format, RAII, CMake, doctest, SOLID/DRY, getters/setters, Doxygen |
 | `js.md` | `tools/**` | ESM, Vite/Vitest, `127.0.0.1` binding, task-store-is-one-file-per-task |
-| `godot.md` | `client/**` (`*.gd`, `*.tscn`, `*.tres`) | GDScript conventions, gdUnit4, scene/node idioms, `shared/` template tables |
+| `godot.md` | `client/**` (`*.gd`, `*.tscn`, `*.tres`) | GDScript conventions, headless tests, scene/node idioms, `shared/` template tables |
 | `assets.md` | `assets/**` | License allowlist hook, provenance, LFS, `art/*` branch policy |
 | `sql.md` | `server/**` (migrations) | Plain SQL + version table, up/down idempotent, FK-as-UGC-guarantee |
 | `planner.md` | `tasks/**` | Card-authoring quality, grounding in design docs, ID/dependency hygiene, never-touch-status / never-delete / never-done guardrails |
@@ -144,7 +144,7 @@ Reusable procedures agents invoke by name. See `.claude/skills/*/SKILL.md`.
 | `open-review-pr` | all implementers | Commit (with trailer), push `feature/T-NNNN`, open PR to `develop`, move card to `review` — never `done` |
 | `review` | `reviewer` | Run `verify`, audit diff against path rules + `conduct.md`, emit PASS/FAIL with notes, set card state |
 | `new-migration` | `server` | Scaffold a plain-SQL migration + version bump |
-| `new-gdextension-class` | `client` | Scaffold a registered C++ class + GDScript binding + gdUnit4 test |
+| `new-gdextension-class` | `client` | Scaffold a registered C++ class + GDScript binding + headless Godot test |
 | `asset-provenance` | `assets`, `audio` | Append to `ASSET_PROVENANCE.md`; refuse if checkpoint license isn't allowlisted |
 
 ## Guardrails
