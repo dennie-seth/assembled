@@ -81,8 +81,15 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   template IDs. Never duplicate a template ID or struct layout elsewhere.
 - **Asset license allowlist:** generated assets only from Apache-2.0 /
   OpenRAIL / CC0-derived models. No CC-BY-NC weights (MusicGen, AudioGen) —
-  this repo is public; NC would poison forks. Every generated asset logs
-  `model + license + prompt + seed` in `ASSET_PROVENANCE.md`.
+  this repo is public; NC would poison forks. Every generated asset has an
+  entry in `ASSET_PROVENANCE.md`: `model + license + prompt + seed`, or for a
+  Blender render its Blender version, scripts, references and licences.
+- **Scripted Blender renders are the second permitted origin of shipped 2D
+  art (DL-33 in [docs/decision-log.md](docs/decision-log.md)),** beside
+  diffusion samples. They have their own reference and provenance rules, and
+  the player's sheets have their own palette (DL-34). See the Blender section
+  of `.claude/rules/assets.md`. A script that draws directly into a sprite is
+  still forbidden.
 - **Per-attempt run-id traceability and commit cadence for asset/GPU cards
   is a mechanism, not prose.** The board sets `BOARD_RUN_ID` for every run
   (also documented in the implementer's own prompt). Two mechanisms record

@@ -9,6 +9,20 @@ Used by the `assets` and `audio` agents for every curated asset that lands
 under `assets/final/`. Mandatory, non-optional — see
 `.claude/rules/conduct.md` and `.claude/rules/assets.md`.
 
+**Blender renders:** steps 1 and 2 apply to every model used for a reference
+image, with the narrower list in DL-33 (`docs/decision-log.md`). For step 3
+write the sheet's full `.provenance.json` first (fields in DL-33), then this
+entry instead of the one below:
+```
+## assets/final/<class>/blender/<file>.png
+- origin: blender <version>
+- scripts: <repo paths of the generator and other scripts>
+- references: <each reference, with its licence>
+- record: <path of the .provenance.json>
+- generated: <YYYY-MM-DD>
+```
+See the Blender section of `.claude/rules/assets.md`.
+
 ## Steps
 
 1. **Check the license allowlist first.** The checkpoint/model used to
