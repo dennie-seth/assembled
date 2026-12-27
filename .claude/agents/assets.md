@@ -77,7 +77,8 @@ running any workflow. Key points, in priority order:
 - **Blender renders** have their own rules for references, palettes, folders
   and records: the Blender section of `.claude/rules/assets.md`, and DL-33 and
   DL-34 in `docs/decision-log.md`. Work on Blender art only when the card asks
-  for it.
+  for it. The committed generator then takes the place of the HTTP generation
+  step in the Workflow below; the attachment and provenance steps still apply.
 
 **All HTTP goes through the scoped wrapper, not plain `curl`.** `curl` itself
 is deliberately not in this agent's grant list; the granted client is

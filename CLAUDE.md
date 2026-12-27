@@ -81,8 +81,9 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   template IDs. Never duplicate a template ID or struct layout elsewhere.
 - **Asset license allowlist:** generated assets only from Apache-2.0 /
   OpenRAIL / CC0-derived models. No CC-BY-NC weights (MusicGen, AudioGen) —
-  this repo is public; NC would poison forks. Every generated asset logs
-  `model + license + prompt + seed` in `ASSET_PROVENANCE.md`.
+  this repo is public; NC would poison forks. Every generated asset has an
+  entry in `ASSET_PROVENANCE.md`: `model + license + prompt + seed`, or for a
+  Blender render its Blender version, scripts, references and licences.
 - **Scripted Blender renders are the second permitted origin of shipped 2D
   art (DL-33 in [docs/decision-log.md](docs/decision-log.md)),** beside
   diffusion samples. They have their own reference and provenance rules, and

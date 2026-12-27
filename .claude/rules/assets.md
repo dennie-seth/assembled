@@ -119,6 +119,7 @@ is a blocker to write down, as described above.
     trained only on MIT, CC0, CC BY or CC BY-SA pictures. Each CC BY and
     CC BY-SA picture is credited in `CREDITS.md`. Only the models DL-33 lists
     may be used. Any other model, such as ControlNet, needs a decision first.
+    An image that closely copies one training picture is not used.
   - *Direct references* (existing images, models, textures, rigs, motion data):
     MIT only. Being stored in this repo does not make a file MIT.
   - *Project drawings:* with their author or script recorded, and based only on
@@ -128,15 +129,17 @@ is a blocker to write down, as described above.
 - **Where files go:** `assets/final/<class>/blender/`, and the player's sheets
   at `assets/final/character/blender/player_*.png`. No Blender sheet goes
   anywhere else under `assets/final/`.
-- **Palettes:** a Signal Tower Blender sheet uses `home_palette.json`, except
-  the player's sheets, which use `hero_signal_tower_palette.json`. No other
-  asset may use the hero's palette, and only the goggle lens may use its green
-  `#00b004`. Both files are fixed in
+- **Palettes:** Signal Tower Blender art uses `home_palette.json`, except the
+  player's sheets, which use `hero_signal_tower_palette.json`. Only the
+  player's sheets may use that palette, and within those sheets only the goggle
+  lens may use its green `#00b004`. Both palette files are fixed in
   `tools/asset-gate/src/asset_gate/palette_register.py`; adding a palette or an
   exception there is a human decision.
 - **Still open, do not settle or work around:** the green `#7ff0b0` for lamps
-  and the tear (the gate refuses it), whether the hero's palette satisfies P-4,
-  and the palettes of other levels and worlds.
+  and the tear (the gate refuses it), whether the hero's palette satisfies P-4
+  and how it changes in a palette swap, whether foreign palettes may use the
+  lens green, the palettes of other levels and worlds, and whether the Blender
+  character replaces the current one.
 - **Record:** each sheet has a `.provenance.json` with every field DL-33 lists.
   Never invent a value; an inapplicable single value is `null` with the reason
   in `note`. `ASSET_PROVENANCE.md` gets a row with the Blender version, scripts,
