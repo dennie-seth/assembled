@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-12-27T13:19:43.313Z",
+  "generated_at": "2026-12-27T14:28:43.498Z",
   "cards": [
     {
       "id": "T-0020",
@@ -2608,6 +2608,12 @@
     },
     {
       "id": "T-0500",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0501",
       "requires_approval": false,
       "approved_by": null,
       "approved_at": null
