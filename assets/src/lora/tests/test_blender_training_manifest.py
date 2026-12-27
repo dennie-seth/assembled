@@ -498,3 +498,54 @@ def test_unreadable_pointer_path_is_a_failed_check(tmp_path):
     data["pictures_file"]["path"] = "a\u0000b.json"
     with pytest.raises(BlenderManifestError):
         load_blender_manifest(_write(tmp_path, data), root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https:// /",
+        "https://bad host/a",
+        "https://example.org:abc/a",
+        "https://example.org:99999/a",
+        "http://[bad/a",
+        "https://example.org/a b",
+        "https://example.org/a\tb",
+        "https://example.org/a\x00b",
+        "https://-bad.org/a",
+        "https://bad..org/a",
+    ],
+)
+def test_unusable_source_url_refused(tmp_path, url):
+    with pytest.raises(BlenderManifestError):
+        load_blender_manifest(_write(tmp_path, _manifest([_picture(source_url=url)])))
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.org/wiki/Café",
+        "https://example.org/wiki/%D0%BF%D1%80",
+        "http://example.org:8080/a?b=c",
+        "https://commons.wikimedia.org/wiki/File:A_b.jpg",
+    ],
+)
+def test_good_source_url_accepted(tmp_path, url):
+    load_blender_manifest(_write(tmp_path, _manifest([_picture(source_url=url)])))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        _settings(train__num_epochs=True, train__max_steps=500),
+        _settings(train__num_epochs=4, train__max_steps=-1),
+        _settings(train__num_epochs=4, train__max_steps="500"),
+        _settings(train__num_epochs=float("inf")),
+        _settings(train__num_epochs=KeyError, train__max_steps=float("inf")),
+        _settings(train__learning_rate=float("inf")),
+        _settings(train__resolution=float("nan")),
+        _settings(network__rank=float("inf")),
+    ],
+)
+def test_wrong_or_infinite_numbers_refused(tmp_path, bad):
+    with pytest.raises(BlenderManifestError):
+        load_blender_manifest(_write(tmp_path, _manifest(training_settings=bad)))
