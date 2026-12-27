@@ -152,7 +152,10 @@ class _Check:
             if isinstance(m, dict) and isinstance(m.get("name"), str):
                 wanted.add(_base(m["name"]))
         for name in sorted(set(found) - wanted):
-            self.err(f"model {name!r} is loaded by the workflow (node {found[name][0]!r}) but not in the record")
+            self.err(
+                f"model {name!r} is loaded by the workflow (node {found[name][0]!r}) "
+                "but not in the record"
+            )
         for name in sorted(wanted - set(found)):
             self.err(f"model {name!r} is in the record but no loader in the workflow loads it")
 
@@ -189,7 +192,9 @@ class _Check:
             if len(nids) > 1:
                 self.err(f"input image {name!r}: ambiguous, loaded by {len(nids)} nodes {nids}")
             if name not in recorded:
-                self.err(f"input image {name!r} (node {nids[0]!r}) is loaded but not in input_images")
+                self.err(
+                    f"input image {name!r} (node {nids[0]!r}) is loaded but not in input_images"
+                )
         for name in sorted(set(recorded) - set(loaded)):
             self.err(f"input image {name!r} is in input_images but no image loader loads it")
 
@@ -223,10 +228,14 @@ class _Check:
         for nid, node in self.wf.items():
             cls = node["class_type"]
             if "controlnet" in cls.casefold():
-                self.err(f"{_label(nid, node)}: ControlNet is not allowed in a generated reference (DL-33)")
+                self.err(
+                    f"{_label(nid, node)}: ControlNet is not allowed in a generated "
+                    "reference (DL-33)"
+                )
             elif cls not in known:
+                exts = _MODEL_EXT + _IMAGE_EXT
                 for key, v in node["inputs"].items():
-                    if isinstance(v, str) and v.strip().casefold().endswith(_MODEL_EXT + _IMAGE_EXT):
+                    if isinstance(v, str) and v.strip().casefold().endswith(exts):
                         self.err(
                             f"{_label(nid, node)}: not supported -- node type {cls} names "
                             f"the file {v!r} in {key}; the check cannot tell what it loads"

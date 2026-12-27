@@ -16,9 +16,9 @@ import copy
 import json
 
 import pytest
-from test_blender_files import build, fails_naming, run, sha, write_sidecar
 
 from asset_gate.blender_workflow import check_workflow
+from test_blender_files import build, fails_naming, run, sha, write_sidecar
 
 CKPT = "sd_xl_base_1.0.safetensors"
 LORA = "x.safetensors"
