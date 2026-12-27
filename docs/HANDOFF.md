@@ -184,7 +184,7 @@ T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting 
 - Docs carry an `Author:` line; `CREDITS.md` rolls up per subsystem
 - TDD: test file committed before implementation
 - No TODO without a task ID: `// TODO(T-0042): ...`
-- Agents never move a card to `done` — `review` is terminal for automation
+- A working agent never moves a card to `done`: `review` is the last state a run can reach. The board completes a card once its PR has merged into `develop`. A card with `requires_approval` stays in `review` even then, until `docs/board-invariants.md` §10 is satisfied
 
 ---
 

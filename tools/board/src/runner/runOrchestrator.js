@@ -1956,7 +1956,7 @@ export class RunOrchestrator {
     this.hub.broadcast({ type: "run-event", id: taskId, phase: "escalation", event });
   }
 
-  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, reused = false, effectiveAgent = task.agent ?? "generic") {
+  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, _reused = false, effectiveAgent = task.agent ?? "generic") {
     await this._regenerateApprovalLedger(taskId, worktreeDir);
     await this._promoteEvidence(taskId, worktreeDir);
 
@@ -1966,10 +1966,10 @@ export class RunOrchestrator {
         worktreeDir,
         message: `feat: ${taskId} ${task.title}\n\nCo-authored-by: Claude <noreply@anthropic.com>`
       });
-      // A continued run (reused branch) may not fast-forward from what's already on origin
-      // (e.g. the implementer amended a commit while fixing an issue) -- force-with-lease it.
-      const pushOptions = reused ? { worktreeDir, branch, force: true } : { worktreeDir, branch };
-      await this.git.push(pushOptions);
+      // T-0488: always a plain push, reused branch or not. If the implementer rewrote history
+      // already on origin, gitOps.push throws a PushRefusedError and the card blocks with the
+      // reason -- the board never forces. (`reused` stays in the signature for callers.)
+      await this.git.push({ worktreeDir, branch });
       // Tells runCard's finally that the work is already on origin, so the terminal-outcome
       // preservation push below does not repeat it.
       this._branchPushed.add(taskId);
