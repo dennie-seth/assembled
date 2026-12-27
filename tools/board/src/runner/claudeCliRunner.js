@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentRunner } from "./agentRunner.js";
@@ -56,6 +57,41 @@ export const DEFAULT_ENV_ALLOWLIST = [
 ];
 
 /**
+ * T-0486: the only variables added to a child's env, and only when it is started through
+ * `systemd-run --user`: that is how it finds the user's systemd instance. Nothing else is added.
+ */
+export const SYSTEMD_RUN_ENV_KEYS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"];
+
+export const DEFAULT_RUN_MEMORY_MAX = "20G";
+
+// systemd byte sizes (suffix K/M/G/T) or a percentage of physical memory.
+const MEMORY_MAX_PATTERN = /^(\d+[KMGT]?|\d{1,3}%)$/i;
+
+/**
+ * Default probe: is `systemd-run` on PATH and is there a user session to talk to? Pure file
+ * checks, no process is spawned.
+ */
+function defaultScopeAvailable(hostEnv, command = "systemd-run") {
+  const runtimeDir = hostEnv.XDG_RUNTIME_DIR;
+  if (!runtimeDir) return false;
+  if (!fs.existsSync(path.join(runtimeDir, "systemd", "private")) && !fs.existsSync(path.join(runtimeDir, "bus"))) {
+    return false;
+  }
+  if (command.includes("/")) return fs.existsSync(command);
+  return String(hostEnv.PATH || "")
+    .split(":")
+    .filter(Boolean)
+    .some((dir) => {
+      try {
+        fs.accessSync(path.join(dir, command), fs.constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+}
+
+/**
  * Validates a `--model` value before it reaches argv. Accepts Claude Code's
  * short aliases (sonnet/opus/haiku/fable) and full model strings (e.g.
  * "claude-sonnet-5", "claude-opus-4-1-20250805", or a Bedrock-style
@@ -98,7 +134,10 @@ export class ClaudeCliRunner extends AgentRunner {
     envAllowlist = DEFAULT_ENV_ALLOWLIST,
     extraEnv = {},
     model,
-    hostEnv = process.env
+    hostEnv = process.env,
+    systemdRunCommand = "systemd-run",
+    scopeAvailable,
+    logger = console
   } = {}) {
     super();
     this.spawnFn = spawnFn;
@@ -107,6 +146,46 @@ export class ClaudeCliRunner extends AgentRunner {
     this.extraEnv = extraEnv;
     this.model = model;
     this.hostEnv = hostEnv;
+    this.systemdRunCommand = systemdRunCommand;
+    this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
+    this.logger = logger;
+    this.activeChildren = new Set();
+    this._memoryPlan = null;
+  }
+
+  /**
+   * T-0486: decided once per runner (and warned about once): the memory limit to apply, or null
+   * for "start the child exactly as before".
+   */
+  memoryPlan() {
+    if (this._memoryPlan) return this._memoryPlan;
+    const raw = this.hostEnv.BOARD_RUN_MEMORY_MAX;
+    let limit = DEFAULT_RUN_MEMORY_MAX;
+    let plan;
+    if (typeof raw === "string" && raw.trim().toLowerCase() === "off") {
+      plan = { limit: null };
+    } else {
+      if (raw !== undefined && raw !== "") {
+        const value = String(raw).trim();
+        if (MEMORY_MAX_PATTERN.test(value)) {
+          limit = value;
+        } else {
+          this.logger.warn(
+            `ClaudeCliRunner: BOARD_RUN_MEMORY_MAX="${raw}" is not a size like 20G, 512M or 50%; using ${DEFAULT_RUN_MEMORY_MAX}`
+          );
+        }
+      }
+      if (this.scopeAvailable()) {
+        plan = { limit };
+      } else {
+        this.logger.warn(
+          "ClaudeCliRunner: systemd-run or a systemd user session is unavailable; agent runs have no memory limit"
+        );
+        plan = { limit: null };
+      }
+    }
+    this._memoryPlan = plan;
+    return plan;
   }
 
   buildEnv() {
@@ -117,6 +196,15 @@ export class ClaudeCliRunner extends AgentRunner {
       }
     }
     return { ...env, ...this.extraEnv };
+  }
+
+  buildScopedEnv(env) {
+    for (const key of SYSTEMD_RUN_ENV_KEYS) {
+      if (this.hostEnv[key] !== undefined && env[key] === undefined) {
+        env[key] = this.hostEnv[key];
+      }
+    }
+    return env;
   }
 
   buildInvocation({ task, prompt, allowedTools, worktreeDir, model, boardRunId }) {
@@ -170,6 +258,30 @@ export class ClaudeCliRunner extends AgentRunner {
       env.BOARD_RUN_ID = boardRunId;
     }
 
+    const { limit } = this.memoryPlan();
+    if (limit) {
+      // T-0486: own memory-limited scope per child, so one run's OOM kill cannot take the board's
+      // unit down (OOMPolicy=stop). `systemd-run --scope` execs the command in place: same pid,
+      // so detached/process-group handling and the recorded pid are unchanged. No --unit: systemd
+      // picks a unique scope name per run.
+      return {
+        command: this.systemdRunCommand,
+        args: [
+          "--user",
+          "--scope",
+          "--quiet",
+          "--collect",
+          `--property=MemoryMax=${limit}`,
+          "--property=OOMPolicy=continue",
+          this.command,
+          ...args
+        ],
+        cwd: worktreeDir,
+        env: this.buildScopedEnv(env),
+        prompt
+      };
+    }
+
     return {
       command: this.command,
       args,
@@ -207,6 +319,10 @@ export class ClaudeCliRunner extends AgentRunner {
       return { runId: task.id, child: null, invocation, spawnError: err };
     }
     const run = { runId: task.id, child, invocation, spawnError: null };
+    if (child && typeof child.once === "function") {
+      this.activeChildren.add(child);
+      child.once("exit", () => this.activeChildren.delete(child));
+    }
     // Attached synchronously, in the same tick as spawnFn() above -- Node delivers a spawn
     // failure (e.g. ENOENT when `command` isn't resolvable on the child's PATH) as an async
     // 'error' event, and an EventEmitter with zero listeners for 'error' at that moment throws
@@ -228,6 +344,36 @@ export class ClaudeCliRunner extends AgentRunner {
       child.stdin.end();
     }
     return run;
+  }
+
+  activeCount() {
+    return this.activeChildren.size;
+  }
+
+  /**
+   * T-0486: a child in its own scope no longer dies with the board's unit, so board shutdown
+   * stops every active child itself. Resolves once all have exited or after `timeoutMs`.
+   */
+  async stopAll({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
+    const children = [...this.activeChildren];
+    if (children.length === 0) return;
+    const exits = children.map(
+      (child) =>
+        new Promise((resolve) => {
+          if (child.exitCode !== null && child.exitCode !== undefined) return resolve();
+          child.once("exit", () => resolve());
+        })
+    );
+    for (const child of children) this.kill(child, { escalationMs });
+    let timer;
+    await Promise.race([
+      Promise.all(exits),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        if (typeof timer.unref === "function") timer.unref();
+      })
+    ]);
+    clearTimeout(timer);
   }
 
   observe(run) {

@@ -108,11 +108,13 @@ export async function startBoardServer({
   const restartCoordinator = createRestartCoordinator();
   // T-0485: read BOARD_QUIET_HOURS once; the runner and the auto-launch poller share this value.
   const quietHours = quietHoursFromEnv();
+  // T-0486: children run in their own memory-limited scopes, so close() stops them itself.
+  const runner = new ClaudeCliRunner();
   const orchestrator = new RunOrchestrator({
     quietHours,
     store,
     hub,
-    runner: new ClaudeCliRunner(),
+    runner,
     repoRoot: REPO_ROOT,
     worktreesDir: path.join(REPO_ROOT, "worktrees"),
     runsDir: path.join(tasksDir, ".runs"),
@@ -324,6 +326,11 @@ export async function startBoardServer({
       autoPullPoller.stop();
       selfImprovementLoop.stop();
       orphanReaper.stop();
+      try {
+        await runner.stopAll();
+      } catch (err) {
+        console.error("[board] error while stopping active runs:", err);
+      }
       hub.close();
       ptyBridge.close();
       if (watcher) await watcher.close();

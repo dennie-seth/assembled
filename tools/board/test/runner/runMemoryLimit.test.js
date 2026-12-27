@@ -230,7 +230,7 @@ describe("kill and shutdown with a real process tree", () => {
   it("kill() stops the child and its own child, and the recorded pid is the group leader", async () => {
     const s = standIn();
     const r = realRunner(s);
-    const run = await r.start(BASE);
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
     const gpidFile = path.join(s.dir, "grandchild.pid");
     const gpid = Number(await waitFor(() => fs.existsSync(gpidFile) && fs.readFileSync(gpidFile, "utf8").trim()));
     expect(isAlive(gpid)).toBe(true);
@@ -244,7 +244,7 @@ describe("kill and shutdown with a real process tree", () => {
   it("stopAll() stops every active child, including grandchildren, and forgets them", async () => {
     const s = standIn();
     const r = realRunner(s);
-    const run = await r.start(BASE);
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
     const gpidFile = path.join(s.dir, "grandchild.pid");
     const gpid = Number(await waitFor(() => fs.existsSync(gpidFile) && fs.readFileSync(gpidFile, "utf8").trim()));
     await r.stopAll({ timeoutMs: 3000 });
