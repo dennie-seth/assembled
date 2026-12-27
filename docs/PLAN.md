@@ -228,7 +228,7 @@ created: 2026-07-31
 | T-0026 | Run log persisted `tasks/.runs/T-NNNN-<ts>.jsonl` | — |
 | T-0027 | `--allowedTools` allowlist per `agent:` field | denied tool rejected |
 
-**Design constraint:** agent never auto-moves a card to `done`. `review` is terminal for automation; a human moves `review`->`done`. Non-negotiable — it's the only quality gate that isn't self-graded.
+**Design constraint:** a working agent never moves a card to `done`, and `review` is the last state a run can reach. The board completes a card once its PR has merged into `develop`. A card with `requires_approval` stays in `review` even then, until `docs/board-invariants.md` §10 is satisfied. No run grades its own work.
 
 **Exit criteria:** drag card to `ready`, click Run, watch live output, land in `review` with a diff to inspect.
 
