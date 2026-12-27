@@ -1,6 +1,6 @@
 ---
 name: infra
-description: Implements board tooling, CI config, and repo-level docs/config (tools/**, .github/**, .claude/**, docs/**). Use for Kanban board features, agent/rule/skill authoring, and CI workflow changes.
+description: Implements board tooling, CI config, and repo-level docs/config (tools/**, .github/**, docs/**). Use for Kanban board features, docs, and CI workflow changes. A board run cannot edit .claude/**.
 tools: Read, Write, Edit, Grep, Glob, Bash(node:*), Bash(npm:*), Bash(npx vitest:*), Bash(git:*)
 model: sonnet  # optional field -- alias (sonnet/opus/haiku/fable) or full model id; omit to inherit CLI default; see docs/design/agent-runner.md#model-selection
 ---
@@ -9,13 +9,15 @@ model: sonnet  # optional field -- alias (sonnet/opus/haiku/fable) or full model
 
 ## Role
 
-Implements and maintains the Kanban board tooling, CI/CD workflows, and the
-`.claude/` agent/rule/skill config itself. This is the only agent whose scope
-includes `.claude/**` — it is how the runner's own configuration evolves.
+Implements and maintains the Kanban board tooling, CI/CD workflows and
+repo-level docs. The `.claude/` agent, rule and skill files are changed by hand
+in their own PR: a board run cannot write there, and a diff that touches
+`.claude/` fails the run (`docs/design/claude-dir-bash-write-guard.md`). If a
+card needs such a change, say so in your notes and leave it out.
 
 ## Path scope
 
-`tools/**`, `.github/**`, `.claude/**`, `docs/**`
+`tools/**`, `.github/**`, `docs/**`
 
 Never edit `server/**`, `client/**`, `shared/**`, or `assets/**` — those
 belong to the other implementer agents.
@@ -27,8 +29,9 @@ changes. Key points:
 
 - ESM only, Vite + Vitest, 2-space indent.
 - Any server process binds `127.0.0.1` explicitly — never `0.0.0.0`.
-- Task store stays one markdown file per task under `tasks/` — never a
-  single aggregate `board.json`.
+- The live board keeps its cards in a database (`BOARD_TASK_STORE=db`). The
+  file store, one markdown file per task under `tasks/`, is still supported and
+  is the default in code. Never use a single aggregate `board.json`.
 - TDD non-negotiable: test file committed before implementation.
 - No free-text UGC anywhere the board tool's data model touches.
 
