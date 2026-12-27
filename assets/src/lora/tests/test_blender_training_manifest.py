@@ -549,3 +549,67 @@ def test_good_source_url_accepted(tmp_path, url):
 def test_wrong_or_infinite_numbers_refused(tmp_path, bad):
     with pytest.raises(BlenderManifestError):
         load_blender_manifest(_write(tmp_path, _manifest(training_settings=bad)))
+
+
+# --- the optional `credits` mapping (T-0478) ------------------------------
+
+
+def test_manifest_without_credits_has_an_empty_mapping(tmp_path):
+    assert load_blender_manifest(_write(tmp_path, _manifest())).credits == {}
+
+
+def test_credits_mapping_is_loaded(tmp_path):
+    credits = {"pic-1": {"author": "Artem Svetlov"}}
+    m = load_blender_manifest(_write(tmp_path, _manifest(credits=credits)))
+    assert m.credits == {"pic-1": {"author": "Artem Svetlov"}}
+
+
+def test_credits_mapping_accepts_title_author_or_both(tmp_path):
+    pics = [_picture(1), _picture(2), _picture(3)]
+    credits = {
+        "pic-1": {"title": "T"},
+        "pic-2": {"author": "A"},
+        "pic-3": {"title": "T", "author": "A"},
+    }
+    m = load_blender_manifest(_write(tmp_path, _manifest(pics, credits=credits)))
+    assert m.credits == credits
+
+
+@pytest.mark.parametrize(
+    "credits",
+    [
+        {"pic-unknown": {"title": "T"}},
+        {"pic-1": {}},
+        {"pic-1": {"title": ""}},
+        {"pic-1": {"author": "  "}},
+        {"pic-1": {"title": 3}},
+        {"pic-1": {"colour": "red"}},
+        {"pic-1": {"title": "T", "colour": "red"}},
+        {"pic-1": "T"},
+        ["pic-1"],
+        "pic-1",
+        None,
+    ],
+)
+def test_bad_credits_mapping_refused(tmp_path, credits):
+    with pytest.raises(BlenderManifestError, match="credits"):
+        load_blender_manifest(_write(tmp_path, _manifest(credits=credits)))
+
+
+def test_picture_remembers_where_its_author_came_from(tmp_path):
+    def without_author(i: int, **extra) -> dict:
+        return {k: v for k, v in _picture(i).items() if k != "author"} | extra
+
+    pics = [
+        _picture(1),
+        without_author(2, uploader="Up"),
+        without_author(3, attribution="Att / Wikimedia Commons"),
+    ]
+    m = load_blender_manifest(_write(tmp_path, _manifest(pics)))
+    assert [p.author_from for p in m.pictures] == ["author", "uploader", "attribution"]
+
+
+def test_committed_manifest_credits_name_exactly_the_five_differing_credits():
+    raw = json.loads(STYLE_MANIFEST.read_text(encoding="utf-8"))
+    assert set(raw["credits"]) == {"ref_004", "ref_026", "ref_027", "ref_028", "ref_035"}
+    assert all(set(v) == {"author"} for v in raw["credits"].values())
