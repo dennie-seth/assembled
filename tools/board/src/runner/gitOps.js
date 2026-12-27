@@ -337,7 +337,12 @@ export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
 export class PushRefusedError extends Error {
   constructor({ kind, branch, remoteSha, localSha, worktreeDir, gitOutput }) {
     const where = `The local branch ${branch} (at ${localSha ?? "unknown"}) and its worktree ${worktreeDir} are untouched, so no work is lost.`;
-    const policy = "The board does not force-push; nothing was pushed and origin is unchanged.";
+    // Certain only when origin answered and refused. After a network failure the push may or may
+    // not have arrived, so that note says so instead of claiming an outcome (T-0499).
+    const policy =
+      kind === "network"
+        ? "The board does not force-push. It is unknown whether the push arrived."
+        : "The board does not force-push; nothing was pushed and origin is unchanged.";
     let lead;
     if (kind === "rewritten") {
       lead =
@@ -348,7 +353,7 @@ export class PushRefusedError extends Error {
         `push of ${branch} refused: origin has commits the run does not have. origin/${branch} is at ${remoteSha}, ` +
         `local ${branch} is at ${localSha}.`;
     } else {
-      lead = `push of ${branch} failed: origin could not be reached (network failure).`;
+      lead = `push of ${branch} failed: origin could not be reached (network failure), so the current state of origin is not known.`;
     }
     super(`${lead} ${policy} ${where}\n${gitOutput ?? ""}`.trimEnd());
     this.name = "PushRefusedError";
@@ -384,14 +389,20 @@ async function explainPushFailure({ worktreeDir, branch, rawMessage }) {
   }
   if (!remoteSha) return new Error(rawMessage);
 
-  // Local is behind origin: someone else pushed (or an earlier push landed) -- origin moved on.
-  let localIsBehind = false;
-  try {
-    await git(["merge-base", "--is-ancestor", localSha, remoteSha], worktreeDir);
-    localIsBehind = true;
-  } catch {
-    localIsBehind = false;
-  }
+  // Remote head is an ancestor of (or equal to) local: history is fine, so something else
+  // refused the push (protected branch, server hook). Pass git's own message through.
+  const isAncestor = async (x, y) => {
+    try {
+      await git(["merge-base", "--is-ancestor", x, y], worktreeDir);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await isAncestor(remoteSha, localSha)) return new Error(rawMessage);
+
+  // Local is strictly behind origin: someone else pushed -- origin moved on.
+  const localIsBehind = await isAncestor(localSha, remoteSha);
   if (!localIsBehind) {
     // Diverged. If origin's head was once a tip of our own branch, we rewrote it; otherwise
     // origin has commits we never had.
