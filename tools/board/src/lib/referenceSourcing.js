@@ -88,11 +88,16 @@ function extractAssetMetadata(sourceId, json, assetId) {
     if (!info) return { rawLicense: null, url: null, title: assetId };
     const rawLicense = info.extmetadata?.LicenseShortName?.value ?? info.extmetadata?.UsageTerms?.value ?? null;
     const licenseUrl = info.extmetadata?.LicenseUrl?.value;
-    const version = typeof licenseUrl === "string" ? /\/licenses\/[a-z-]+\/([^/]+)\/?/.exec(licenseUrl)?.[1] : undefined;
-    return { rawLicense, version, url: info.url ?? null, title: page?.title ?? assetId };
+    return { rawLicense, licenseUrl, url: info.url ?? null, title: page?.title ?? assetId };
   }
   if (sourceId === "openverse") {
-    return { rawLicense: json?.license ?? null, version: json?.license_version, url: json?.thumbnail ?? null, title: json?.title ?? assetId };
+    return {
+      rawLicense: json?.license ?? null,
+      version: json?.license_version,
+      licenseUrl: json?.license_url,
+      url: json?.thumbnail ?? null,
+      title: json?.title ?? assetId
+    };
   }
   if (sourceId === "met") {
     // The Met has no per-asset licence *string* -- `isPublicDomain` is the per-object rights
@@ -211,11 +216,11 @@ export async function fetchReference({
   await rateLimiter?.take();
   const metadataRes = await transport(metadataUrl);
   const metadataJson = parseJsonBody(metadataRes, `metadata request to ${sourceId}`);
-  const { rawLicense, version, url: assetUrl, title } = extractAssetMetadata(sourceId, metadataJson, assetId);
+  const { rawLicense, version, licenseUrl, url: assetUrl, title } = extractAssetMetadata(sourceId, metadataJson, assetId);
 
   // Licence gate BEFORE any byte fetch: fail closed, and cheaper for a source that turns out to
   // be non-free -- no bytes are ever requested for a rejected asset.
-  const licenseVerdict = evaluateLicense(rawLicense, { purpose, version });
+  const licenseVerdict = evaluateLicense(rawLicense, { purpose, version, licenseUrl });
   if (!licenseVerdict.accepted) {
     throw new ReferenceRejectedError(`rejected: ${licenseVerdict.reason}`);
   }

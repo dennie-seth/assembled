@@ -61,29 +61,94 @@ function normalizeLicense(raw) {
 }
 
 const MIT_PATTERN = /^mit( license)?$/;
-const BY_PATTERN = /^(?:cc[\s-]?)?(by-sa|by)(?:[\s-]+([^\s]+))?$/;
+// Between the parts of a licence string: exactly one space or one hyphen, nothing else.
+const BY_PATTERN = /^(?:cc[ -])?(by-sa|by)(?:[ -](\S+))?$/;
+const CC0_PATTERN = /^cc0(?:[ -](\S+))?$/;
+const CC_HOSTS = new Set(["creativecommons.org", "www.creativecommons.org"]);
+
+/**
+ * Parses the source's own licence address (never requests it). Returns
+ * `{ ok: true, kind, version }` (either may be null when the address says nothing usable but is
+ * harmless), or `{ ok: false, reason }`.
+ */
+function parseLicenseAddress(licenseUrl) {
+  if (typeof licenseUrl !== "string") return { ok: false, reason: "licence address is not a text" };
+  let u;
+  try {
+    u = new URL(licenseUrl.trim());
+  } catch {
+    return { ok: false, reason: "licence address is not a valid URL" };
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return { ok: false, reason: "licence address is not http(s)" };
+  if (u.username || u.password || u.port) return { ok: false, reason: "licence address has credentials or a port" };
+  if (CC_HOSTS.has(u.hostname)) {
+    let m = /^\/licenses\/([a-z-]+)\/(\d+\.\d+)(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.exec(u.pathname);
+    if (m) return { ok: true, host: "cc", kind: m[1], version: m[2] };
+    m = /^\/licenses\/([a-z-]+)\/(\d+\.\d+)\/([a-z]{2,3})(?:\/|$)/.exec(u.pathname);
+    if (m) {
+      return { ok: false, reason: `licence address has a country part (${m[3]}); the record has no place for it` };
+    }
+    if (/^\/publicdomain\/zero\/1\.0(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.test(u.pathname)) {
+      return { ok: true, host: "cc", kind: "cc0", version: "1.0" };
+    }
+    return { ok: false, reason: "licence address is a Creative Commons address in an unknown form" };
+  }
+  if (u.hostname === "opensource.org" && /^\/licen[sc]es?\/mit\/?$/i.test(u.pathname)) {
+    return { ok: true, host: "osi", kind: "mit", version: null };
+  }
+  return { ok: true, host: "other", kind: null, version: null };
+}
 
 function refuse(reason, normalized, purpose) {
   return { accepted: false, normalized, reason, purpose };
 }
 
-function evaluateForPurpose(rawLicense, version, purpose) {
+function evaluateForPurpose(rawLicense, version, purpose, licenseUrl) {
   const lower = typeof rawLicense === "string" ? rawLicense.trim().toLowerCase() : "";
   if (lower.length === 0) {
     return refuse("no licence could be established from the asset's metadata", null, purpose);
   }
-  if (MIT_PATTERN.test(lower)) return { accepted: true, normalized: "mit", reason: null, purpose };
+  const hasUrl = licenseUrl !== undefined && licenseUrl !== null && licenseUrl !== "";
+  const addr = hasUrl ? parseLicenseAddress(licenseUrl) : null;
+  if (addr && !addr.ok) return refuse(addr.reason, lower, purpose);
+
+  const checkAddress = (kind) => {
+    if (!addr) return null;
+    if (addr.host === "other") {
+      return kind === "mit" ? null : `licence address is not on creativecommons.org (licence ${kind})`;
+    }
+    if (addr.kind !== kind) return `licence address says ${addr.kind}, the licence says ${kind}`;
+    return null;
+  };
+
+  if (MIT_PATTERN.test(lower)) {
+    const bad = checkAddress("mit");
+    return bad ? refuse(bad, "mit", purpose) : { accepted: true, normalized: "mit", reason: null, purpose };
+  }
   if (purpose === "blender-direct") {
     return refuse(`licence "${lower}" is not MIT; purpose blender-direct accepts MIT only`, lower, purpose);
   }
-  if (/^cc0([\s-]?1\.0)?$/.test(lower)) return { accepted: true, normalized: "cc0", reason: null, purpose };
+  const fieldIsText = typeof version === "string";
+  const fieldRaw = fieldIsText ? version.trim() : null;
+  const cc0 = CC0_PATTERN.exec(lower);
+  if (cc0 && (cc0[1] === undefined || cc0[1] === "1.0")) {
+    if (version !== undefined && version !== null && (!fieldIsText || fieldRaw !== "1.0")) {
+      return refuse("CC0 licence version must be 1.0", "cc0", purpose);
+    }
+    const bad = checkAddress("cc0");
+    if (bad) return refuse(bad, "cc0", purpose);
+    if (addr?.version && addr.version !== "1.0") return refuse("CC0 address version must be 1.0", "cc0", purpose);
+    return { accepted: true, normalized: "cc0", reason: null, purpose };
+  }
   const m = BY_PATTERN.exec(lower);
   if (!m) {
     return refuse(`licence "${lower}" is not accepted for purpose ${purpose} (MIT, CC0, CC BY or CC BY-SA with a version)`, lower, purpose);
   }
   const kind = m[1];
   const inString = m[2];
-  const fieldRaw = version === undefined || version === null ? null : String(version).trim();
+  if (version !== undefined && version !== null && !fieldIsText) {
+    return refuse("licence version in the version field is not a text", kind, purpose);
+  }
   for (const [where, v] of [["licence string", inString], ["version field", fieldRaw]]) {
     if (v !== undefined && v !== null && !/^\d+\.\d+$/.test(v)) {
       return refuse(`licence version in the ${where} is malformed`, kind, purpose);
@@ -92,7 +157,13 @@ function evaluateForPurpose(rawLicense, version, purpose) {
   if (inString && fieldRaw && inString !== fieldRaw) {
     return refuse(`licence version conflicts: string says ${inString}, version field says ${fieldRaw}`, kind, purpose);
   }
-  const v = inString || fieldRaw;
+  const bad = checkAddress(kind);
+  if (bad) return refuse(bad, kind, purpose);
+  const named = inString || fieldRaw;
+  if (named && addr?.version && addr.version !== named) {
+    return refuse(`licence version conflicts: address says ${addr.version}, name says ${named}`, kind, purpose);
+  }
+  const v = named || addr?.version;
   if (!v) return refuse(`CC ${kind} has no licence version in the source's data`, kind, purpose);
   if (!EXISTING_VERSIONS.has(v)) return refuse(`CC ${kind} version ${v} does not exist`, kind, purpose);
   return { accepted: true, normalized: `${kind}-${v}`, reason: null, purpose };
@@ -107,13 +178,15 @@ export function assertPurpose(purpose) {
 
 /**
  * @param {unknown} rawLicense the licence field as reported by the source's own metadata API.
- * @param {{purpose?: string, version?: unknown}} [opts] `version` is the source's separate
- *   licence-version field (e.g. Openverse's `license_version`).
+ * @param {{purpose?: string, version?: unknown, licenseUrl?: unknown}} [opts] `version` is the
+ *   source's separate licence-version field (e.g. Openverse's `license_version`); `licenseUrl` is
+ *   the source's own licence address (Openverse `license_url`, Wikimedia `LicenseUrl`) -- parsed
+ *   only with a purpose, and never requested.
  * @returns {{accepted: boolean, normalized: string|null, reason: string|null}}
  */
-export function evaluateLicense(rawLicense, { purpose, version } = {}) {
+export function evaluateLicense(rawLicense, { purpose, version, licenseUrl } = {}) {
   assertPurpose(purpose);
-  if (purpose !== undefined) return evaluateForPurpose(rawLicense, version, purpose);
+  if (purpose !== undefined) return evaluateForPurpose(rawLicense, version, purpose, licenseUrl);
   const normalized = normalizeLicense(rawLicense);
   if (normalized && ACCEPTED.has(normalized)) {
     return { accepted: true, normalized, reason: null };

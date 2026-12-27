@@ -40,24 +40,38 @@ const DEFAULT_QUARANTINE_DIR = "assets/src/reference/quarantine";
 
 const USAGE = [
   "usage: node tools/board/scripts/referenceFetch.js search <sourceId> <query> [limit]",
-  "       node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir] [--purpose blender-direct|blender-training]",
+  "       node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir] [--purpose[=| ]blender-direct|blender-training]",
   `sources: ${listSourceIds().join(", ")}`
 ].join("\n");
 
-/** Pulls `--purpose <value>` out of argv. Returns {args, purpose, usageError}. */
+/**
+ * Splits argv into positionals and the one optional `--purpose` (`--purpose <v>` or
+ * `--purpose=<v>`). Any other `--` argument, or `--purpose` twice (even with the same value),
+ * is a usage error. An empty value is kept as "" so the licence layer rejects it (exit 2).
+ */
 function extractPurpose(argv) {
   const args = [];
   let purpose;
+  let seen = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--purpose") {
-      if (i + 1 >= argv.length) return { args, usageError: "--purpose needs a value" };
-      i += 1;
-      purpose = argv[i];
+    const a = argv[i];
+    if (a === "--purpose" || a.startsWith("--purpose=")) {
+      if (seen) return { args, usageError: "--purpose given more than once" };
+      seen = true;
+      if (a === "--purpose") {
+        if (i + 1 >= argv.length) return { args, usageError: "--purpose needs a value" };
+        i += 1;
+        purpose = argv[i];
+      } else {
+        purpose = a.slice("--purpose=".length);
+      }
+    } else if (a.startsWith("--")) {
+      return { args, usageError: `unknown option ${a}` };
     } else {
-      args.push(argv[i]);
+      args.push(a);
     }
   }
-  return { args, purpose };
+  return { args, purpose, seen };
 }
 
 /** Runs the CLI and returns the exit code. Dependencies are injectable so tests can run offline. */
@@ -66,7 +80,7 @@ export async function runCli(argv, { transport, log = (s) => console.log(s), err
     err(message);
     return code;
   };
-  const { args, purpose, usageError } = extractPurpose(argv);
+  const { args, purpose, seen, usageError } = extractPurpose(argv);
   if (usageError) return fail(64, `referenceFetch: ${usageError}\n${USAGE}`);
   const [command, ...rest] = args;
   const rateLimiter = createRateLimiter({
@@ -76,6 +90,8 @@ export async function runCli(argv, { transport, log = (s) => console.log(s), err
 
   try {
     if (command === "search") {
+      if (seen) return fail(64, `referenceFetch: search takes no --purpose\n${USAGE}`);
+      if (rest.length > 3) return fail(64, `referenceFetch: too many arguments\n${USAGE}`);
       const [sourceId, query, limit] = rest;
       if (!sourceId || !query) return fail(64, `referenceFetch: missing arguments\n${USAGE}`);
       const result = await searchReferences({ sourceId, query, limit: limit ? Number(limit) : undefined, rateLimiter, ...extra });
@@ -84,6 +100,7 @@ export async function runCli(argv, { transport, log = (s) => console.log(s), err
     }
 
     if (command === "fetch") {
+      if (rest.length > 3) return fail(64, `referenceFetch: too many arguments\n${USAGE}`);
       const [sourceId, assetId, quarantineDir] = rest;
       if (!sourceId || !assetId) return fail(64, `referenceFetch: missing arguments\n${USAGE}`);
       const result = await fetchReference({
