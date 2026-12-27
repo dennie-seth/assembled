@@ -46,6 +46,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from asset_gate.blender_provenance import check_blender_provenance
+from asset_gate.blender_workflow import check_workflow
 from asset_gate.result import CheckResult
 
 CHECK_NAME = "blender_files"
@@ -222,7 +223,10 @@ def _walk_generated(c: _Ctx, g: Any, depth: int) -> None:
         return
     # Every record is checked, also a second one to a picture already seen:
     # it may record another workflow or another LoRA.
-    c.required_hashed(g.get("workflow_path"), g.get("workflow_sha256"), "workflow")
+    wf = c.required_hashed(g.get("workflow_path"), g.get("workflow_sha256"), "workflow")
+    if wf is not None:
+        for msg in check_workflow(g, wf, g["workflow_path"]):  # T-0480
+            c.err(msg)
     if c.hero_sheet and g.get("sha256") == HERO_PICTURE_SHA256:
         c.required_hashed(g.get("path"), HERO_PICTURE_SHA256, "DL-34 hero picture")
     elif g.get("path") is not None:

@@ -99,14 +99,29 @@ def gen_ref(path: str, picture_sha: str, wf_rel: str, wf_sha: str, lora: dict | 
     }
 
 
+def workflow_json(lora: str, image: str, prompt: str = "a plain grey wall", seed: int = 7) -> str:
+    """A small API-format workflow that matches ``gen_ref`` (T-0480 reads inside it)."""
+    return json.dumps(
+        {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": "sd_xl_base_1.0.safetensors"}},
+            "2": {"class_type": "LoraLoader", "inputs": {"lora_name": lora, "model": ["1", 0], "clip": ["1", 1]}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["2", 1]}},
+            "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry", "clip": ["2", 1]}},
+            "5": {"class_type": "IPAdapterModelLoader", "inputs": {"ipadapter_file": IPA["name"]}},
+            "6": {"class_type": "LoadImage", "inputs": {"image": image}},
+            "7": {"class_type": "KSampler", "inputs": {"seed": seed, "model": ["2", 0], "positive": ["3", 0], "negative": ["4", 0]}},
+        }
+    )
+
+
 def build(tmp_path: Path, manifest: dict | None = None) -> tuple[Repo, dict]:
     """A tiny repo plus a complete Blender record for it (it passes the record check)."""
     repo = Repo(tmp_path / "repo")
     repo.root.mkdir(parents=True)
     gen = repo.write("assets/src/blender/gen_sheet.py", "print('gen')\n")
     util = repo.write("assets/src/blender/util.py", "X = 1\n")
-    wf = repo.write("assets/src/blender/wf.json", '{"wf": 1}')
-    wf_nested = repo.write("assets/src/blender/wf_nested.json", '{"wf": 2}')
+    wf = repo.write("assets/src/blender/wf.json", workflow_json("x.safetensors", "a.png"))
+    wf_nested = repo.write("assets/src/blender/wf_nested.json", workflow_json("y.safetensors", "d.png"))
     man = repo.write("assets/src/lora/manifest.json", json.dumps(manifest or MANIFEST))
     draw = repo.write("assets/src/draw/layout.png", b"layout-drawing-bytes")
     draw_nested = repo.write("assets/src/draw/nested.png", b"nested-drawing-bytes")
