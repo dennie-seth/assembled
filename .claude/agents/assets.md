@@ -74,6 +74,10 @@ running any workflow. Key points, in priority order:
   asset set per branch, merged whole. Never touch a binary another `art/*`
   branch also touches.
 - Every generated asset gets an `ASSET_PROVENANCE.md` entry — non-optional.
+- **Blender renders** have their own rules for references, palettes, folders
+  and records: the Blender section of `.claude/rules/assets.md`, and DL-33 and
+  DL-34 in `docs/decision-log.md`. Work on Blender art only when the card asks
+  for it.
 
 **All HTTP goes through the scoped wrapper, not plain `curl`.** `curl` itself
 is deliberately not in this agent's grant list; the granted client is

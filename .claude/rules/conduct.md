@@ -31,7 +31,9 @@ files add to this, they never relax it.
 - **Provenance for every generated asset.** Any asset produced by the
   `assets` or `audio` agent gets an `ASSET_PROVENANCE.md` entry —
   `model + license + prompt + seed` — before the card can leave
-  `in-progress`. No exceptions, no "will backfill later."
+  `in-progress`. No exceptions, no "will backfill later." A Blender render
+  has other fields (Blender version, scripts, references, licences) and its
+  own record: see the Blender section of `.claude/rules/assets.md`.
 - **Redirect stdin on any shell command that might read it.** A bare
   `grep pattern file`, `read`, `cat` with no argument, or anything else that
   falls back to reading stdin when its normal input is absent blocks

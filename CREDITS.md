@@ -10,6 +10,14 @@
   an `**Author:**` line naming who wrote it.
 - **`ASSET_PROVENANCE.md`:** mandatory for every generated asset — logs
   `model + license + prompt + seed`. Written by the asset agent, non-optional.
+  A Blender render logs its Blender version, scripts, references and licences
+  instead (DL-33 in `docs/decision-log.md`).
+- **LoRA training pictures:** if a LoRA helped make a reference for Blender
+  art, every CC BY and CC BY-SA picture it was trained on is credited here:
+  title, source address, author, licence with version and link, and that it was
+  used to train the LoRA. If the source names no author, the credit names the
+  uploader and says so. The asset gate compares these lines with the LoRA's
+  training manifest, so keep the format used below.
 
 This file rolls up contributions per subsystem as work lands. Empty
 sections are expected in Phase 0 — filled in as each subsystem gets its
