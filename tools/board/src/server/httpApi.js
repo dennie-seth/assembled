@@ -618,7 +618,7 @@ async function applyApprovalGateToPatch({ store, id, body, actor }) {
 
   // T-0495: one request that clears the flag and also ends the card would satisfy dependents
   // with no approval recorded. Refused as a whole, whoever sends it -- board-ui included.
-  if (movesToTerminal && touchesGate && !body[REQUIRES_APPROVAL_FIELD] && needsApproval(task)) {
+  if (movesToTerminal && touchesGate && !body[REQUIRES_APPROVAL_FIELD] && requiresApproval(task)) {
     throw new HttpError(
       409,
       `Cannot clear ${REQUIRES_APPROVAL_FIELD} and move ${id} to ${body.status} in one request: ` +

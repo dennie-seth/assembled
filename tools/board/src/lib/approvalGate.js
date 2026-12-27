@@ -180,8 +180,13 @@ export function isAgentActor(value) {
  */
 export function isNamelessActor(value) {
   if (typeof value !== "string") return true;
-  const actor = value.trim().toLowerCase();
-  return actor.length === 0 || actor === UNKNOWN_ACTOR;
+  // Node joins repeated headers with a comma, so two blank headers arrive as ", ". Split, drop
+  // blank parts and `unknown`; if nothing is left there is no name. Agent names and several
+  // names still count as names here (isAgentActor refuses those separately).
+  return !value
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part.length > 0 && part !== UNKNOWN_ACTOR);
 }
 
 /** The 409 text for a nameless refusal: says which header is missing and how to send it. */
