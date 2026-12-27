@@ -13,26 +13,47 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from asset_gate.blender_provenance import check_blender_provenance, is_blender_record
 from asset_gate.result import CheckResult
 
 _MISSING = object()
 _BASELINE_FILENAME = "provenance_baseline.txt"
 
 
-def check_provenance_model_hash(provenance: dict) -> CheckResult:
+def check_provenance_model_hash(
+    provenance: dict, rel_path: Path | str | None = None
+) -> CheckResult:
     """Fail if ``model_hash`` is absent, null, or empty in a provenance record.
 
     PLAN.md §0: "a null hash means the exact weights that produced an asset
     cannot be proven."  The validation gate (T-0102) must reject any write
     that would leave this field unresolved.
 
+    A Blender record (DL-33, T-0476: ``origin`` exactly ``"blender"``, any
+    ``blender_*`` field, or an ``origin`` that is a misspelling/other case of
+    it) has no model, so it is judged by
+    `blender_provenance.check_blender_provenance` instead; every other record
+    keeps this check unchanged.
+
     Args:
         provenance: a dict loaded from a ``.provenance.json`` sidecar.
+        rel_path: the sidecar's path relative to the swept root, used only by
+            the Blender check (character-class sheets need extra fields).
 
     Returns:
         ``CheckResult`` with ``passed=True`` iff ``model_hash`` is a
-        non-empty string.
+        non-empty string (or, for a Blender record, the record is complete).
     """
+    if not isinstance(provenance, dict):
+        return CheckResult(
+            check="provenance_model_hash",
+            passed=False,
+            reason=f"provenance record must be a JSON object, got {type(provenance).__name__}",
+            details={"present": False},
+        )
+    if is_blender_record(provenance):
+        return check_blender_provenance(provenance, rel_path)
+
     model_hash = provenance.get("model_hash", _MISSING)
 
     if model_hash is _MISSING:
@@ -109,11 +130,13 @@ def sweep_provenance_model_hash(
     results = []
     for path in sorted(Path(root).rglob("*.provenance.json")):
         provenance = json.loads(path.read_text())
-        single = check_provenance_model_hash(provenance)
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         rel_str = str(rel).replace("\\", "/")
+        single = check_provenance_model_hash(provenance, rel_str)
 
-        if not single.passed and rel_str in baseline:
+        # A baseline entry excuses a documented pre-existing null-hash gap. It
+        # never excuses a wrong Blender record (T-0476): those are new.
+        if not single.passed and rel_str in baseline and not is_blender_record(provenance):
             results.append(
                 CheckResult(
                     check="provenance_model_hash",

@@ -547,7 +547,7 @@ def test_unknown_record_kind_fails(rec):
 def test_deeply_nested_chain_to_a_prompt_passes(rec):
     node = gen_ref("c", "5")
     node["kind"] = "generated"
-    for ch in "defg":
+    for ch in "def0":
         parent = gen_ref(ch, "5", [{"sha256": node["sha256"], "workflow_input": "i.png", "record": node}])
         parent["kind"] = "generated"
         node = parent
