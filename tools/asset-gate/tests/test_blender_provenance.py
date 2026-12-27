@@ -647,6 +647,29 @@ def test_lora_used_only_by_a_nested_image_needs_training_entry(rec):
     fails(rec, "lora_training", h("5"))
 
 
+def _drawing_with_generated_base(rec: dict) -> None:
+    nested = gen_ref("3", "0")
+    nested["kind"] = "generated"
+    rec["project_drawings"][0]["based_on"].append({"sha256": h("3"), "record": nested})
+
+
+def test_lora_used_only_under_a_project_drawing_needs_training_entry(rec):
+    _drawing_with_generated_base(rec)
+    fails(rec, "lora_training", h("0"))
+
+
+def test_lora_used_only_under_a_project_drawing_with_entry_passes(rec):
+    _drawing_with_generated_base(rec)
+    rec["lora_training"].append(
+        {"lora_sha256": h("0"), "manifest_path": "m0.json", "manifest_sha256": h("b")})
+    passes(rec)
+
+
+def test_drawing_with_empty_based_on_passes(rec):
+    rec["project_drawings"][0]["based_on"] = []
+    passes(rec)
+
+
 def test_training_entry_for_unused_lora_fails(rec):
     rec["lora_training"].append(
         {"lora_sha256": h("9"), "manifest_path": "m.json", "manifest_sha256": h("b")})
