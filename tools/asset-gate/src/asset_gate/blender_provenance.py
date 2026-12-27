@@ -263,7 +263,13 @@ def _check_direct_references(c: _Ctx, rec: dict) -> None:
             c.err(lp, f"must be exactly 'MIT' (got {lic!r}); direct references are MIT only")
         _text(c, o, "license_text_path", ip)
         s = _sha(c, o, "sha256", ip)
-        if s:
+        if s == MATERIAL_SHEET_SHA256:
+            c.err(
+                f"{ip}.sha256",
+                "the material sheet is an SDXL picture, never an MIT direct reference "
+                "(shape, motion or otherwise); it may only be the home palette's colour source",
+            )
+        elif s:
             c.direct_shas.add(s)
 
 
