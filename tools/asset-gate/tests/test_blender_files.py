@@ -76,7 +76,7 @@ class Repo:
 
 def build(tmp_path: Path, manifest: dict | None = None) -> tuple[Repo, dict]:
     repo = Repo(tmp_path / "repo")
-    repo.root.mkdir()
+    repo.root.mkdir(parents=True)
     gen = repo.write("assets/src/blender/gen_sheet.py", "print('gen')\n")
     util = repo.write("assets/src/blender/util.py", "X = 1\n")
     wf = repo.write("assets/src/blender/wf.json", '{"wf": 1}')

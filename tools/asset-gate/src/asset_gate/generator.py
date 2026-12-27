@@ -23,6 +23,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from asset_gate.blender_files import check_blender_files
+from asset_gate.blender_provenance import is_blender_record
 from asset_gate.result import CheckResult
 
 _MISSING = object()
@@ -142,6 +144,14 @@ def check_generator_hash_matches(provenance: dict, repo_root: Path) -> CheckResu
         recomputed sha256 matches the recorded ``generator_hash``.
     """
     generator_hash = provenance.get("generator_hash")
+    if not generator_hash and is_blender_record(provenance):
+        # DL-33 / T-0478: a Blender record must pin its entry script.
+        return CheckResult(
+            check="generator_hash_matches",
+            passed=False,
+            reason="generator_hash is missing or empty on a Blender record (DL-33, T-0478)",
+            details={"generator": provenance.get("generator")},
+        )
     if not generator_hash:
         return CheckResult(
             check="generator_hash_matches",
@@ -223,7 +233,10 @@ def sweep_generator_hash_matches(root: Path | str, repo_root: Path | str) -> lis
     results = []
     for path in sorted(Path(root).rglob("*.provenance.json")):
         provenance = json.loads(path.read_text())
-        single = check_generator_hash_matches(provenance, Path(repo_root))
+        if is_blender_record(provenance):
+            single = check_blender_files(provenance, path, Path(repo_root))
+        else:
+            single = check_generator_hash_matches(provenance, Path(repo_root))
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         results.append(
             CheckResult(
@@ -284,11 +297,16 @@ def sweep_provenance_generator_resolvable(
     results = []
     for path in sorted(Path(root).rglob("*.provenance.json")):
         provenance = json.loads(path.read_text())
-        single = check_provenance_generator_resolvable(provenance, Path(repo_root))
+        blender = is_blender_record(provenance)
+        if blender:
+            single = check_blender_files(provenance, path, Path(repo_root))
+        else:
+            single = check_provenance_generator_resolvable(provenance, Path(repo_root))
         rel = path.relative_to(root) if path.is_relative_to(root) else path
         rel_str = str(rel).replace("\\", "/")
 
-        if not single.passed and rel_str in baseline:
+        # A baseline entry never excuses a Blender record (T-0478).
+        if not single.passed and not blender and rel_str in baseline:
             results.append(
                 CheckResult(
                     check="provenance_generator_resolvable",
