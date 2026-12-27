@@ -156,7 +156,7 @@ def _parse(path: pathlib.Path, raw: bytes, what: str) -> dict:
 
 
 def _num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    return isinstance(v, int | float) and not isinstance(v, bool) and v > 0
 
 
 def _check_settings(s: Any) -> None:
