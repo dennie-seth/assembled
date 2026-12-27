@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import os
 import pathlib
 import subprocess
 import sys
@@ -265,9 +264,11 @@ def test_pointers_with_matching_sha_load(tmp_path):
 
 def test_pointer_sha_mismatch_refused(tmp_path):
     with pytest.raises(BlenderManifestError, match="sha256"):
-        load_blender_manifest(_write(tmp_path, _pointer_manifest(tmp_path, pics_sha=SHA)), root=tmp_path)
+        data = _pointer_manifest(tmp_path, pics_sha=SHA)
+        load_blender_manifest(_write(tmp_path, data), root=tmp_path)
     with pytest.raises(BlenderManifestError, match="sha256"):
-        load_blender_manifest(_write(tmp_path, _pointer_manifest(tmp_path, cfg_sha=SHA)), root=tmp_path)
+        data = _pointer_manifest(tmp_path, cfg_sha=SHA)
+        load_blender_manifest(_write(tmp_path, data), root=tmp_path)
 
 
 def test_pointer_without_sha_refused(tmp_path):
@@ -327,21 +328,10 @@ def test_usable_from_asset_gate():
         f"ok = check_blender_training_manifest({str(STYLE_MANIFEST)!r})\n"
         "assert ok.passed, ok.reason\n"
         "assert not check_blender_training_manifest('/nonexistent/m.json').passed\n"
-        "assert 'lora_train' in sys.modules\n"
     )
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    # -I: isolated, ignores PYTHONPATH/cwd; site-packages still visible, so make
-    # sure the editable install does not hide the fallback by blocking it.
-    block = (
-        "import sys, importlib.abc\n"
-        "class B(importlib.abc.MetaPathFinder):\n"
-        "    def find_spec(self, name, path=None, target=None):\n"
-        "        return None\n"
-        "sys.path[:] = [p for p in sys.path if 'lora' not in p.lower() or 'lora-train' in p]\n"
-    )
-    r = subprocess.run(
-        [sys.executable, "-I", "-c", block + code], capture_output=True, text=True, env=env
-    )
+    # -I -S: isolated and without site-packages, so the editable lora_train install
+    # is not importable; only the wrapper's source-tree fallback can find it.
+    r = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
 
 

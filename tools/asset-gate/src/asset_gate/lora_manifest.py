@@ -27,12 +27,14 @@ def _load():
     return blender_manifest
 
 
-def check_blender_training_manifest(path: pathlib.Path | str) -> CheckResult:
+def check_blender_training_manifest(
+    path: pathlib.Path | str, root: pathlib.Path | str | None = None
+) -> CheckResult:
     """Pass when the manifest meets DL-33's picture-licence and settings rules."""
     mod = _load()
     try:
-        manifest = mod.load_blender_manifest(path)
-    except mod.BlenderManifestError as exc:
+        manifest = mod.load_blender_manifest(path, root=root)
+    except (mod.BlenderManifestError, OSError, ValueError) as exc:
         return CheckResult("blender_training_manifest", False, str(exc))
     return CheckResult(
         "blender_training_manifest",

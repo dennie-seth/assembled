@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-_BLENDER_RE = re.compile(r"^(?:MIT|CC0(?:-1\.0)?|CC-BY(?:-SA)?-\d+(?:\.\d+)?)$")
+_BLENDER_RE = re.compile(r"^(?:MIT|CC0(?:-1\.0)?|CC-BY(?:-SA)?-(?:1\.0|2\.0|2\.1|2\.5|3\.0|4\.0))$")
 
 
 def blender_license_allowed(license_id: str) -> bool:
