@@ -248,7 +248,8 @@ def build_parser() -> argparse.ArgumentParser:
         "generator-sweep",
         help=(
             "recursively validate that the generator field in every *.provenance.json "
-            "resolves to a committed repo file (T-0219/HANDOFF §22-c)"
+            "resolves to a committed repo file (T-0219/HANDOFF §22-c). A Blender "
+            "record gets every file it names checked, not only the generator (T-0478)"
         ),
     )
     p.add_argument("root", help="directory to search recursively (e.g. assets/)")
@@ -264,7 +265,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "recursively validate that the generator_hash field in every "
             "*.provenance.json (where present) matches the actual sha256 of its "
-            "generator file (T-0238 -- catches fabricated/stale hashes)"
+            "generator file (T-0238 -- catches fabricated/stale hashes). A Blender "
+            "record must carry the hash and gets every file it names checked (T-0478)"
         ),
     )
     p.add_argument("root", help="directory to search recursively (e.g. assets/)")

@@ -25,7 +25,7 @@ import math
 import pathlib
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
@@ -49,12 +49,18 @@ class Picture:
     author: str
     license: str
     sha256: str
+    #: Which key the author text came from: "author", "uploader" or "attribution".
+    author_from: str = "author"
 
 
 @dataclass(frozen=True)
 class BlenderManifest:
     pictures: list[Picture]
     training_settings: dict[str, Any]
+    #: Optional ``credits``: picture id -> {"title"?, "author"?}, the exact text
+    #: CREDITS.md shows where it rightly differs from the one worked out from
+    #: the picture's own fields (T-0478).
+    credits: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _text(entry: dict, *keys: str) -> str | None:
@@ -124,9 +130,11 @@ def _picture(entry: Any, index: int) -> Picture:
     if source is None:
         raise BlenderManifestError(f"{where}: source_url (or commons_file) is required")
 
-    author = _text(entry, "author", "uploader", "attribution")
-    if author is None:
+    author_from = next((k for k in ("author", "uploader", "attribution") if _text(entry, k)), None)
+    if author_from is None:
         raise BlenderManifestError(f"{where}: author or a named uploader is required")
+    author = _text(entry, author_from)
+    assert author is not None
 
     lic = entry.get("license")
     if not isinstance(lic, str) or not blender_license_allowed(lic):
@@ -138,7 +146,9 @@ def _picture(entry: Any, index: int) -> Picture:
     sha = entry.get("sha256")
     if not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
         raise BlenderManifestError(f"{where}: sha256 must be 64 lowercase hex chars")
-    return Picture(id=pid, source=source, author=author, license=lic, sha256=sha)
+    return Picture(
+        id=pid, source=source, author=author, license=lic, sha256=sha, author_from=author_from
+    )
 
 
 def _read_pointer(
@@ -208,6 +218,28 @@ def _check_settings(s: Any) -> None:
         raise BlenderManifestError("training settings: network.rank must be a number > 0")
 
 
+_CREDIT_KEYS = ("title", "author")
+
+
+def _credits(raw: Any, ids: set[str]) -> dict[str, dict[str, str]]:
+    """The optional ``credits`` mapping: picture id -> {"title"?, "author"?}, exact text."""
+    if not isinstance(raw, dict):
+        raise BlenderManifestError("credits: must be an object of picture id -> {title, author}")
+    out: dict[str, dict[str, str]] = {}
+    for pid, entry in raw.items():
+        if pid not in ids:
+            raise BlenderManifestError(f"credits: unknown picture id {pid!r}")
+        if not isinstance(entry, dict) or not entry:
+            raise BlenderManifestError(f"credits: {pid!r} needs a title, an author or both")
+        for key, value in entry.items():
+            if key not in _CREDIT_KEYS:
+                raise BlenderManifestError(f"credits: {pid!r} has unknown key {key!r}")
+            if not isinstance(value, str) or not value.strip():
+                raise BlenderManifestError(f"credits: {pid!r}.{key} must be non-empty text")
+        out[pid] = dict(entry)
+    return out
+
+
 def _one_of(data: dict, inline: str, pointer: str) -> None:
     if (inline in data) == (pointer in data):
         raise BlenderManifestError(f"exactly one of {inline!r} and {pointer!r} is required")
@@ -260,4 +292,5 @@ def load_blender_manifest(
     else:
         settings = data["training_settings"]
     _check_settings(settings)
-    return BlenderManifest(pictures=pictures, training_settings=settings)
+    credits = _credits(data["credits"], set(ids)) if "credits" in data else {}
+    return BlenderManifest(pictures=pictures, training_settings=settings, credits=credits)

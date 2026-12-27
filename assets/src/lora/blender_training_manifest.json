@@ -8,5 +8,16 @@
   "training_settings_file": {
     "path": "training_config.toml",
     "sha256": "dfe1acd6dbe9cd0dbaddbac6697577496fc99bd8c33102d0baed6a4e59579c43"
+  },
+  "credits": {
+    "ref_004": {"author": "Artem Svetlov"},
+    "ref_026": {
+      "author": "Thomas Taylor Hammond (1920-1993), University of Virginia Center for Russian, East European, and Eurasian Studies"
+    },
+    "ref_027": {
+      "author": "Thomas Taylor Hammond (1920-1993), University of Virginia Center for Russian, East European, and Eurasian Studies"
+    },
+    "ref_028": {"author": "Alex 'Florstein' Fedorov"},
+    "ref_035": {"author": "Olegzima (uploader; no author named on Commons)"}
   }
 }
