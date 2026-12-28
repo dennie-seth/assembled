@@ -93,8 +93,10 @@ read from that specific asset's own metadata (via each source's
   or conflicting version (string vs field) is refused.
 - Between the parts of a licence string there is exactly one space or one hyphen
   (`CC BY -4.0`, `CC BY-SA--4.0`, `CC01.0` are refused). The version field must be a
-  text; a list, number, null or missing value is refused, not converted. `cc0`
-  with a version must be `1.0`.
+  text; a list or a number is refused, not converted. A missing or null field is
+  fine when the name or the address supplies the version. `cc0` with a version must
+  be `1.0`. A host name ending in a dot (`opensource.org.`) is refused, on any host,
+  and the address is not repaired.
 - **Licence address rule (with a purpose only).** The source's own licence address
   (Openverse `license_url`, Wikimedia `LicenseUrl`) is parsed, never requested, and
   must agree with the licence name. Known forms: host `creativecommons.org` or

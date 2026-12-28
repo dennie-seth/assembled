@@ -81,20 +81,21 @@ function parseLicenseAddress(licenseUrl) {
   }
   if (u.protocol !== "http:" && u.protocol !== "https:") return { ok: false, reason: "licence address is not http(s)" };
   if (u.username || u.password || u.port) return { ok: false, reason: "licence address has credentials or a port" };
+  if (u.hostname.endsWith(".")) return { ok: false, reason: "licence address host name ends in a dot" };
   if (CC_HOSTS.has(u.hostname)) {
-    let m = /^\/licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd)\/(\d+\.\d+)(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.exec(u.pathname);
+    let m = /^\/licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd)\/(\d+\.\d+)(?:\/(?:(?:deed|legalcode)(?:\.[A-Za-z_-]+)?)?)?$/.exec(u.pathname);
     if (m) return { ok: true, host: "cc", kind: m[1], version: m[2] };
     m = /^\/licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd)\/(\d+\.\d+)\/([a-z]{2,3})(?:\/|$)/.exec(u.pathname);
     if (m) {
       return { ok: false, reason: `licence address has a country part (${m[3]}); the record has no place for it` };
     }
-    if (/^\/publicdomain\/zero\/1\.0(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.test(u.pathname)) {
+    if (/^\/publicdomain\/zero\/1\.0(?:\/(?:(?:deed|legalcode)(?:\.[A-Za-z_-]+)?)?)?$/.test(u.pathname)) {
       return { ok: true, host: "cc", kind: "cc0", version: "1.0" };
     }
     return { ok: false, reason: "licence address is a Creative Commons address in an unknown form" };
   }
   if (u.hostname === "opensource.org" || u.hostname === "www.opensource.org") {
-    if (/^\/licen[sc]es?\/mit\/?$/i.test(u.pathname)) return { ok: true, host: "osi", kind: "mit", version: null };
+    if (/^\/licenses?\/mit\/?$/i.test(u.pathname)) return { ok: true, host: "osi", kind: "mit", version: null };
     return { ok: false, reason: "licence address is an opensource.org address that is not the MIT licence" };
   }
   return { ok: true, host: "other", kind: null, version: null };
