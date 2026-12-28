@@ -76,7 +76,8 @@ export function findAcceptanceSection(body) {
       break;
     }
   }
-  const unclosedFence = Boolean(open && open.line > start);
+  // Only a block that starts inside the section counts; `end` is still the next heading here.
+  const unclosedFence = Boolean(open && open.line > start && open.line < end);
   while (end > start + 1 && lines[end - 1].trim() === "") end--;
   return { start, end, text: lines.slice(start, end).join("\n"), unclosedFence };
 }
