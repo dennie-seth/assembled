@@ -104,8 +104,10 @@ afterEach(async () => {
   await rmTemp(tmp);
 });
 
-function makeOrchestrator({ store, gitImpl = baseGit, pr = null }) {
+function makeOrchestrator({ store, gitImpl = baseGit, pr = null, extra = {} }) {
   return new RunOrchestrator({
+    sleepFn: async () => {},
+    ...extra,
     store,
     hub: { broadcast: vi.fn() },
     runner: { start: vi.fn(), kill: vi.fn() },
@@ -123,7 +125,7 @@ function makeOrchestrator({ store, gitImpl = baseGit, pr = null }) {
   });
 }
 
-const runLog = () => ({ append: async () => {}, path: "x" });
+const runLog = (append = async () => {}) => ({ append, path: "x" });
 const verdict = { verdict: "PASS", notes: "ok" };
 
 /** Cuts feature/<id> from develop, optionally committing `files` on it; returns the worktree dir. */
@@ -138,9 +140,9 @@ async function startBranch(id, files = { [`work-${id}.txt`]: `${id}\n` }, branch
   return worktreeDir;
 }
 
-async function pass(orch, store, id, worktreeDir, branch = `feature/${id}`) {
+async function pass(orch, store, id, worktreeDir, branch = `feature/${id}`, log = runLog()) {
   const task = await store.get(id);
-  await orch._handlePass(id, task, worktreeDir, branch, verdict, runLog());
+  await orch._handlePass(id, task, worktreeDir, branch, verdict, log);
   return store.get(id);
 }
 
@@ -415,5 +417,184 @@ describe("T-0504: recorded commit", () => {
 
     const remoteHead = (await originHas("refs/heads/feature/T-0100")).split(/\s/)[0];
     expect(after.commit).toBe(remoteHead);
+  });
+});
+
+describe("T-0504 round 2: the hold survives a store that is down", () => {
+  for (const withPrInCopy of [true, false]) {
+    it(`store.list and every store.get fail, ${withPrInCopy ? "with" : "without"} a PR in the copy at hand: PR branch not moved, recovery branch exists`, async () => {
+      const id = "T-0100";
+      const store = makeStore([card("T-0001"), card(id, { pr: "https://github.com/x/y/pull/9" })]);
+      const wt = await startBranch(id);
+      await git(["push", "-u", "origin", `feature/${id}`], wt);
+      const onOrigin = (await originHas(`refs/heads/feature/${id}`)).split(/\s/)[0];
+      await write("more.txt", "second round\n", wt);
+      await git(["add", "-A"], wt);
+      await git(["commit", "-m", "second round"], wt);
+      const head = await git(["rev-parse", "HEAD"], wt);
+      await write(PROVENANCE, "# provenance\nentry\n", wt);
+      const task = card(id, withPrInCopy ? { pr: "https://github.com/x/y/pull/9" } : {});
+      store.list = async () => { throw new Error("db down"); };
+      store.get = async () => { throw new Error("db down"); };
+      store.update = async () => { throw new Error("db down"); };
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const orch = makeOrchestrator({ store, pr: "https://github.com/x/y/pull/9" });
+
+      await orch._handlePass(id, task, wt, `feature/${id}`, verdict, runLog());
+      await orch._preserveBranch(id, wt, `feature/${id}`);
+
+      expect((await originHas(`refs/heads/feature/${id}`)).split(/\s/)[0]).toBe(onOrigin);
+      expect((await originHas(`refs/heads/recovery/${id}-${head.slice(0, 7)}`)).split(/\s/)[0]).toBe(head);
+      expect(errors).toHaveBeenCalled();
+      vi.restoreAllMocks();
+    });
+  }
+
+  it("a card that is read and has no PR drops the hold, so preserving pushes the branch as today", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    store.listImpl = async () => [];
+    const wt = await startBranch("T-0100");
+    await write(PROVENANCE, "# provenance\nentry\n", wt);
+    const orch = makeOrchestrator({ store });
+
+    await pass(orch, store, "T-0100", wt);
+    await orch._preserveBranch("T-0100", wt, "feature/T-0100");
+
+    expect(await originHas("refs/heads/feature/T-0100")).not.toBe("");
+    expect(await originHas("refs/heads/recovery/*")).toBe("");
+  });
+});
+
+describe("T-0504 round 2: the fetch is retried", () => {
+  const pr = "https://github.com/x/y/pull/9";
+  it("a fetch that works the second time does not cost the PASS", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    let calls = 0;
+    const sleep = vi.fn(async () => {});
+    const gitImpl = { ...baseGit, fetch: async (a) => { if (++calls === 1) throw new Error("net"); return baseGit.fetch(a); } };
+    const orch = makeOrchestrator({ store, gitImpl, pr, extra: { sleepFn: sleep } });
+
+    const after = await pass(orch, store, "T-0100", wt);
+
+    expect(after.status).toBe("review");
+    expect(sleep).toHaveBeenCalledTimes(1);
+  });
+
+  it("a fetch that never works is tried three times, then refuses", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    let calls = 0;
+    const gitImpl = { ...baseGit, fetch: async () => { calls += 1; throw new Error("net down"); } };
+    const orch = makeOrchestrator({ store, gitImpl, pr });
+
+    const after = await pass(orch, store, "T-0100", wt);
+
+    expect(calls).toBe(3);
+    expect(after.status).toBe("blocked");
+    expect(after.body).toMatch(/net down/);
+  });
+});
+
+describe("T-0504 round 2: fileDiffersFromRef compares git content ids", () => {
+  it("a checkout with other line endings is not a change", async () => {
+    await write(".gitattributes", "*.md text eol=lf\n");
+    await git(["add", "-A"], repoRoot);
+    await git(["commit", "-m", "eol rules"], repoRoot);
+    await write(PROVENANCE, "# provenance\r\n");
+    expect(await gitOps.fileDiffersFromRef({ worktreeDir: repoRoot, ref: "HEAD", filePath: PROVENANCE })).toBe(false);
+  });
+  it("an untracked file is a change, and a file missing on both sides is not", async () => {
+    await write("new.md", "x\n");
+    expect(await gitOps.fileDiffersFromRef({ worktreeDir: repoRoot, ref: "HEAD", filePath: "new.md" })).toBe(true);
+    expect(await gitOps.fileDiffersFromRef({ worktreeDir: repoRoot, ref: "HEAD", filePath: "nope.md" })).toBe(false);
+  });
+  it("a real git error rejects", async () => {
+    await expect(gitOps.fileDiffersFromRef({ worktreeDir: repoRoot, ref: "no-such-ref", filePath: PROVENANCE })).rejects.toThrow();
+  });
+});
+
+describe("T-0504 round 2: the recorded commit is corrected or the card blocks", () => {
+  const pr = "https://github.com/x/y/pull/9";
+  const originHead = async (id) => (await originHas(`refs/heads/feature/${id}`)).split(/\s/)[0];
+
+  /** getHeadCommit fails for `failures` calls starting with the second one. */
+  const flakyHead = (failures) => {
+    let n = 0;
+    return { ...baseGit, getHeadCommit: async (a) => { n += 1; if (n > 1 && n <= 1 + failures) throw new Error("rev-parse failed"); return baseGit.getHeadCommit(a); } };
+  };
+
+  it("a second try that works records the head on origin", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    await commitOnDevelop("other.txt", "other\n", "develop moved");
+    const orch = makeOrchestrator({ store, gitImpl: flakyHead(1), pr });
+    const after = await pass(orch, store, "T-0100", wt);
+    expect(after.status).toBe("review");
+    expect(after.commit).toBe(await originHead("T-0100"));
+  });
+
+  it("a card update that fails once is tried again", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    await commitOnDevelop("other.txt", "other\n", "develop moved");
+    const realUpdate = store.update.bind(store);
+    let failed = false;
+    store.update = async (id, u) => {
+      const only = Object.keys(u).length === 1 && "commit" in u;
+      if (only && !failed) { failed = true; throw new Error("write failed"); }
+      return realUpdate(id, u);
+    };
+    const orch = makeOrchestrator({ store, pr });
+    const after = await pass(orch, store, "T-0100", wt);
+    expect(failed).toBe(true);
+    expect(after.commit).toBe(await originHead("T-0100"));
+  });
+
+  it("a head that can never be read blocks the card, naming the old commit and that origin moved on", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    await commitOnDevelop("other.txt", "other\n", "develop moved");
+    const orch = makeOrchestrator({ store, gitImpl: flakyHead(99), pr });
+    const after = await pass(orch, store, "T-0100", wt);
+    expect(after.status).toBe("blocked");
+    expect(after.body).toContain(after.commit);
+    expect(after.body).toMatch(/origin has moved on/);
+    expect(after.commit).not.toBe(await originHead("T-0100"));
+  });
+
+  it("is corrected when the merge was pushed and only the log entry failed", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    await commitOnDevelop("other.txt", "other\n", "develop moved");
+    const log = runLog(async (e) => { if (/Merged origin/.test(e.message ?? "")) throw new Error("log disk full"); });
+    const orch = makeOrchestrator({ store, pr });
+    const after = await pass(orch, store, "T-0100", wt, "feature/T-0100", log);
+    expect(after.commit).toBe(await originHead("T-0100"));
+  });
+
+  it("is corrected after a conflict that the stand-in agent resolves and commits", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100", { "shared.txt": "branch\n" });
+    await commitOnDevelop("shared.txt", "develop\n", "develop conflicting");
+    const orch = makeOrchestrator({
+      store,
+      pr,
+      extra: {
+        loadAgentDefFn: () => ({ model: "x" }),
+        resolveAllowedToolsFn: () => [],
+        buildMergeConflictPromptFn: () => "resolve"
+      }
+    });
+    orch._runPhase = async ({ worktreeDir }) => {
+      await write("shared.txt", "resolved\n", worktreeDir);
+      await git(["add", "-A"], worktreeDir);
+      await git(["commit", "--no-edit", "-m", "resolve"], worktreeDir);
+      return { exitCode: 0, events: [] };
+    };
+    const after = await pass(orch, store, "T-0100", wt);
+    expect(after.status).toBe("review");
+    expect(after.commit).toBe(await originHead("T-0100"));
   });
 });
