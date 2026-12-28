@@ -919,6 +919,37 @@ board-ledger-export.service`, `journalctl --user -u
 board-ledger-export.service`, or by reading
 `~/.local/state/board-ledger-export/latest.log` directly.
 
+### Alerts when the ledger gets old or the refresh stops (T-0505)
+
+A stopped timer or a broken script cannot report itself, so the **board server** watches
+(`src/runner/approvalLedgerWatch.js`, started from `boardServer.js`). It uses none of the timer, the
+service or the export script. It checks once after it starts and then once an hour; it only reads
+`origin/develop`'s `tools/board/approval-ledger.json` (after a `git fetch`) and the job's
+`history.log` under `BOARD_LEDGER_EXPORT_LOG_DIR` (default `~/.local/state/board-ledger-export`).
+Set `BOARD_LEDGER_WATCH=off` to disable it.
+
+A healthy quiet cycle peaks near 16h (job every 4h, refresh when older than 12h). Two alerts, one
+card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
+
+| Alert | Fires when | Meaning |
+|---|---|---|
+| **Ledger too old** | the ledger on `origin/develop` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
+| **Missed runs** | the last run in `history.log` is more than 9h ago (two missed runs), or the log is missing and the board has been up over 9h | the timer or script has stopped |
+
+- The missed-runs check starts an hour after the board starts, so a run the timer catches up after
+  the PC was off can finish first.
+- **One failed refresh is not an alert.** While the ledger is under 18h old and the job is still
+  running, a failed run makes no card; it stays visible as a failed service and in the log. If a card
+  is made, it quotes the job's last result.
+- If the fetch fails, the last known copy of `origin/develop` is used and the card says so.
+- Only one card is open at a time. When both checks are good again the board retires it.
+- A failed check is logged and never stops the board or a run; the next hour tries again.
+
+**What to do:** `systemctl --user status board-ledger-export.timer board-ledger-export.service`,
+`journalctl --user -u board-ledger-export.service -n 50`, and `latest.log`; fix the cause (timer
+stopped, DB unreachable, push refused), then run `npm run export:ledger:scheduled` in `tools/board`
+to refresh now. The card retires itself within the hour.
+
 ## Deploying changes
 
 The copies under this directory are byte-identical snapshots of what is
