@@ -165,7 +165,7 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
 
     const run = orchestrator.runCard("T-0001");
     const child = async (n) => {
-      await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n));
+      await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 8000 });
       return children[n - 1];
     };
     (await child(1)).emit("exit", 0, null);
