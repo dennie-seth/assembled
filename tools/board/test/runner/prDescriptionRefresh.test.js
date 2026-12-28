@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPrBody, replaceBoardPart } from "../../src/runner/prBuilder.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import * as githubOps from "../../src/runner/githubOps.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 
 const URL = "https://github.com/example/repo/pull/476";
 
@@ -149,7 +150,7 @@ describe("_openPullRequest on a repeat round", () => {
       expect(git("rev-list", "--count", "HEAD")).toBe("1");
       expect(pushes).toBe(0);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      await rmTemp(dir);
     }
   });
 
