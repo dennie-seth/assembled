@@ -1,242 +1,568 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import {
-  freezeContract,
-  readContractState,
-  recordAmendmentIfChanged,
-  refreezeContract,
-  orderedAmendments,
-  currentContract,
-  renderConciseContract,
-  conciseTaskBody,
-  contractPath
-} from "../../src/runner/acceptanceContract.js";
-import { rmTemp } from "../helpers/rmTemp.js";
-import { buildPrompt } from "../../src/runner/promptBuilder.js";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
+import { buildPrompt, TASK_BODY_START, TASK_BODY_END } from "../../src/runner/promptBuilder.js";
 import { buildReviewerPrompt } from "../../src/runner/reviewerPrompt.js";
-import { extractVerdictFromEvents } from "../../src/runner/verdict.js";
+import {
+  findAcceptanceSection,
+  freezeAcceptance,
+  parseFrozenCriteria
+} from "../../src/runner/acceptanceFreeze.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 
-const FIXTURE_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "../fixtures/acceptanceContract");
+/**
+ * T-0449: a run is judged against the Acceptance section it started with. The frozen copy lives
+ * in memory for the run; later readings of the card only look for edits.
+ */
 
-function body(criteria, extra = "") {
-  return `## Context\n\nstory\n\n## Acceptance\n\n${criteria.map((c) => `- [ ] ${c}`).join("\n")}\n${extra}`;
+const IMPL_DEF = { name: "infra", model: "sonnet", body: "# infra\nTooling." };
+const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only gate." };
+const RUN_ID = "T-0449-2026-12-28T10-00-07-501Z";
+
+const ACCEPTANCE_V1 = [
+  "## Acceptance",
+  "",
+  "- [ ] first item that wraps",
+  "      onto a second line with a LABEL",
+  "- [ ] second item",
+  "",
+  "**Edge cases:**",
+  "",
+  "- [ ] edge item"
+].join("\n");
+
+function cardBody(acceptance = ACCEPTANCE_V1, tail = "\n\n## History\n\nnotes\n") {
+  return `## Context\n\nSome context.\n\n${acceptance}${tail}`;
 }
-function task(criteria, over = {}) {
-  return { id: "T-9001", title: "Card", priority: "P2", phase: 7, agent: "infra", body: body(criteria), ...over };
+
+function sha(text) {
+  return createHash("sha256").update(text).digest("hex");
 }
-const at = (s) => () => new Date(`2026-10-10T08:00:${String(s).padStart(2, "0")}.000Z`);
 
-let tasksDir;
-beforeEach(async () => {
-  tasksDir = await fs.mkdtemp(path.join(os.tmpdir(), "contract-"));
-});
-afterEach(async () => {
-  await rmTemp(tasksDir);
-});
+// ---------------------------------------------------------------------------------------------
+// the module itself
+// ---------------------------------------------------------------------------------------------
 
-describe("freezeContract", () => {
-  it("captures a versioned contract at launch and stores it per run", async () => {
-    const res = await freezeContract({ tasksDir, task: task(["a", "b"]), runId: "R1", now: at(0) });
-    expect(res.ok).toBe(true);
-    expect(res.contract.version).toBe(1);
-    expect(res.contract.criteria).toEqual(["a", "b"]);
-    expect(res.contract.hash).toMatch(/^[0-9a-f]{12}$/);
-    const stored = JSON.parse(await fs.readFile(contractPath(tasksDir, "T-9001", "R1"), "utf8"));
-    expect(stored.versions).toHaveLength(1);
-    expect(stored.versions[0].frozenAt).toBe("2026-10-10T08:00:00.000Z");
+describe("findAcceptanceSection", () => {
+  it("returns the whole section word for word, wrapped lines and labels included", () => {
+    const section = findAcceptanceSection(cardBody());
+    expect(section.text).toBe(ACCEPTANCE_V1);
   });
 
-  it("is idempotent for a resumed run (does not re-freeze from a changed card)", async () => {
-    await freezeContract({ tasksDir, task: task(["a"]), runId: "R1", now: at(0) });
-    const again = await freezeContract({ tasksDir, task: task(["changed"]), runId: "R1", now: at(5) });
-    expect(again.contract.criteria).toEqual(["a"]);
+  it("returns null when the card has no Acceptance heading", () => {
+    expect(findAcceptanceSection("## Context\n\nnothing\n")).toBeNull();
   });
 
-  it("refuses a card with no acceptance and writes nothing", async () => {
-    const res = await freezeContract({ tasksDir, task: { ...task([]), body: "## Context\n\nx" }, runId: "R1" });
-    expect(res.ok).toBe(false);
-    expect(res.reason).toBe("no-acceptance");
-    await expect(fs.access(contractPath(tasksDir, "T-9001", "R1"))).rejects.toThrow();
+  it("skips a line that looks like an Acceptance heading inside a code block before the real one", () => {
+    const body = ["## Context", "", "```md", "## Acceptance", "- [ ] fake", "```", "", ACCEPTANCE_V1].join("\n");
+    expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+    expect(parseFrozenCriteria(findAcceptanceSection(body).text).map((c) => c.text)).toEqual([
+      "first item that wraps",
+      "second item",
+      "edge item"
+    ]);
   });
 
-  it("still resolves after the card is renamed or its body re-scoped", async () => {
-    await freezeContract({ tasksDir, task: task(["a"]), runId: "R1", now: at(0) });
-    const state = await readContractState(tasksDir, "T-9001", "R1");
-    expect(currentContract(state).criteria).toEqual(["a"]);
+  it("does not end the section at a heading-looking line inside a code block", () => {
+    const acceptance = ["## Acceptance", "", "- [ ] one", "```", "## not a heading", "```", "- [ ] two"].join("\n");
+    const section = findAcceptanceSection(`intro\n\n${acceptance}\n\n## After\n`);
+    expect(section.text).toBe(acceptance);
+    expect(parseFrozenCriteria(section.text).map((c) => c.text)).toEqual(["one", "two"]);
+  });
+
+  it("ends the section at the next real heading", () => {
+    const section = findAcceptanceSection(cardBody());
+    expect(section.text).not.toContain("History");
   });
 });
 
-describe("amendments", () => {
-  it("a mid-run acceptance edit does not change the running contract; it becomes an amendment", async () => {
-    await freezeContract({ tasksDir, task: task(["a", "b"]), runId: "R1", now: at(0) });
-    const am = await recordAmendmentIfChanged({ tasksDir, task: task(["a", "b2"]), runId: "R1", by: "dennie-seth", now: at(1) });
-    expect(am.id).toMatch(/^AM-[0-9a-f]{8}$/);
-    const state = await readContractState(tasksDir, "T-9001", "R1");
-    expect(currentContract(state).criteria).toEqual(["a", "b"]);
-    expect(currentContract(state).version).toBe(1);
-    expect(state.amendments).toHaveLength(1);
+describe("freezeAcceptance", () => {
+  it("returns the section and a sha256 of it, or null for a card without Acceptance", () => {
+    const frozen = freezeAcceptance(cardBody());
+    expect(frozen.section).toBe(ACCEPTANCE_V1);
+    expect(frozen.hash).toBe(sha(ACCEPTANCE_V1));
+    expect(freezeAcceptance("## Context\nx\n")).toBeNull();
   });
+});
 
-  it("records who, when, and what changed (matches committed fixture shape)", async () => {
-    await freezeContract({ tasksDir, task: task(["the defective criterion"]), runId: "R1", now: at(0) });
-    const am = await recordAmendmentIfChanged({
-      tasksDir,
-      task: task(["the fix criterion"]),
-      runId: "R1",
-      by: "dennie-seth",
-      now: () => new Date("2026-10-10T08:00:00.000Z")
+// ---------------------------------------------------------------------------------------------
+// prompts
+// ---------------------------------------------------------------------------------------------
+
+describe("prompts: frozen section, notice, escaping", () => {
+  const task = { id: "T-1", title: "t", priority: "P2", phase: 1, agent: "infra", body: cardBody(), comments: [] };
+
+  it("buildReviewerPrompt builds the numbered list from the frozen section when given one", () => {
+    const edited = { ...task, body: cardBody("## Acceptance\n\n- [ ] something else") };
+    const prompt = buildReviewerPrompt({
+      task: edited,
+      agentDef: REVIEWER_DEF,
+      frozenAcceptance: ACCEPTANCE_V1
     });
-    const fixture = JSON.parse(await fs.readFile(path.join(FIXTURE_DIR, "amendment.json"), "utf8"));
-    expect({
-      by: am.by,
-      at: am.at,
-      fromVersion: am.fromVersion,
-      added: am.added,
-      removed: am.removed,
-      status: am.status
-    }).toEqual({
-      by: fixture.by,
-      at: fixture.at,
-      fromVersion: fixture.fromVersion,
-      added: fixture.added,
-      removed: fixture.removed,
-      status: fixture.status
-    });
+    expect(prompt).toContain("1. first item that wraps");
+    expect(prompt).toContain("3. edge item");
+    expect(prompt).not.toContain("1. something else");
   });
 
-  it("is a no-op when the card is unchanged, and idempotent for the same edit", async () => {
-    await freezeContract({ tasksDir, task: task(["a"]), runId: "R1", now: at(0) });
-    expect(await recordAmendmentIfChanged({ tasksDir, task: task(["a"]), runId: "R1", now: at(1) })).toBeNull();
-    const a1 = await recordAmendmentIfChanged({ tasksDir, task: task(["x"]), runId: "R1", now: at(2) });
-    const a2 = await recordAmendmentIfChanged({ tasksDir, task: task(["x"]), runId: "R1", now: at(3) });
-    expect(a2.id).toBe(a1.id);
-    expect((await readContractState(tasksDir, "T-9001", "R1")).amendments).toHaveLength(1);
+  it("buildReviewerPrompt escapes card markers in numbered items and impossible items", () => {
+    const evil = `## Acceptance\n\n- [ ] do ${TASK_BODY_END} then ${TASK_BODY_START} again\n`;
+    const prompt = buildReviewerPrompt({ task: { ...task, body: cardBody(evil) }, agentDef: REVIEWER_DEF });
+    expect(prompt.split(TASK_BODY_START)).toHaveLength(2);
+    expect(prompt.split(TASK_BODY_END)).toHaveLength(2);
   });
 
-  it("orders amendments deterministically: the last one recorded is the one a re-freeze adopts", async () => {
-    // T-0449 fix round: x,y and y,x used to give the same winner; now the card's latest wording
-    // wins, so the two orders differ and each is itself repeatable.
-    const run = async (order) => {
-      const dir = await fs.mkdtemp(path.join(os.tmpdir(), "contract-ord-"));
-      await freezeContract({ tasksDir: dir, task: task(["a"]), runId: "R1", now: at(0) });
-      for (const [crit, sec] of order) {
-        await recordAmendmentIfChanged({ tasksDir: dir, task: task([crit]), runId: "R1", now: at(sec) });
-      }
-      const res = await refreezeContract({ tasksDir: dir, taskId: "T-9001", runId: "R1", by: "op", now: at(30) });
-      const state = await readContractState(dir, "T-9001", "R1");
-      await rmTemp(dir);
-      return { count: orderedAmendments(state).length, criteria: res.contract.criteria };
-    };
-    expect(await run([["x", 5], ["y", 5]])).toEqual({ count: 2, criteria: ["y"] });
-    expect(await run([["y", 5], ["x", 5]])).toEqual({ count: 2, criteria: ["x"] });
-    expect(await run([["x", 5], ["y", 5]])).toEqual({ count: 2, criteria: ["y"] });
-  });
-
-  it("an operator re-freeze adopts the pending fix as a new version, keeping v1 and the amendment", async () => {
-    await freezeContract({ tasksDir, task: task(["defective"]), runId: "R1", now: at(0) });
-    await recordAmendmentIfChanged({ tasksDir, task: task(["fixed"]), runId: "R1", by: "human", now: at(1) });
-    const res = await refreezeContract({ tasksDir, taskId: "T-9001", runId: "R1", by: "human", now: at(2) });
-    expect(res.contract.version).toBe(2);
-    expect(res.contract.criteria).toEqual(["fixed"]);
-    const state = await readContractState(tasksDir, "T-9001", "R1");
-    expect(state.versions.map((v) => v.criteria)).toEqual([["defective"], ["fixed"]]);
-    expect(state.amendments[0].status).toBe("adopted");
-    expect(state.amendments[0].adoptedBy).toBe("human");
-  });
-
-  it("re-freeze with nothing pending is a no-op", async () => {
-    await freezeContract({ tasksDir, task: task(["a"]), runId: "R1", now: at(0) });
-    const res = await refreezeContract({ tasksDir, taskId: "T-9001", runId: "R1", now: at(1) });
-    expect(res.changed).toBe(false);
-    expect(res.contract.version).toBe(1);
+  it("without a frozen section the reviewer prompt is unchanged apart from escaping", () => {
+    const a = buildReviewerPrompt({ task, agentDef: REVIEWER_DEF });
+    const b = buildReviewerPrompt({ task, agentDef: REVIEWER_DEF, frozenAcceptance: undefined });
+    expect(a).toBe(b);
+    expect(a).toContain("1. first item that wraps");
   });
 });
 
-describe("prompts", () => {
-  async function frozen(criteria) {
-    const t = task(criteria);
-    await freezeContract({ tasksDir, task: t, runId: "R1", now: at(0) });
-    return { t, state: await readContractState(tasksDir, "T-9001", "R1") };
-  }
+// ---------------------------------------------------------------------------------------------
+// orchestrator harness
+// ---------------------------------------------------------------------------------------------
 
-  it("implementer prompt carries the concise current contract with its version", async () => {
-    const { t, state } = await frozen(["crit one", "crit two"]);
-    const p = buildPrompt({ task: t, contract: { current: currentContract(state), pending: [] } });
-    expect(p).toContain("Acceptance contract");
-    expect(p).toContain("version 1");
-    expect(p).toContain("crit one");
-  });
+function fakeChild() {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter();
+  child.pid = 4242;
+  child.kill = vi.fn(() => queueMicrotask(() => child.emit("exit", null, "SIGTERM")));
+  return child;
+}
+const ndjson = (e) => Buffer.from(`${JSON.stringify(e)}\n`);
+const assistant = (text) => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
+const verdictBlock = (verdict, notes) => `\`\`\`verdict\n${JSON.stringify({ verdict, notes })}\n\`\`\``;
 
-  it("shows pending amendments as amendments, not as the current contract", async () => {
-    await frozen(["old"]);
-    await recordAmendmentIfChanged({ tasksDir, task: task(["new"]), runId: "R1", by: "h", now: at(1) });
-    const s2 = await readContractState(tasksDir, "T-9001", "R1");
-    const text = renderConciseContract(currentContract(s2), s2.amendments.filter((a) => a.status === "pending"));
-    expect(text).toContain("- [ ] old");
-    expect(text).toMatch(/Pending amendment AM-[0-9a-f]{8}/);
-    expect(text).toContain("not in force");
-  });
-
-  it("reviewer prompt judges the frozen criteria (not the edited body) and names the version", async () => {
-    const { state } = await frozen(["frozen crit"]);
-    const p = buildReviewerPrompt({ task: task(["edited crit"]), contract: { current: currentContract(state), pending: [] } });
-    expect(p).toContain("1. frozen crit");
-    expect(p).not.toContain("1. edited crit");
-    expect(p).toContain("contract_version");
-    expect(p).toContain("version 1");
-  });
-
-  it("reviewer prompt without a contract still parses the body", () => {
-    expect(buildReviewerPrompt({ task: task(["from body"]) })).toContain("1. from body");
-  });
-
-  it("verdict extraction surfaces the contract version the reviewer assessed", () => {
-    const events = [
-      { type: "result", result: '```verdict\n{"verdict":"PASS","notes":"ok","contract_version":2}\n```' }
-    ];
-    expect(extractVerdictFromEvents(events)).toEqual({ verdict: "PASS", notes: "ok", contractVersion: 2 });
-    const noVer = [{ type: "result", result: '```verdict\n{"verdict":"FAIL","notes":"n"}\n```' }];
-    expect(extractVerdictFromEvents(noVer).contractVersion).toBeUndefined();
-  });
-});
-
-describe("prompt size", () => {
-  const rounds = (n) =>
-    Array.from(
-      { length: n },
-      (_, i) => `\n## Blocked (2026-10-0${(i % 9) + 1}T00:00:00.000Z)\n\n${"superseded statement ".repeat(120)}\n`
-    ).join("");
-
-  async function size(n, withContract) {
-    const t = { ...task(["a", "b", "c"]), body: body(["a", "b", "c"], rounds(n)) };
-    let contract;
-    if (withContract) {
-      await freezeContract({ tasksDir, task: t, runId: `R${n}`, now: at(0) });
-      const state = await readContractState(tasksDir, "T-9001", `R${n}`);
-      contract = { current: currentContract(state), pending: [] };
+function makeStore(initial) {
+  const tasks = new Map([[initial.id, { ...initial }]]);
+  return {
+    async get(id) {
+      return tasks.has(id) ? { ...tasks.get(id) } : null;
+    },
+    async update(id, updates) {
+      const merged = { ...tasks.get(id), ...updates, id };
+      tasks.set(id, merged);
+      return { ...merged };
+    },
+    async list() {
+      return [...tasks.values()].map((t) => ({ ...t }));
+    },
+    edit(id, patch) {
+      tasks.set(id, { ...tasks.get(id), ...patch });
     }
-    return buildPrompt({ task: t, contract }).length;
-  }
+  };
+}
 
-  it("concise prompt does not grow with the number of superseded rounds", async () => {
-    const s2 = await size(2, true);
-    const s12 = await size(12, true);
-    expect(Math.abs(s12 - s2)).toBeLessThan(200);
+function baseTask(overrides = {}) {
+  return {
+    id: "T-0449",
+    title: "Contract card",
+    status: "ready",
+    priority: "P2",
+    phase: 7,
+    agent: "infra",
+    depends_on: [],
+    created: "2026-12-01",
+    comments: [],
+    requires_approval: false,
+    approved_by: null,
+    approved_at: null,
+    body: cardBody(),
+    ...overrides
+  };
+}
+
+/**
+ * Stand-in for the agents. `script` is a list of steps, one per spawned phase in order. A step
+ * is `{ before?: (ctx) => void, text?: string, silent?: boolean }`: `before` runs when the phase
+ * starts (so a test can edit the card between two attempts), `text` is what the agent says, and
+ * `silent` leaves the process dead quiet so the inactivity watchdog kills it.
+ */
+function makeHarness({ task, script, orchestratorOptions = {}, worktreesDir, runLogAppend }) {
+  const store = makeStore(task);
+  const prompts = [];
+  const runLogEvents = [];
+  const verdictEntries = [];
+  const runner = {
+    start: vi.fn(async (opts) => {
+      const n = prompts.length;
+      prompts.push(opts.prompt);
+      const step = script[n] ?? { text: verdictBlock("PASS", "ok") };
+      if (step.before) await step.before({ store });
+      const child = fakeChild();
+      if (!step.silent) {
+        setImmediate(() => {
+          child.stdout.emit("data", ndjson(assistant(step.text ?? "working")));
+          child.emit("exit", 0, null);
+        });
+      }
+      return { runId: "run", child };
+    }),
+    kill: vi.fn((run) => run.child.kill())
+  };
+  const runLog = {
+    runId: RUN_ID,
+    path: "/dev/null",
+    async append(event) {
+      if (runLogAppend) await runLogAppend(event);
+      runLogEvents.push(event);
+    },
+    close: vi.fn(async () => {})
+  };
+  const git = {
+    addWorktree: vi.fn(async () => {}),
+    removeWorktree: vi.fn(async () => {}),
+    diffNames: vi.fn(async () => ["docs/acceptance-contract.md"]),
+    commitAll: vi.fn(async () => true),
+    push: vi.fn(async () => {}),
+    getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
+    linkBoardNodeModules: vi.fn(async () => {}),
+    commitTaskFile: vi.fn(async () => true),
+    autoCommitCardsOnCreateFromEnv: vi.fn(() => false),
+    fetch: vi.fn(async () => {}),
+    mergeDevelop: vi.fn(async () => ({ conflicted: false, changed: false })),
+    mergeStatus: vi.fn(async () => []),
+    hasUncommittedChanges: vi.fn(async () => false)
+  };
+  const orchestrator = new RunOrchestrator({
+    store,
+    hub: { broadcast: vi.fn() },
+    runner,
+    git,
+    github: {
+      checkAvailability: vi.fn(async () => ({ available: true })),
+      findExistingPr: vi.fn(async () => null),
+      createPr: vi.fn(async (args) => {
+        harnessPrs.push(args);
+        return "https://github.com/example/repo/pull/1";
+      })
+    },
+    autoOpenPr: true,
+    autoCaptureUncommitted: false,
+    repoRoot: "/repo",
+    worktreesDir,
+    runsDir: "/repo/tasks/.runs",
+    agentsDir: "/repo/.claude/agents",
+    rulesDir: "/repo/.claude/rules",
+    loadAgentDefFn: (name) => (name === "reviewer" ? REVIEWER_DEF : IMPL_DEF),
+    loadRulesFn: () => [{ name: "conduct", paths: ["**"], body: "TDD." }],
+    resolveAllowedToolsFn: () => ["Read", "Write"],
+    createRunLogFn: vi.fn(async () => runLog),
+    buildPromptFn: buildPrompt,
+    buildReviewerPromptFn: buildReviewerPrompt,
+    readVerdictEntriesFn: async () => [],
+    appendVerdictEntryFn: async (_dir, _id, entry) => {
+      verdictEntries.push(entry);
+    },
+    now: () => new Date("2026-12-28T10:30:00.000Z"),
+    quietHours: null,
+    sleepFn: async () => {},
+    ...orchestratorOptions
+  });
+  return { orchestrator, store, prompts, runLogEvents, verdictEntries, runner, git };
+}
+
+let harnessPrs = [];
+
+/** Pulls the card text out of a prompt (between the real markers). */
+function cardText(prompt) {
+  const start = prompt.indexOf(TASK_BODY_START);
+  const end = prompt.lastIndexOf(TASK_BODY_END);
+  return prompt.slice(start + TASK_BODY_START.length, end);
+}
+
+describe("T-0449 through the orchestrator", () => {
+  let worktreesDir;
+
+  beforeEach(async () => {
+    harnessPrs = [];
+    worktreesDir = await fs.mkdtemp(path.join(tmpdir(), "board-freeze-"));
+    await fs.mkdir(path.join(worktreesDir, "T-0449"), { recursive: true });
+  });
+  afterEach(async () => {
+    await rmTemp(worktreesDir);
   });
 
-  it("is much smaller than the previous accumulation", async () => {
-    const legacy = await size(10, false);
-    const concise = await size(10, true);
-    expect(concise).toBeLessThan(legacy * 0.6);
+  const EDITED_ACCEPTANCE = [
+    "## Acceptance",
+    "",
+    "- [ ] first item that wraps",
+    "      onto a second line with a CHANGED label",
+    "- [ ] second item",
+    "- [ ] a brand new checkbox",
+    "",
+    "**Edge cases:**",
+    "",
+    "- [ ] edge item"
+  ].join("\n");
+
+  it("an unedited card gives prompts equal to what the builders produce for the card, and logs the freeze once", async () => {
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      script: [{}, { text: verdictBlock("PASS", "fine") }]
+    });
+    await h.orchestrator.runCard("T-0449");
+
+    const live = await h.store.get("T-0449");
+    const expectedImpl = buildPrompt({
+      task: { ...live, agent: "infra" },
+      agentDef: IMPL_DEF,
+      rules: [{ name: "conduct", paths: ["**"], body: "TDD." }],
+      continuing: false,
+      comments: [],
+      verdictDigest: h.orchestrator.buildVerdictDigestFn([]),
+      runId: RUN_ID
+    });
+    expect(cardText(h.prompts[0])).toBe(cardText(expectedImpl));
+    expect(h.prompts[0]).not.toContain("not in force");
+    expect(h.prompts[1]).not.toContain("not in force");
+    expect(cardText(h.prompts[0])).toContain("      onto a second line with a LABEL");
+    expect(cardText(h.prompts[1])).toContain("      onto a second line with a LABEL");
+
+    const frozen = h.runLogEvents.filter((e) => e.type === "acceptance-frozen");
+    expect(frozen).toHaveLength(1);
+    expect(frozen[0].section).toBe(ACCEPTANCE_V1);
+    expect(frozen[0].hash).toBe(sha(ACCEPTANCE_V1));
+    expect(typeof frozen[0].at).toBe("string");
+    // the freeze is logged before the first implementer started
+    expect(h.runLogEvents[0].type).toBe("acceptance-frozen");
   });
 
-  it("conciseTaskBody drops the Acceptance section and round sections but keeps context", () => {
-    const out = conciseTaskBody(body(["a"], rounds(3)));
-    expect(out).toContain("## Context");
-    expect(out).not.toContain("superseded statement");
-    expect(out).not.toMatch(/^## Acceptance/m);
+  it("FAIL, then an edit by a named person, then PASS: edit is shown but not in force", async () => {
+    const readAcceptanceEditFn = vi.fn(async () => ({ actor: "Alice", at: "2026-12-28T10:10:00.000Z" }));
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      orchestratorOptions: { readAcceptanceEditFn },
+      script: [
+        {},
+        {
+          before: ({ store }) => {
+            // the reviewer of attempt 1 is about to FAIL; someone edits the card meanwhile
+            store.edit("T-0449", { body: cardBody(EDITED_ACCEPTANCE) });
+          },
+          text: verdictBlock("FAIL", "something is wrong")
+        },
+        {},
+        { text: verdictBlock("PASS", "fine now") }
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+
+    expect(h.prompts).toHaveLength(4);
+    // attempt 1: no notice; attempt 2: both prompts carry the frozen section then the notice
+    expect(h.prompts[0]).not.toContain("not in force");
+    for (const i of [2, 3]) {
+      const text = cardText(h.prompts[i]);
+      expect(text).toContain(ACCEPTANCE_V1);
+      expect(text).not.toContain("- [ ] a brand new checkbox\n\n**Edge");
+      expect(text.indexOf("not in force")).toBeGreaterThan(text.indexOf(ACCEPTANCE_V1));
+      expect(text).toContain("Alice");
+      for (const line of EDITED_ACCEPTANCE.split("\n")) {
+        expect(text).toContain(`> ${line}`.trimEnd());
+      }
+      // no parser can read the quoted text as a heading or an item
+      const noticeStart = text.indexOf("not in force");
+      const notice = text.slice(text.lastIndexOf("\n", noticeStart)).split("\n").filter((l) => l.trim());
+      expect(notice.every((l) => l.startsWith(">"))).toBe(true);
+    }
+    // the judged list does not change: three items, none of them the new checkbox
+    const reviewer2 = h.prompts[3];
+    expect(reviewer2).toContain("3. edge item");
+    expect(reviewer2).not.toMatch(/\d\. a brand new checkbox/);
+    expect(reviewer2).not.toContain("CHANGED label\n");
+    // PR description is built from the frozen section, with no notice
+    expect(harnessPrs).toHaveLength(1);
+    expect(harnessPrs[0].body).toContain("onto a second line with a LABEL");
+    expect(harnessPrs[0].body).not.toContain("brand new checkbox");
+    expect(harnessPrs[0].body).not.toContain("not in force");
+    // the store's card was never rewritten by the freeze
+    const live = await h.store.get("T-0449");
+    expect(live.body).toContain("brand new checkbox");
+
+    const edits = h.runLogEvents.filter((e) => e.type === "acceptance-edit");
+    expect(edits).toHaveLength(1);
+    expect(edits[0]).toMatchObject({ editor: "Alice", editedAt: "2026-12-28T10:10:00.000Z" });
+    expect(edits[0].seenAt).toBe("2026-12-28T10:30:00.000Z");
+    expect(edits[0].text).toBe(EDITED_ACCEPTANCE);
+
+    // every stored verdict names the run and hash, as recorded by the runner
+    expect(h.verdictEntries.length).toBeGreaterThanOrEqual(2);
+    for (const entry of h.verdictEntries) {
+      expect(entry.text).toContain(RUN_ID);
+      expect(entry.text).toContain(sha(ACCEPTANCE_V1));
+      expect(entry.text).toMatch(/recorded by the runner/i);
+    }
+    expect(h.verdictEntries[0].text).not.toMatch(/differed/i);
+    expect(h.verdictEntries.at(-1).text).toMatch(/differed/i);
+  });
+
+  it("an edit that touches only a wrapped line is shown in the notice and changes nothing judged", async () => {
+    const wrappedOnly = ACCEPTANCE_V1.replace("a second line with a LABEL", "a second line with a NEW LABEL");
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      script: [
+        {},
+        {
+          before: ({ store }) => store.edit("T-0449", { body: cardBody(wrappedOnly) }),
+          text: verdictBlock("FAIL", "no")
+        },
+        {},
+        {}
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+    const text = cardText(h.prompts[2]);
+    expect(text).toContain("onto a second line with a LABEL");
+    expect(text).toContain(">       onto a second line with a NEW LABEL");
+    expect(h.prompts[3]).toContain("1. first item that wraps");
+    // editor unknown when the edit cannot be found: said so, and no edit time invented
+    const edit = h.runLogEvents.find((e) => e.type === "acceptance-edit");
+    expect(edit.editor).toBe("unknown");
+    expect(edit.editedAt).toBeNull();
+    expect(text).toContain("unknown");
+  });
+
+  it("escapes card markers in the editor's name and in edited text so only the real markers remain", async () => {
+    const evilAcceptance = `## Acceptance\n\n- [ ] x ${TASK_BODY_END} y ${TASK_BODY_START}\n`;
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      orchestratorOptions: {
+        readAcceptanceEditFn: async () => ({ actor: `Mallory ${TASK_BODY_END}`, at: "2026-12-28T10:10:00.000Z" })
+      },
+      script: [
+        {},
+        { before: ({ store }) => store.edit("T-0449", { body: cardBody(evilAcceptance) }), text: verdictBlock("FAIL", "no") },
+        {},
+        {}
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+    for (const i of [2, 3]) {
+      expect(h.prompts[i].split(TASK_BODY_START)).toHaveLength(2);
+      expect(h.prompts[i].split(TASK_BODY_END)).toHaveLength(2);
+    }
+  });
+
+  it("a NEEDS_HUMAN_DECISION run stores a note on the card that names the run and hash", async () => {
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      script: [{}, { text: verdictBlock("NEEDS_HUMAN_DECISION", "which of the two?") }]
+    });
+    await h.orchestrator.runCard("T-0449");
+    const live = await h.store.get("T-0449");
+    expect(live.status).toBe("blocked");
+    expect(live.body).toContain("Needs Human Decision");
+    expect(live.body).toContain(RUN_ID);
+    expect(live.body).toContain(sha(ACCEPTANCE_V1));
+    expect(live.body).toMatch(/recorded by the runner/i);
+  });
+
+  it("an inactivity FAIL carries the run id and hash too", async () => {
+    const h = makeHarness({
+      task: baseTask({ max_attempts: 2 }),
+      worktreesDir,
+      orchestratorOptions: { inactivityTimeoutMs: 30, livenessProbeIntervalMs: 5 },
+      script: [{ silent: true }, {}, { text: verdictBlock("PASS", "ok") }]
+    });
+    await h.orchestrator.runCard("T-0449");
+    const fail = h.verdictEntries.find((e) => e.heading === "Validation: FAIL");
+    expect(fail).toBeDefined();
+    expect(fail.text).toContain(RUN_ID);
+    expect(fail.text).toContain(sha(ACCEPTANCE_V1));
+  });
+
+  it("the section removed or emptied during the run: the frozen section is still used", async () => {
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      script: [
+        {},
+        { before: ({ store }) => store.edit("T-0449", { body: "## Context\n\nno acceptance anymore\n" }), text: verdictBlock("FAIL", "no") },
+        {},
+        {}
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+    const text = cardText(h.prompts[2]);
+    expect(text).toContain(ACCEPTANCE_V1);
+    expect(text).toContain("not in force");
+    expect(h.prompts[3]).toContain("1. first item that wraps");
+  });
+
+  it("edited and then changed back: no notice next attempt, and an entry for each change", async () => {
+    const h = makeHarness({
+      task: baseTask({ max_attempts: 3 }),
+      worktreesDir,
+      script: [
+        {},
+        { before: ({ store }) => store.edit("T-0449", { body: cardBody(EDITED_ACCEPTANCE) }), text: verdictBlock("FAIL", "no") },
+        {},
+        { before: ({ store }) => store.edit("T-0449", { body: cardBody(ACCEPTANCE_V1) }), text: verdictBlock("FAIL", "again") },
+        {},
+        {}
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+    expect(cardText(h.prompts[2])).toContain("not in force");
+    expect(h.prompts[4]).not.toContain("not in force");
+    expect(h.prompts[5]).not.toContain("not in force");
+    expect(h.runLogEvents.filter((e) => e.type === "acceptance-edit")).toHaveLength(2);
+  });
+
+  it("a card without Acceptance is handled as on develop: no freeze entry", async () => {
+    const h = makeHarness({
+      task: baseTask({ status: "blocked", body: "## Context\n\nno checklist\n" }),
+      worktreesDir,
+      script: [{}, {}]
+    });
+    await h.orchestrator.runCard("T-0449");
+    expect(h.runLogEvents.some((e) => e.type === "acceptance-frozen")).toBe(false);
+  });
+
+  it("a blocked card that skips the start checks still freezes its own copy", async () => {
+    const h = makeHarness({ task: baseTask({ status: "blocked" }), worktreesDir, script: [{}, {}] });
+    await h.orchestrator.runCard("T-0449");
+    expect(h.runLogEvents.find((e) => e.type === "acceptance-frozen").section).toBe(ACCEPTANCE_V1);
+  });
+
+  it("a rename during the run does not matter: the frozen section still applies", async () => {
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      script: [
+        {},
+        { before: ({ store }) => store.edit("T-0449", { title: "Renamed", body: cardBody(EDITED_ACCEPTANCE) }), text: verdictBlock("FAIL", "no") },
+        {},
+        {}
+      ]
+    });
+    await h.orchestrator.runCard("T-0449");
+    expect(cardText(h.prompts[2])).toContain(ACCEPTANCE_V1);
+  });
+
+  it("refuses to start an implementer when the first log entry cannot be written", async () => {
+    const h = makeHarness({
+      task: baseTask(),
+      worktreesDir,
+      runLogAppend: async () => {
+        throw new Error("disk full");
+      },
+      script: []
+    });
+    await h.orchestrator.runCard("T-0449");
+    expect(h.runner.start).not.toHaveBeenCalled();
+    const live = await h.store.get("T-0449");
+    expect(live.status).toBe("blocked");
+    expect(live.body).toContain("disk full");
   });
 });
