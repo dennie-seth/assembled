@@ -572,7 +572,7 @@ export class RunOrchestrator {
   async _preserveBranch(taskId, worktreeDir, branch) {
     // T-0504: a card with a PR whose PASS was refused already put its work on a recovery branch.
     // The PR's own branch on origin must not move, so nothing is pushed here.
-    if (this._recoveryHeld.delete(taskId)) {
+    if (this._recoveryHeld?.delete(taskId)) {
       console.log(`assembled-board: not pushing ${branch} for ${taskId} -- its work went to a recovery branch`);
       return;
     }

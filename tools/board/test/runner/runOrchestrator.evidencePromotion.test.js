@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 /**
  * T-0314: `_handlePass` promotes an asset run's decisive attempt frames into
  * `docs/assets/evidence/<card>/` -- automatically, from the card's own worktree, before that
@@ -95,6 +96,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["assets/src/concept/sheet.png"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),

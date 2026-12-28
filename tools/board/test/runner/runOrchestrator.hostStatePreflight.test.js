@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 const IMPLEMENTER_DEF = { name: "assets", model: "sonnet", body: "# assets\nGenerates curated 2D art." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -94,6 +95,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => ({ reused: false })),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["assets/final/thing.png"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),

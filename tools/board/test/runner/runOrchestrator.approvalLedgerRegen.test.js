@@ -7,6 +7,7 @@ import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { APPROVAL_LEDGER_RELATIVE_PATH } from "../../src/runner/approvalLedgerRegen.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 /**
  * T-0313: `_handlePass` regenerates the committed approval ledger from the live store, inside the
  * card's own worktree, before that worktree's branch is pushed -- see docs/PLAN.md's card and
@@ -96,6 +97,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["assets/src/concept/sheet.png"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
@@ -198,6 +200,7 @@ describe("T-0313: approval ledger regeneration on PASS", () => {
       baseTask({ requires_approval: true, approved_by: "DennieSeth", approved_at: "2026-09-03T17:52:21.435Z" })
     ]);
     const git = makeGit({
+      fileDiffersFromRef: vi.fn(async () => true), // T-0504: only a provenance branch is refreshed
       push: vi.fn(async ({ worktreeDir: wd }) => {
         // Captured at push time -- proves regeneration already happened before this call, not after.
         pushedLedgerContent = await fs.readFile(path.join(wd, APPROVAL_LEDGER_RELATIVE_PATH), "utf8");
@@ -224,7 +227,7 @@ describe("T-0313: approval ledger regeneration on PASS", () => {
     await fs.writeFile(ledgerPath, before);
 
     const store = makeStore([baseTask()]);
-    const git = makeGit();
+    const git = makeGit({ fileDiffersFromRef: vi.fn(async () => true) });
     const runner = makeRunner();
     const orchestrator = makeOrchestrator({ store, git, runner, worktreesDir });
 
@@ -234,7 +237,7 @@ describe("T-0313: approval ledger regeneration on PASS", () => {
     expect(after).toBe(before);
   });
 
-  it("logs a failure inside ledger regeneration but does not fail the PASS, block the push, or lose the PR", async () => {
+  it("T-0504: a failed refresh on a provenance branch blocks the card, pushes nothing and opens no PR", async () => {
     // Delete the parent directory so the write itself throws (ENOENT) -- stands in for a real
     // export failure (disk full, DB locked) without needing to actually fill a disk.
     await rmTemp(path.join(worktreeDir, "tools"));
@@ -242,21 +245,18 @@ describe("T-0313: approval ledger regeneration on PASS", () => {
     const store = makeStore([
       baseTask({ requires_approval: true, approved_by: "DennieSeth", approved_at: "2026-09-03T17:52:21.435Z" })
     ]);
-    const git = makeGit();
+    const git = makeGit({ fileDiffersFromRef: vi.fn(async () => true) });
     const runner = makeRunner();
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const orchestrator = makeOrchestrator({ store, git, runner, worktreesDir });
 
     await runToPass(orchestrator, runner, "T-0257");
 
     const task = await store.get("T-0257");
-    expect(task.status).toBe("review");
-    expect(git.push).toHaveBeenCalled();
-    expect(
-      errorSpy.mock.calls.some(([msg]) => typeof msg === "string" && msg.includes("approval ledger regeneration failed"))
-    ).toBe(true);
-
-    errorSpy.mockRestore();
+    expect(task.status).toBe("blocked");
+    expect(task.body).toMatch(/the refresh failed/);
+    // The only push is the run's preservation push of a card without a PR (unchanged behaviour).
+    expect(git.commitAll).toHaveBeenCalledTimes(1); // the post-implementer capture; none after the refused PASS
+    expect(task.pr).toBeUndefined();
   });
 });

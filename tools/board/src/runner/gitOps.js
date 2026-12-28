@@ -483,8 +483,11 @@ export async function fileDiffersFromRef({ worktreeDir, ref, filePath }) {
 export async function restoreFileToRef({ worktreeDir, ref, filePath }) {
   const atRef = await readFileAtRef({ worktreeDir, ref, filePath });
   if (atRef === null) {
-    await git(["rm", "-f", "-q", "--ignore-unmatch", "--", filePath], worktreeDir);
-    await fs.rm(path.join(worktreeDir, filePath), { force: true });
+    // Index back to HEAD for this path, then drop the file; `commitAll`'s `add -A` stages any deletion.
+    await git(["reset", "-q", "--", filePath], worktreeDir).catch(() => {});
+    await fs.rm(path.join(worktreeDir, filePath), { recursive: false, maxRetries: 0 }).catch((err) => {
+      if (err.code !== "ENOENT") throw err;
+    });
     return;
   }
   await git(["checkout", ref, "--", filePath], worktreeDir);
