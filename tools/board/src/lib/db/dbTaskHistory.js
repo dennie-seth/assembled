@@ -63,21 +63,3 @@ export function readTaskBodyBeforeRun(db, id) {
 export function readRunStartTimestamp(db, id) {
   return findRunStartTransition(db, id)?.created_at ?? "";
 }
-
-/**
- * T-0449: who made the card edit that produced the Acceptance wording identified by `hash`.
- * Walks `card_events` (each row carries the full resulting body) newest-first, finds the newest
- * snapshot whose Acceptance hashes to `hash` and follows that run of identical wording back to its
- * oldest event; that event's actor is the editor. `null` when no event matches.
- */
-export function readAcceptanceEditor(db, id, hash, hashOfBody) {
-  const rows = db
-    .prepare("SELECT actor, body FROM card_events WHERE task_id = ? AND action IN ('create', 'update') ORDER BY id DESC")
-    .all(id);
-  let editor = null;
-  for (const row of rows) {
-    if (hashOfBody(row.body ?? "") === hash) editor = row.actor;
-    else if (editor !== null) break;
-  }
-  return editor;
-}
