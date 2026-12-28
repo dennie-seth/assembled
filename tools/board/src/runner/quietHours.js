@@ -7,6 +7,9 @@
  * fixed offset and never the host's zone, so clock changes (23:00Z->08:00Z in March, 22:00Z->
  * 09:00Z in October) and a host running in UTC both come out right.
  *
+ * A custom window edge in the repeated October hour: a start means the first occurrence, an end the
+ * second. An edge in the hour skipped in March means the moment the clock jumps (RUN-6).
+ *
  * Fail-safe: a malformed `BOARD_QUIET_HOURS` falls back to the default window, never to "no
  * quiet hours". Only the literal `off` disables it.
  */
@@ -35,13 +38,30 @@ function localAsUtcMs(ms) {
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
 }
 
-/** Epoch ms of the given Budapest wall-clock time. `dayStartUtc` is Date.UTC(y, m, d) of the local date. */
-function zonedInstant(dayStartUtc, minutesOfDay) {
+/**
+ * Epoch ms of the given Budapest wall-clock time. `dayStartUtc` is Date.UTC(y, m, d) of the local date.
+ * `edge` is "start" or "end" and only matters at a clock change (RUN-6):
+ *  - a time in the repeated October hour: a start is its first occurrence, an end its second;
+ *  - a time in the skipped March hour: the moment the clock jumps, for both.
+ */
+function zonedInstant(dayStartUtc, minutesOfDay, edge) {
   const wanted = dayStartUtc + minutesOfDay * 60_000;
   const offsetAt = (t) => localAsUtcMs(t) - Math.floor(t / 1000) * 1000;
-  let guess = wanted - offsetAt(wanted);
-  guess = wanted - offsetAt(guess);
-  return guess;
+  const before = offsetAt(wanted - DAY_MS);
+  const after = offsetAt(wanted + DAY_MS);
+  const candidates = [...new Set([wanted - before, wanted - after])].sort((a, b) => a - b);
+  const valid = candidates.filter((c) => localAsUtcMs(c) === wanted);
+  if (valid.length === 1) return valid[0];
+  if (valid.length === 2) return edge === "start" ? valid[0] : valid[1];
+  // Skipped time: bisect (to the second) for the first instant already on the post-change offset.
+  let lo = candidates[0];
+  let hi = candidates[candidates.length - 1];
+  while (hi - lo > 1000) {
+    const mid = lo + Math.floor((hi - lo) / 2000) * 1000;
+    if (offsetAt(mid) === after) hi = mid;
+    else lo = mid;
+  }
+  return hi;
 }
 
 const TIME_RE = /^(\d{1,2}):(\d{2})$/;
@@ -90,8 +110,8 @@ function windowsAround(ms, config) {
   for (let d = -1; d <= 3; d++) {
     const day = today + d * DAY_MS;
     out.push({
-      startMs: zonedInstant(day, config.startMinutes),
-      endMs: zonedInstant(day + (crossesMidnight ? DAY_MS : 0), config.endMinutes)
+      startMs: zonedInstant(day, config.startMinutes, "start"),
+      endMs: zonedInstant(day + (crossesMidnight ? DAY_MS : 0), config.endMinutes, "end")
     });
   }
   return out;
