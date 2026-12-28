@@ -14,10 +14,25 @@ items. The copy comes from the same reading of the card that the start checks pa
 card that skips those checks is frozen from a reading taken after planning.
 
 The section runs from its heading to the next heading, ignoring heading-looking lines inside code
-blocks. A code block before the section that contains `## Acceptance` is not mistaken for it. A
-line opens a backtick code block only if no other backtick follows on it, so a line with a
-complete inline span of three backticks opens nothing. A line indented by four or more spaces or a
-tab is never a heading, whether as the start of the section, its end or inside the numbered list.
+blocks. A code block before the section that contains `## Acceptance` is not mistaken for it.
+Blocks and headings follow CommonMark's rules for top-level blocks:
+
+- Indentation is counted in columns; a tab goes to the next multiple of four (a space and a tab
+  make four). A line indented by four or more columns never opens or closes a code block and is
+  never a heading: not as the start of the section, its end or inside the numbered list.
+- A block opens with at least three backticks or three tildes. With backticks, no other backtick
+  may follow on the line (so a complete inline span of three backticks opens nothing). With
+  tildes, anything may follow.
+- It closes with the same character, at least as many of them, and only spaces or tabs after.
+  Without a closing line it runs to the end of the text. If such a block starts inside the
+  section, the items after it would not be judged, so the card is blocked and no implementer
+  starts.
+
+Two limits are accepted and not solved: lists and quotes are not followed (a block inside a list
+item indented by four or more columns is not seen as a block; its heading-like lines are ignored
+anyway because of the indentation, and checkboxes in it are counted, as the shared parser does),
+and only headings written with `#` count.
+
 If the card has acceptance items but no section can be frozen (for example its only Acceptance
 heading is inside a code block), the card is blocked with that reason and no implementer starts.
 
