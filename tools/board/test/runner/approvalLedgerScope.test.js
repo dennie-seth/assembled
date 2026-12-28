@@ -127,7 +127,7 @@ const runLog = () => ({ append: async () => {}, path: "x" });
 const verdict = { verdict: "PASS", notes: "ok" };
 
 /** Cuts feature/<id> from develop, optionally committing `files` on it; returns the worktree dir. */
-async function startBranch(id, files = { "work.txt": `${id}\n` }, branch = `feature/${id}`) {
+async function startBranch(id, files = { [`work-${id}.txt`]: `${id}\n` }, branch = `feature/${id}`) {
   const worktreeDir = path.join(worktreesDir, id);
   await gitOps.addWorktree({ repoRoot, worktreeDir, branch, baseBranch: "develop" });
   if (Object.keys(files).length) {

@@ -12,7 +12,11 @@ import { writeRunState, clearRunState } from "./runState.js";
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesystemLiveness.js";
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
-import { regenerateApprovalLedgerIfChanged } from "./approvalLedgerRegen.js";
+import {
+  regenerateApprovalLedgerIfChanged,
+  classifyBranchForLedger,
+  restoreLedgerToMergeBase
+} from "./approvalLedgerRegen.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
 import { buildPrTitle, buildPrBody } from "./prBuilder.js";
@@ -449,6 +453,8 @@ export class RunOrchestrator {
     this._lastRunMarker = new Map();
     /** taskIds whose branch a successful PASS already pushed, so the finally block does not re-push. */
     this._branchPushed = new Set();
+    /** taskIds whose PR branch must not be pushed by the finally block: a refused ledger step sent the work to a recovery branch (T-0504). */
+    this._recoveryHeld = new Set();
     this.clearRunStateFn = clearRunStateFn;
     this.createCardFn = createCardFn;
     this.hostIssueRegistry = hostIssueRegistry;
@@ -564,6 +570,12 @@ export class RunOrchestrator {
    * them here.
    */
   async _preserveBranch(taskId, worktreeDir, branch) {
+    // T-0504: a card with a PR whose PASS was refused already put its work on a recovery branch.
+    // The PR's own branch on origin must not move, so nothing is pushed here.
+    if (this._recoveryHeld.delete(taskId)) {
+      console.log(`assembled-board: not pushing ${branch} for ${taskId} -- its work went to a recovery branch`);
+      return;
+    }
     try {
       const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch });
       if (changedPaths.length === 0) {
@@ -1958,7 +1970,11 @@ export class RunOrchestrator {
   }
 
   async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, _reused = false, effectiveAgent = task.agent ?? "generic") {
-    await this._regenerateApprovalLedger(taskId, worktreeDir);
+    const ledgerStep = await this._scopeApprovalLedger(taskId, worktreeDir, branch);
+    if (!ledgerStep.ok) {
+      await this._refuseLedgerStep(taskId, task, worktreeDir, branch, ledgerStep.reason);
+      return;
+    }
     await this._promoteEvidence(taskId, worktreeDir);
 
     let commit;
@@ -2035,6 +2051,17 @@ export class RunOrchestrator {
       return;
     }
 
+    // T-0504: merging develop can add a commit (clean, or resolved after a conflict). The card's
+    // `commit` is the head of the branch on origin, so record the head as it is now.
+    if (prUrl && syncOutcome.ok) {
+      try {
+        const finalHead = await this.git.getHeadCommit({ worktreeDir });
+        if (finalHead && finalHead !== commit) await this._updateAndBroadcast(taskId, { commit: finalHead });
+      } catch (err) {
+        console.warn(`assembled-board: could not re-read the head of ${branch} for ${taskId}: ${err.message}`);
+      }
+    }
+
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir });
     } catch {
@@ -2075,31 +2102,82 @@ export class RunOrchestrator {
   }
 
   /**
-   * Refreshes the committed approval ledger from the live store before this card's branch is
-   * pushed (T-0313) -- see approvalLedgerRegen.js for the write-skip and merge-conflict rules.
-   * `_handlePass` calls this before `commitAll`, so a changed ledger simply rides along in the
-   * same commit; nothing here pushes or commits on its own.
+   * The approval-ledger step of a PASS (T-0313, narrowed by T-0504). See approvalLedgerRegen.js.
    *
-   * A failure here (a locked db, a full disk, a malformed existing ledger) must never cost an
-   * otherwise-good PASS: logged loudly and swallowed, same fail-safe posture as
-   * `_abortMergeBestEffort`. The freshness gate in checkApprovalProvenanceDrift.js is what
-   * actually catches a ledger that silently stops getting refreshed.
+   * - exempt branch (`LEDGER_REFRESH_BRANCH`): nothing is done.
+   * - provenance branch (`ASSET_PROVENANCE.md` differs from its merge base with origin/develop,
+   *   uncommitted work included): the ledger is refreshed from the live store, as before.
+   *   A failed refresh or a store with no cards is a refusal -- develop's copy can be hours old,
+   *   so a provenance PR must never go out without a good refresh.
+   * - every other branch: the ledger is put back to its merge-base version, so the branch carries
+   *   no change to it. Whether the store has cards is irrelevant here.
+   *
+   * Nothing here commits or pushes; `_handlePass` commits afterwards (a restore equal to HEAD
+   * makes no commit). Returns `{ ok: true }` or `{ ok: false, reason }` -- a refusal.
    */
-  async _regenerateApprovalLedger(taskId, worktreeDir) {
+  async _scopeApprovalLedger(taskId, worktreeDir, branch) {
+    let classified;
+    try {
+      await this.git.fetch({ worktreeDir });
+      classified = await classifyBranchForLedger({
+        git: this.git,
+        worktreeDir,
+        branch,
+        baseRef: `origin/${this.baseBranch}`
+      });
+    } catch (err) {
+      return { ok: false, reason: `approval ledger step: could not work out whether ${branch} is a provenance branch: ${err.message}` };
+    }
+
+    if (classified.kind === "exempt") return { ok: true };
+
+    if (classified.kind === "ordinary") {
+      try {
+        await restoreLedgerToMergeBase({ git: this.git, worktreeDir, mergeBase: classified.mergeBase });
+      } catch (err) {
+        return { ok: false, reason: `approval ledger step: restoring the ledger to its merge-base version failed: ${err.message}` };
+      }
+      return { ok: true };
+    }
+
     try {
       const tasks = await this.store.list();
       const result = await regenerateApprovalLedgerIfChanged({ worktreeDir, tasks });
-      if (result.changed) {
-        console.log(`Board: regenerated approval ledger for ${taskId} (${result.path})`);
-      } else if (result.skipped) {
-        console.error(
-          `Board: approval ledger regeneration skipped for ${taskId} -- live store returned no tasks; ` +
-            `leaving the committed ledger untouched.`
-        );
+      if (result.skipped) {
+        return { ok: false, reason: "approval ledger step: the refresh failed -- the live store returned no cards" };
       }
+      if (result.changed) console.log(`Board: regenerated approval ledger for ${taskId} (${result.path})`);
     } catch (err) {
-      console.error(`Board: approval ledger regeneration failed for ${taskId}, pushing without it: ${err.message}`);
+      return { ok: false, reason: `approval ledger step: the refresh failed: ${err.message}` };
     }
+    return { ok: true };
+  }
+
+  /**
+   * A refused ledger step blocks the card and pushes nothing from this PASS: no push of the card
+   * branch, no PR. When the card already has a PR, its committed work goes to a new branch
+   * `recovery/<card id>-<short head>` instead, so the PR's branch on origin does not move; the
+   * local card branch is kept and the next run continues from it. Without a PR, preserving work
+   * stays as it is (`_preserveBranch` in the run's finally block).
+   */
+  async _refuseLedgerStep(taskId, task, worktreeDir, branch, reason) {
+    const live = await this.store.get(taskId);
+    let message = `PASS not pushed: ${reason}.`;
+    if (live?.pr ?? task.pr) {
+      this._recoveryHeld.add(taskId);
+      let recovery = null;
+      try {
+        const head = await this.git.getHeadCommit({ worktreeDir });
+        recovery = `recovery/${taskId}-${head.slice(0, 7)}`;
+        await this.git.pushRef({ worktreeDir, localRef: "HEAD", remoteBranch: recovery });
+        message += ` The committed work is on origin as ${recovery}; ${branch} on origin was not moved, and the local ${branch} is kept.`;
+      } catch (err) {
+        message +=
+          ` Pushing the recovery branch${recovery ? ` ${recovery}` : ""} failed (${err.message}), so the work is only on this machine, in the local ${branch}.` +
+          ` ${branch} on origin was not moved.`;
+      }
+    }
+    await this._blocked(taskId, message);
   }
 
   /**
@@ -2112,7 +2190,7 @@ export class RunOrchestrator {
    * `assets/src/` and no `assets/out/` tree to find), so gating on `task.agent` would only add a second thing that
    * could drift out of sync with the discovery convention.
    *
-   * Best-effort, matching `_regenerateApprovalLedger`'s posture immediately above: a discovery or
+   * Best-effort, unlike the approval-ledger step above (which refuses): a discovery or
    * copy failure (a locked file, a full disk, a malformed log) is logged and swallowed rather
    * than costing an otherwise-good PASS -- evidence that fails to promote is exactly the T-0272
    * data loss this exists to prevent, not a reason to add a new one.
