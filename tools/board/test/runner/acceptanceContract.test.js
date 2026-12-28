@@ -13,6 +13,7 @@ import {
   parseFrozenCriteria
 } from "../../src/runner/acceptanceFreeze.js";
 import { rmTemp } from "../helpers/rmTemp.js";
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 
 /**
  * T-0449: a run is judged against the Acceptance section it started with. The frozen copy lives
@@ -294,6 +295,7 @@ function makeHarness({ task, script, orchestratorOptions = {}, worktreesDir, run
     close: vi.fn(async () => {})
   };
   const git = {
+    ...ORDINARY_BRANCH_GIT,
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["docs/acceptance-contract.md"]),
@@ -415,6 +417,8 @@ describe("T-0449 through the orchestrator", () => {
     expect(typeof frozen[0].at).toBe("string");
     // the freeze is logged before the first implementer started
     expect(h.runLogEvents[0].type).toBe("acceptance-frozen");
+    expect(harnessPrs).toHaveLength(1);
+    expect((await h.store.get("T-0449")).status).toBe("review");
   });
 
   it("FAIL, then an edit by a named person, then PASS: edit is shown but not in force", async () => {
@@ -467,6 +471,7 @@ describe("T-0449 through the orchestrator", () => {
     expect(harnessPrs[0].body).toContain("onto a second line with a LABEL");
     expect(harnessPrs[0].body).not.toContain("brand new checkbox");
     expect(harnessPrs[0].body).not.toContain("not in force");
+    expect((await h.store.get("T-0449")).status).toBe("review");
     // the store's card was never rewritten by the freeze
     const live = await h.store.get("T-0449");
     expect(live.body).toContain("brand new checkbox");
@@ -564,6 +569,8 @@ describe("T-0449 through the orchestrator", () => {
     expect(fail).toBeDefined();
     expect(fail.text).toContain(RUN_ID);
     expect(fail.text).toContain(sha(ACCEPTANCE_V1));
+    expect(harnessPrs).toHaveLength(1);
+    expect((await h.store.get("T-0449")).status).toBe("review");
   });
 
   it("the section removed or emptied during the run: the frozen section is still used", async () => {
@@ -656,6 +663,8 @@ describe("T-0449 through the orchestrator", () => {
     expect(h.prompts[0]).toBe(buildPrompt({ ...implCalls[0], task: { ...live, agent: "infra" } }));
     expect(h.prompts[1]).toBe(buildReviewerPrompt({ ...reviewerArgs, task: live }));
     expect(h.prompts[0]).toContain("      onto a second line with a LABEL");
+    expect(harnessPrs).toHaveLength(1);
+    expect((await h.store.get("T-0449")).status).toBe("review");
   });
 
   it("blocks the card, with a reason and no implementer, when items exist but no section can be frozen", async () => {
