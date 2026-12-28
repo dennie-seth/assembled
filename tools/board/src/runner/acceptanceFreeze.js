@@ -15,42 +15,58 @@ import { ACCEPTANCE_HEADING_RE, HEADING_RE, parseAcceptanceCriteria } from "../l
 // A backtick fence opens only if no other backtick follows on its line, so a line with a complete
 // inline span (three backticks, a word, three backticks) opens nothing. Tilde fences take any info.
 const FENCE_RE = /^(`{3,}(?=[^`]*$)|~{3,})/;
-const INDENTED_CODE_RE = /^(?: {4,}|\t)/;
 
-/** A heading line: matches `re` and is not indented by four or more spaces or a tab. */
-function isHeadingLine(line, re) {
-  return !INDENTED_CODE_RE.test(line) && re.test(line.trim());
+/**
+ * CommonMark top-level blocks: indentation is counted in columns (a tab goes to the next multiple
+ * of four), and a line indented by four or more columns is never a fence or a heading. Returns
+ * `{cols, rest}`: the indentation and the text after it.
+ */
+function indentOf(line) {
+  let cols = 0;
+  let i = 0;
+  for (; i < line.length; i++) {
+    if (line[i] === " ") cols += 1;
+    else if (line[i] === "\t") cols += 4 - (cols % 4);
+    else break;
+  }
+  return { cols, rest: line.slice(i) };
 }
 
-/** Line indexes that sit inside (or on the delimiters of) a fenced code block. */
-function fencedLineFlags(lines) {
+/** A heading line: matches `re` after at most three columns of indentation. */
+function isHeadingLine(line, re) {
+  const { cols, rest } = indentOf(line);
+  return cols < 4 && re.test(rest.trim());
+}
+
+/** `flags`: per line, inside (or on the delimiters of) a fenced block. `open`: a block never closed. */
+function scanFences(lines) {
   const flags = new Array(lines.length).fill(false);
   let open = null;
   for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const match = FENCE_RE.exec(trimmed);
+    const { cols, rest } = indentOf(lines[i]);
+    const match = cols < 4 ? FENCE_RE.exec(rest) : null;
     if (open) {
       flags[i] = true;
-      if (match && match[1][0] === open.char && match[1].length >= open.len && trimmed === match[1]) {
-        open = null;
-      }
+      const closes = match && match[1][0] === open.char && match[1].length >= open.len;
+      if (closes && /^[ \t]*$/.test(rest.slice(match[1].length))) open = null;
     } else if (match) {
       flags[i] = true;
-      open = { char: match[1][0], len: match[1].length };
+      open = { char: match[1][0], len: match[1].length, line: i };
     }
   }
-  return flags;
+  return { flags, open };
 }
 
 /**
  * The real Acceptance section of a card body: from its heading to the line before the next
- * heading outside a code block, trailing blank lines dropped. Returns `{start, end, text}` (line
- * indexes, `end` exclusive) or null when the card has none.
+ * heading outside a code block, trailing blank lines dropped. Returns `{start, end, text,
+ * unclosedFence}` (line indexes, `end` exclusive) or null when the card has none. `unclosedFence`
+ * is true when a code block that starts inside the section is never closed.
  */
 export function findAcceptanceSection(body) {
   if (typeof body !== "string") return null;
   const lines = body.split(/\r?\n/);
-  const fenced = fencedLineFlags(lines);
+  const { flags: fenced, open } = scanFences(lines);
   const start = lines.findIndex((line, i) => !fenced[i] && isHeadingLine(line, ACCEPTANCE_HEADING_RE));
   if (start === -1) return null;
   let end = lines.length;
@@ -60,18 +76,19 @@ export function findAcceptanceSection(body) {
       break;
     }
   }
+  const unclosedFence = Boolean(open && open.line > start);
   while (end > start + 1 && lines[end - 1].trim() === "") end--;
-  return { start, end, text: lines.slice(start, end).join("\n") };
+  return { start, end, text: lines.slice(start, end).join("\n"), unclosedFence };
 }
 
 export function acceptanceHash(section) {
   return createHash("sha256").update(section).digest("hex");
 }
 
-/** `{section, hash}` for a card body, or null when it has no Acceptance section. */
+/** `{section, hash, unclosedFence}` for a card body, or null when it has no Acceptance section. */
 export function freezeAcceptance(body) {
   const found = findAcceptanceSection(body);
-  return found ? { section: found.text, hash: acceptanceHash(found.text) } : null;
+  return found ? { section: found.text, hash: acceptanceHash(found.text), unclosedFence: found.unclosedFence } : null;
 }
 
 /**
@@ -80,10 +97,10 @@ export function freezeAcceptance(body) {
  */
 export function parseFrozenCriteria(section) {
   const lines = section.split("\n");
-  const fenced = fencedLineFlags(lines);
+  const { flags: fenced } = scanFences(lines);
   // The shared parser trims every line, so an indented heading-looking line would end its list:
   // blank those too (the shared parser itself stays as it is).
-  const blank = (l, i) => fenced[i] || (INDENTED_CODE_RE.test(l) && HEADING_RE.test(l.trim()));
+  const blank = (l, i) => fenced[i] || (indentOf(l).cols >= 4 && HEADING_RE.test(l.trim()));
   return parseAcceptanceCriteria(lines.map((l, i) => (blank(l, i) ? "" : l)).join("\n"));
 }
 

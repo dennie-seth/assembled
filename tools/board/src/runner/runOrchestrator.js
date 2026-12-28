@@ -1704,6 +1704,14 @@ export class RunOrchestrator {
       );
       return false;
     }
+    if (frozen.unclosedFence) {
+      await this._blocked(
+        taskId,
+        "a code block inside the Acceptance section is never closed, so the items after it would silently " +
+          "not be judged; close the code block and start the card again"
+      );
+      return false;
+    }
     try {
       await runLog.append({
         type: "acceptance-frozen",
