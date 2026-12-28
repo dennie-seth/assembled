@@ -570,7 +570,10 @@ unit changes.
 `checkApprovalProvenanceDrift.js` falls back to in CI, where `tasks/*.md`
 stops at T-0365 and the live DB is unreachable. It was regenerated only by
 hand, or incidentally by `approvalLedgerRegen.js` inside `_handlePass` --
-and that regeneration runs only on a PASS, writes into THAT card's own
+and that regeneration runs only on a PASS of a provenance branch (T-0504: an
+ordinary PR gets its ledger restored to the merge-base version instead, so two
+PRs never conflict in the file; develop's copy is kept current only by this
+timer and by merged provenance PRs, so it can be some hours old), writes into THAT card's own
 worktree, and (correctly, for its own purpose) skips the write whenever the
 regenerated `cards` are byte-identical to what's committed, so an unrelated
 PR never carries a `generated_at`-only diff. A quiet stretch on `develop`

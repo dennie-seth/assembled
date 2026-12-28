@@ -16,6 +16,7 @@ import { createAutoLaunchPoller } from "../../src/runner/autoLaunchPoller.js";
 import { launchCardRun, LAUNCH_TRIGGERS } from "../../src/runner/cardLaunch.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 // The quiet stop's target status must come from lifecycle.js's `quiet_stop` transition. A test can
 // repoint that entry (globalThis hook) to prove the orchestrator reads it rather than hard-coding it.
 vi.mock("../../src/runner/lifecycle.js", async (importOriginal) => {
@@ -377,6 +378,7 @@ function makeHarness({ startIso, trigger, agent = "infra" }) {
     addWorktree: vi.fn(async () => ({ reused: false })),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc"),

@@ -7,12 +7,33 @@ the only approval authority (DL-27). The snapshot exists because CI cannot reach
 
 | Writer | When |
 |---|---|
-| `src/runner/approvalLedgerRegen.js` | On every card PASS, before the branch is committed, if any card entry changed |
+| `src/runner/approvalLedgerRegen.js` | On a card PASS, **only for a provenance branch** (T-0504, below), before the branch is committed, if any card entry changed |
 | `ops/exportApprovalLedgerScheduled.js` | Every 4 hours on `develop`, if an entry changed or the file is over 12 hours old |
 | `scripts/exportApprovalLedger.js` | By hand on the board host |
 
 All three build the file with `buildApprovalLedger` and refuse to write an empty one. Nobody edits it by
 hand. After a merge conflict, regenerate it.
+
+### Which branch gets a refresh (T-0504)
+
+On a PASS the board works out the kind of branch from `ASSET_PROVENANCE.md`: it is a **provenance branch**
+when that file differs between the merge base with `origin/develop` and the work about to be committed,
+uncommitted changes included. Every other branch is **ordinary**.
+
+- **Ordinary:** no refresh. The ledger is put back to its merge-base version, so the branch carries no change
+  to it and git takes develop's copy on merge. If the ledger is absent at the merge base, an ordinary branch
+  does not add it. It makes no commit when the ledger was never changed, and it never rewrites history.
+  Two open PRs that each carried a refresh conflicted in this file whatever they were about (2026-12-27).
+- **Provenance:** refreshed as before. If the refresh fails, or the store returns no cards, the PASS is not
+  pushed and no PR is opened: the card is blocked with the reason.
+- **Exempt:** the branch named exactly `board/ledger-refresh` (`LEDGER_REFRESH_BRANCH`) is never restored.
+- **Refusal:** if the kind cannot be worked out, or the restore fails, the same happens as for a failed refresh.
+  When the card already has a PR, its committed work is pushed to `recovery/<card id>-<short head>` and the
+  PR's branch on origin does not move. If that push fails, the reason says the work is only on this machine.
+
+Because ordinary PRs no longer refresh it, develop's copy is kept current only by the export timer and by
+merged provenance PRs, so it can be some hours old. That is why a provenance PR must never go out with a failed
+refresh.
 
 ## Who reads it
 
