@@ -599,7 +599,8 @@ describe("T-0449 through the orchestrator", () => {
     const live = baseTask();
     expect(implCalls).toHaveLength(1);
     expect(reviewerCalls).toHaveLength(1);
-    const { frozenAcceptance: _ignored, ...reviewerArgs } = reviewerCalls[0];
+    const reviewerArgs = { ...reviewerCalls[0] };
+    delete reviewerArgs.frozenAcceptance;
     expect(h.prompts[0]).toBe(buildPrompt({ ...implCalls[0], task: { ...live, agent: "infra" } }));
     expect(h.prompts[1]).toBe(buildReviewerPrompt({ ...reviewerArgs, task: live }));
     expect(h.prompts[0]).toContain("      onto a second line with a LABEL");

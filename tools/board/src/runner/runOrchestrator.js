@@ -43,6 +43,7 @@ import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
 import { TRANSITIONS } from "./lifecycle.js";
+import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 
@@ -918,6 +919,7 @@ export class RunOrchestrator {
     const verdictEntries = await this.readVerdictEntriesFn(this.tasksDir, taskId);
     // T-0449: the card as the agents see it (frozen section, plus a notice if the live one was edited).
     const view = await this._acceptanceView(taskId, task, runLog);
+    if (view.stop) return { stop: true };
     task = view.promptTask;
     const prompt = this.buildPromptFn({
       task: { ...task, agent: effectiveAgent },
@@ -1691,7 +1693,17 @@ export class RunOrchestrator {
    */
   async _freezeAcceptance(taskId, card, runLog) {
     const frozen = freezeAcceptance(card?.body);
-    if (!frozen) return true;
+    if (!frozen) {
+      // No section to freeze. A card without any items is handled as on develop; a card whose
+      // items the shared parser finds but whose section cannot be frozen must never run unfrozen.
+      if (parseAcceptanceCriteria(card?.body).length === 0) return true;
+      await this._blocked(
+        taskId,
+        "no Acceptance section could be frozen although the card has acceptance items " +
+          "(its only Acceptance heading is probably inside a code block); fix the card and start it again"
+      );
+      return false;
+    }
     try {
       await runLog.append({
         type: "acceptance-frozen",
@@ -1732,20 +1744,24 @@ export class RunOrchestrator {
       } catch {
         edit = null;
       }
-      freeze.editor = edit?.actor ?? "unknown";
-      freeze.lastSeen = live;
+      const editor = edit?.actor ?? "unknown";
       try {
         await runLog.append({
           type: "acceptance-edit",
           seenAt: this.now().toISOString(),
-          editor: freeze.editor,
+          editor,
           editedAt: edit?.at ?? null,
           text: live,
           hash: live === "" ? null : acceptanceHashOf(live)
         });
       } catch (err) {
-        console.warn(`assembled-board: could not log an acceptance edit for ${taskId}: ${err.message}`);
+        // An edit missing from the log is not acceptable, and retrying next attempt could miss it
+        // (the card may have been changed back by then): stop the run here.
+        await this._blocked(taskId, `acceptance edit could not be recorded in the run log: ${err.message}`);
+        return { stop: true };
       }
+      freeze.editor = editor;
+      freeze.lastSeen = live;
     }
     freeze.differed = live !== freeze.section;
     const promptTask = freeze.differed

@@ -12,7 +12,15 @@ import { ACCEPTANCE_HEADING_RE, HEADING_RE, parseAcceptanceCriteria } from "../l
  * the one deliberate difference from acceptanceCriteria.js's parser, which stays as it is.
  */
 
-const FENCE_RE = /^(`{3,}|~{3,})/;
+// A backtick fence opens only if no other backtick follows on its line, so a line with a complete
+// inline span (three backticks, a word, three backticks) opens nothing. Tilde fences take any info.
+const FENCE_RE = /^(`{3,}(?=[^`]*$)|~{3,})/;
+const INDENTED_CODE_RE = /^(?: {4,}|\t)/;
+
+/** A heading line: matches `re` and is not indented by four or more spaces or a tab. */
+function isHeadingLine(line, re) {
+  return !INDENTED_CODE_RE.test(line) && re.test(line.trim());
+}
 
 /** Line indexes that sit inside (or on the delimiters of) a fenced code block. */
 function fencedLineFlags(lines) {
@@ -43,11 +51,11 @@ export function findAcceptanceSection(body) {
   if (typeof body !== "string") return null;
   const lines = body.split(/\r?\n/);
   const fenced = fencedLineFlags(lines);
-  const start = lines.findIndex((line, i) => !fenced[i] && ACCEPTANCE_HEADING_RE.test(line.trim()));
+  const start = lines.findIndex((line, i) => !fenced[i] && isHeadingLine(line, ACCEPTANCE_HEADING_RE));
   if (start === -1) return null;
   let end = lines.length;
   for (let i = start + 1; i < lines.length; i++) {
-    if (!fenced[i] && HEADING_RE.test(lines[i].trim())) {
+    if (!fenced[i] && isHeadingLine(lines[i], HEADING_RE)) {
       end = i;
       break;
     }
@@ -73,7 +81,10 @@ export function freezeAcceptance(body) {
 export function parseFrozenCriteria(section) {
   const lines = section.split("\n");
   const fenced = fencedLineFlags(lines);
-  return parseAcceptanceCriteria(lines.map((l, i) => (fenced[i] ? "" : l)).join("\n"));
+  // The shared parser trims every line, so an indented heading-looking line would end its list:
+  // blank those too (the shared parser itself stays as it is).
+  const blank = (l, i) => fenced[i] || (INDENTED_CODE_RE.test(l) && HEADING_RE.test(l.trim()));
+  return parseAcceptanceCriteria(lines.map((l, i) => (blank(l, i) ? "" : l)).join("\n"));
 }
 
 function oneLine(text) {
