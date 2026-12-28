@@ -2089,7 +2089,7 @@ export class RunOrchestrator {
       return;
     }
 
-    const freeze = this._freezes.get(taskId);
+    const freeze = this._freezes?.get(taskId);
     const prTask = freeze ? { ...task, body: substituteAcceptance(task.body, freeze, { notice: false }) } : task;
     const prUrl = await this._openPullRequest({ taskId, task: prTask, worktreeDir, branch, verdict, runLog, commit });
 
