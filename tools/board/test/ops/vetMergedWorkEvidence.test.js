@@ -41,6 +41,24 @@ describe("classifyCommitForCard", () => {
     }
   );
 
+  it.each(["Closes card T-0480", "Closes #T-0480", "Closes T-0480.", "This implements T-0480 in full"])(
+    "tied verb %s counts",
+    (line) => {
+      expect(classifyCommitForCard(commit("docs: x", line), "T-0480")).toBe("own");
+    }
+  );
+
+  it.each([
+    "Implements T-0481 and references T-0480",
+    "Does not implement T-0480",
+    "doesn't close T-0480",
+    "This never completes T-0480",
+    "not yet implemented T-0480",
+    "Closes T-0481, see T-0480"
+  ])("untied or negated line %s is a mention for T-0480", (line) => {
+    expect(classifyCommitForCard(commit("docs: x", line), "T-0480")).toBe("mention");
+  });
+
   it("a plain mention in the body is not a match", () => {
     expect(classifyCommitForCard(commit("docs: plan", "Maps items to child cards T-0480..T-0490 and T-0480's SHA tracking"), "T-0480")).toBe(
       "mention"
@@ -103,6 +121,17 @@ describe("mergedWorkCheck: mention is not a match", () => {
     expect(result.reason).toMatch(/revert/i);
   });
 
+  it("a commit of the card and its revert together skip as uncertain, not already satisfied", async () => {
+    const result = await mergedWorkCheck({
+      task: task("T-0480"),
+      gitLogGrep: none,
+      gitCommitMessages: async () => [commit('Revert "T-0480: add it"'), commit("T-0480: add it")]
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toMatch(/uncertain/);
+    expect(result.reason).not.toMatch(/already satisfied/);
+  });
+
   it("paths still decide: no acceptance path is still uncertain; a path with history still skips", async () => {
     const noPath = await mergedWorkCheck({ task: { id: "T-0480", body: "## Acceptance\n\n- [ ] it works\n" }, gitLogGrep: none, gitCommitMessages: none });
     expect(noPath.ok).toBe(false);
@@ -146,8 +175,19 @@ describe("before and after on the five cards from 2026-12-27", () => {
 
 describe("extractNamedBranches", () => {
   it("takes backticked branch names and the card's own feature branch", () => {
-    const body = "See `feature/T-0470-thing` and `origin/art/walk` and `tools/board/src/x.js` and `feature/T-0470-thing`.";
-    expect(extractNamedBranches(body, "T-0487")).toEqual(["feature/T-0470-thing", "art/walk", "feature/T-0487"]);
+    const body = "See `feature/T-0470-thing` and `origin/art/walk` and `qa/0009-model-inventory-drift-report` and `feature/T-0470-thing`.";
+    expect(extractNamedBranches(body, "T-0487")).toEqual([
+      "feature/T-0470-thing",
+      "art/walk",
+      "qa/0009-model-inventory-drift-report",
+      "feature/T-0487"
+    ]);
+  });
+
+  it("takes any prefix, and leaves out an empty token", () => {
+    const names = extractNamedBranches("`wip-thing` `qa/` ``", "T-0487");
+    expect(names).toContain("wip-thing");
+    expect(names).not.toContain("");
   });
 });
 
@@ -165,6 +205,21 @@ describe("mergedWorkCheck: finished work waits for review", () => {
     expect(result.reason).toContain("finished work waits for review on");
     expect(result.reason).toContain("feature/T-0470-done");
   });
+
+  it.each(["qa/0009-model-inventory-drift-report", "qa/0010-surface-failed-develop-sync"])(
+    "skips on the unmerged %s branch named in the text",
+    async (branch) => {
+      const result = await mergedWorkCheck({
+        task: task("T-0466", `Finished on \`${branch}\`.`),
+        gitLogGrep: none,
+        gitCommitMessages: none,
+        gitBranchState: state({ [branch]: "unmerged" })
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toContain("finished work waits for review on");
+      expect(result.reason).toContain(branch);
+    }
+  );
 
   it("skips on an unmerged feature/<card id> branch", async () => {
     const result = await mergedWorkCheck({
@@ -236,6 +291,14 @@ describe("git helpers against temporary repositories", () => {
     await git(work, "checkout", "-b", "feature/T-0491");
     await git(work, "commit", "--allow-empty", "-m", "T-0491: waiting");
     await git(work, "push", "origin", "feature/T-0491");
+    for (const name of ["qa/0009-model-inventory-drift-report", "qa/0010-surface-failed-develop-sync", "qa/nest/deep", "wip-thing"]) {
+      await git(work, "checkout", "-b", name, "develop");
+      await git(work, "commit", "--allow-empty", "-m", `${name}: waiting`);
+      await git(work, "push", "origin", name);
+    }
+    await git(work, "checkout", "-b", "main", "develop");
+    await git(work, "commit", "--allow-empty", "-m", "main only");
+    await git(work, "push", "origin", "main");
     await git(work, "checkout", "develop");
     return { work };
   }
@@ -256,6 +319,74 @@ describe("git helpers against temporary repositories", () => {
     expect(await state("feature/T-0499-nowhere")).toBe("absent");
     expect(await state("feature/T-0490-merged")).toBe("merged");
     expect(await state("feature/T-0491")).toBe("unmerged");
+  });
+
+  it("any prefix counts; only the whole name matches", async () => {
+    const { work } = await makeRepos();
+    const state = makeGitBranchState({ repoRoot: work, baseBranch: "develop", execFileFn });
+    expect(await state("qa/0009-model-inventory-drift-report")).toBe("unmerged");
+    expect(await state("qa/0010-surface-failed-develop-sync")).toBe("unmerged");
+    expect(await state("wip-thing")).toBe("unmerged");
+    expect(await state("qa/")).toBe("absent");
+    expect(await state("qa")).toBe("absent");
+    expect(await state("feature")).toBe("absent");
+    expect(await state("qa/nest")).toBe("absent");
+    expect(await state("tools/board/src/lib/vetAndReady.js")).toBe("absent");
+  });
+
+  it("the base branch, main and HEAD are never a card's waiting work", async () => {
+    const { work } = await makeRepos();
+    const state = makeGitBranchState({ repoRoot: work, baseBranch: "develop", execFileFn });
+    expect(await state("develop")).toBe("absent");
+    expect(await state("main")).toBe("absent");
+    expect(await state("HEAD")).toBe("absent");
+  });
+
+  it("the fetch has a 60 s limit and GIT_TERMINAL_PROMPT=0 on top of the present environment", async () => {
+    const calls = [];
+    const state = makeGitBranchState({
+      repoRoot: "/r",
+      baseBranch: "develop",
+      execFileFn: async (cmd, args, opts) => {
+        calls.push({ args, opts });
+        return { stdout: "" };
+      }
+    });
+    await state("feature/T-1");
+    const fetchCall = calls.find((c) => c.args.includes("fetch"));
+    expect(fetchCall.opts.timeout).toBe(60000);
+    expect(fetchCall.opts.env.GIT_TERMINAL_PROMPT).toBe("0");
+    expect(fetchCall.opts.env.PATH).toBe(process.env.PATH);
+  });
+
+  it("after a fetch timeout every card is skipped as uncertain and the reason names the timeout", async () => {
+    const state = makeGitBranchState({
+      repoRoot: "/r",
+      baseBranch: "develop",
+      execFileFn: async (cmd, args) => {
+        if (args.includes("fetch")) throw Object.assign(new Error("Command failed"), { killed: true, signal: "SIGTERM" });
+        return { stdout: "" };
+      }
+    });
+    for (const id of ["T-0480", "T-0481"]) {
+      const result = await mergedWorkCheck({ task: task(id), gitLogGrep: none, gitCommitMessages: none, gitBranchState: state });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toMatch(/uncertain/);
+      expect(result.reason).toMatch(/timed out/);
+    }
+  });
+
+  it("a dry run says no card was changed, not that nothing was written", async () => {
+    const { runVetAndReady } = await import("../../ops/vetAndReady.js");
+    const res = await runVetAndReady({
+      env: { BOARD_VET_LOG_DIR: fs.mkdtempSync(path.join(os.tmpdir(), "vet-log-")) },
+      argv: [],
+      fetchImpl: async () => ({ ok: true, json: async () => [] }),
+      execFileFn: async () => ({ stdout: "" }),
+      logFn: () => {}
+    });
+    expect(res.report).toContain("no card was changed");
+    expect(res.report).not.toContain("nothing was written");
   });
 
   it("makeGitBranchState throws when git fails, so the card is skipped as uncertain", async () => {
