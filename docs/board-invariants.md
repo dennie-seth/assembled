@@ -474,6 +474,23 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 
 ---
 
+## 14. Who a card event names (T-0507)
+
+Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
+(create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
+sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing or blank header,
+`unknown`, several names in one header, and the board's own `system` and `importer` (any case)
+are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
+The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
+provenance notice update) stay `system`. Old rows are not changed. T-0449 reads the editor of an
+Acceptance edit from these rows.
+
+**The name is self-reported.** Anyone who can reach the board can send any name, so it proves
+nothing, is no evidence of an approval, and is not used for any decision. The approval gate, the
+rescope rule, `approved_by`, comment authors and `uploaded_by` do not read it.
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |
