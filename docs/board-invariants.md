@@ -505,7 +505,20 @@ final head.
 
 ### Measurements (this card)
 
-_To be filled in below._
+Six full runs of `npx vitest run` in `tools/board`, one after the other, nothing else started
+(2026-12-28, 22:11-22:15, quiet PC, 242 files, 5,062 tests). Durations are Vitest's own.
+
+| Run | Workers | Time | Result |
+|---|---|---|---|
+| 1 | 4 | 40.64 s | 5,062 passed |
+| 2 | default (19) | 17.64 s | 5,062 passed |
+| 3 | 4 | 40.99 s | 5,062 passed |
+| 4 | default (19) | 18.30 s | 5,062 passed |
+| 5 | 4 | 42.34 s | 5,062 passed |
+| 6 | default (19) | 19.18 s | 5,062 passed |
+
+All three runs with four workers passed. On a quiet PC four workers cost about 41 s against about 18 s
+(roughly 2.3 times as long).
 
 ---
 
