@@ -1,3 +1,4 @@
+import http from "node:http";
 import { describe, it, expect, vi } from "vitest";
 import { checkApproval, DEFAULT_FRESHNESS_BUDGET_MS } from "../src/lib/approvalCheck.js";
 
@@ -324,13 +325,108 @@ describe("checkApproval: ledger edge cases fall through to the live board rather
     const fetchFn = vi.fn(async () => ({
       ok: true,
       status: 200,
-      json: async () => ({ requiresApproval: true, approved: false, approvedBy: null, approvedAt: null, reason: "revoked" })
+      json: async () => ({ taskId: "T-0273", requiresApproval: true, approved: false, approvedBy: null, approvedAt: null, reason: "revoked" })
     }));
 
     const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
 
     expect(fetchFn).toHaveBeenCalledTimes(1);
     expect(verdict).toMatchObject({ approved: false, source: "board-api" });
+  });
+});
+
+const DOWN = async () => {
+  throw new Error("ECONNREFUSED");
+};
+
+describe("checkApproval: an answer about another card is refused", () => {
+  it.each([
+    ["a different taskId", { taskId: "T-9999" }],
+    ["no taskId", {}]
+  ])("fails closed as board-error on %s, without using the ledger", async (_name, idPart) => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }], FRESH_GENERATED_AT)
+    );
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ ...idPart, requiresApproval: false, approved: true, approvedBy: null, approvedAt: null, reason: "" })
+    }));
+
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn, log: () => {} });
+
+    expect(verdict).toMatchObject({ approved: false, source: "board-error", verified: false });
+  });
+});
+
+describe("checkApproval: freshness is measured when the ledger is used", () => {
+  it("refuses a ledger that was 4m59s old at the start and aged out while the request failed", async () => {
+    let t = NOW.getTime();
+    const now = () => new Date(t);
+    const generatedAt = new Date(NOW.getTime() - (5 * 60 * 1000 - 1000)).toISOString();
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "x" }], generatedAt)
+    );
+    const fetchFn = async () => {
+      t += 10 * 1000;
+      throw new Error("ECONNREFUSED");
+    };
+
+    const verdict = await checkApproval({ ...BASE_OPTS, now, readLedgerFn, fetchFn, log: () => {} });
+
+    expect(verdict).toMatchObject({ approved: false, verified: false, source: "board-unreachable" });
+  });
+});
+
+describe("checkApproval: redirects are not followed", () => {
+  it("asks with redirect: manual", async () => {
+    const fetchFn = vi.fn(fakeApiResponse(boardVerdict({ taskId: "T-0273", requiresApproval: true, approved: true })));
+    await checkApproval({ ...BASE_OPTS, readLedgerFn: fakeLedgerReader(null), fetchFn });
+    expect(fetchFn.mock.calls[0][1].redirect).toBe("manual");
+  });
+
+  it("fails closed on a 3xx from a real server that redirects to an address that would approve", async () => {
+    const approver = http.createServer((_req, res) => {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ taskId: "T-0273", requiresApproval: false, approved: true }));
+    });
+    const board = http.createServer((_req, res) => {
+      res.statusCode = 302;
+      res.setHeader("location", `http://127.0.0.1:${approver.address().port}/approve`);
+      res.end();
+    });
+    await Promise.all([approver, board].map((s) => new Promise((r) => s.listen(0, "127.0.0.1", r))));
+    try {
+      const readLedgerFn = fakeLedgerReader(
+        ledgerWith([{ id: "T-0273", requires_approval: false, approved_by: null, approved_at: null }], FRESH_GENERATED_AT)
+      );
+      const verdict = await checkApproval({
+        ...BASE_OPTS,
+        readLedgerFn,
+        boardBaseUrl: `http://127.0.0.1:${board.address().port}`,
+        log: () => {}
+      });
+      expect(verdict).toMatchObject({ approved: false, source: "board-error", verified: false });
+    } finally {
+      board.close();
+      approver.close();
+    }
+  });
+
+  it("fails closed on any 3xx status from the fetch function", async () => {
+    const fetchFn = async () => ({ status: 307, ok: false, json: async () => ({}) });
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn: fakeLedgerReader(null), fetchFn, log: () => {} });
+    expect(verdict).toMatchObject({ approved: false, source: "board-error", verified: false });
+  });
+});
+
+describe("checkApproval: a future-dated ledger is no stand-in", () => {
+  it("refuses a recorded approval from a future-dated ledger when the board is unreachable", async () => {
+    const readLedgerFn = fakeLedgerReader(
+      ledgerWith([{ id: "T-0273", requires_approval: true, approved_by: "@DennieSeth", approved_at: "x" }], "2099-01-01T00:00:00.000Z")
+    );
+    const verdict = await checkApproval({ ...BASE_OPTS, readLedgerFn, fetchFn: DOWN, log: () => {} });
+    expect(verdict).toMatchObject({ approved: false, verified: false, source: "board-unreachable" });
   });
 });
 
