@@ -1,4 +1,8 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildPrBody, replaceBoardPart } from "../../src/runner/prBuilder.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import * as githubOps from "../../src/runner/githubOps.js";
@@ -108,6 +112,45 @@ describe("_openPullRequest on a repeat round", () => {
     expect(url).toBe(URL);
     expect(h.calls.update).toHaveLength(0);
     expect(h.logs.join("\n")).toMatch(/not refreshed[\s\S]*heading/);
+  });
+
+  it("logs the refusal and sends nothing when the closing line is missing", async () => {
+    const full = buildPrBody({ task: task("a"), verdict: verdict("n") });
+    const h = harness({ existingBody: full.replace(/_Card T-0501 carries[^\n]*/, "") });
+    const url = await run(h, task("b"), verdict("n"));
+    expect(url).toBe(URL);
+    expect(h.calls.update).toHaveLength(0);
+    expect(h.logs.join("\n")).toMatch(/not refreshed[\s\S]*closing line/);
+  });
+
+  it("changes only the description: branch head identical, no commit or push", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "t0501-"));
+    const git = (...a) => execFileSync("git", a, { cwd: dir, encoding: "utf8" }).trim();
+    try {
+      git("init", "-q");
+      git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x");
+      const before = git("rev-parse", "HEAD");
+      const h = harness({
+        existingBody: buildPrBody({ task: task("old"), verdict: verdict("o") })
+      });
+      let pushes = 0;
+      h.orch.git = { push: async () => pushes++, commit: async () => pushes++ };
+      await h.orch._openPullRequest({
+        taskId: "T-0501",
+        task: task("new"),
+        worktreeDir: dir,
+        branch: "feature/T-0501",
+        verdict: verdict("n"),
+        runLog: h.runLog,
+        commit: before
+      });
+      expect(h.calls.update).toHaveLength(1);
+      expect(git("rev-parse", "HEAD")).toBe(before);
+      expect(git("rev-list", "--count", "HEAD")).toBe("1");
+      expect(pushes).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("never fails the run when the update fails, and logs the PR and reason", async () => {
