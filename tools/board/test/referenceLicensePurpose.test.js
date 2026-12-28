@@ -426,14 +426,55 @@ describe("fix round 2 -- MIT addresses", () => {
     expect(evaluateLicense("MIT", { purpose, licenseUrl: "https://opensource.org/license/mit" }).accepted).toBe(true);
   });
   it.each(["blender-direct", "blender-training"])("fetch stops after the metadata call, purpose %s", async (purpose) => {
+    const dir = await makeTmpDir();
     for (const license_url of BAD.slice(0, 3)) {
-      const dir = await makeTmpDir();
       const transport = fakeTransport(openverseTable({ license: "MIT", license_url }));
       await expect(
         fetchReference({ sourceId: "openverse", assetId: "abc-123", quarantineDir: dir, transport, purpose })
       ).rejects.toThrow(/rejected/);
       expect(transport.calls).toEqual([OV_META]);
     }
+  });
+});
+
+describe("fix round 3 -- addresses", () => {
+  const DOTTED = [
+    ["MIT", "https://opensource.org./license/mit-0"],
+    ["MIT", "https://opensource.org%2e/license/apache-2-0"],
+    ["MIT", "https://opensource.org../license/mit-0"],
+    ["MIT", "https://creativecommons.org./licenses/by-nc/4.0/"]
+  ];
+  it.each(["blender-direct", "blender-training"])("refuses a host name ending in a dot, purpose %s", (purpose) => {
+    for (const [name, licenseUrl] of DOTTED) {
+      const r = evaluateLicense(name, { purpose, licenseUrl });
+      expect(r.accepted, licenseUrl).toBe(false);
+      expect(r.reason).toMatch(/ends in a dot/);
+    }
+  });
+  it.each(["blender-direct", "blender-training"])("fetch stops after the metadata call for dotted hosts, purpose %s", async (purpose) => {
+    const dir = await makeTmpDir();
+    for (const [license, license_url] of DOTTED) {
+      const transport = fakeTransport(openverseTable({ license, license_url }));
+      await expect(
+        fetchReference({ sourceId: "openverse", assetId: "abc-123", quarantineDir: dir, transport, purpose })
+      ).rejects.toThrow(/rejected/);
+      expect(transport.calls).toEqual([OV_META]);
+    }
+  });
+  it.each(["blender-direct", "blender-training"])("refuses licence/licences spellings, purpose %s", (purpose) => {
+    for (const p of ["licence/mit", "licences/mit", "licence/mit/"]) {
+      expect(evaluateLicense("MIT", { purpose, licenseUrl: `https://opensource.org/${p}` }).accepted, p).toBe(false);
+    }
+    for (const p of ["license/mit", "licenses/mit", "licenses/MIT/", "license/mit/"]) {
+      expect(evaluateLicense("MIT", { purpose, licenseUrl: `https://opensource.org/${p}` }).accepted, p).toBe(true);
+    }
+  });
+  it("accepts capital letters in the language part of deed and legalcode", () => {
+    const ev = (name, version, licenseUrl) => evaluateLicense(name, { purpose: "blender-training", version, licenseUrl });
+    expect(ev("by", "4.0", "https://creativecommons.org/licenses/by/4.0/deed.zh-Hans").accepted).toBe(true);
+    expect(ev("by", "4.0", "https://creativecommons.org/licenses/by/4.0/legalcode.zh-Hans").accepted).toBe(true);
+    expect(ev("cc0", undefined, "https://creativecommons.org/publicdomain/zero/1.0/deed.zh-Hans").accepted).toBe(true);
+    expect(ev("cc0", undefined, "https://creativecommons.org/publicdomain/zero/1.0/legalcode.zh-Hans").accepted).toBe(true);
   });
 });
 
