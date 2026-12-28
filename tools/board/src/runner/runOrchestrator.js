@@ -43,6 +43,7 @@ import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
 import { TRANSITIONS } from "./lifecycle.js";
+import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 
 /**
@@ -393,8 +394,13 @@ export class RunOrchestrator {
     now = () => new Date(),
     quietHours = quietHoursFromEnv(),
     sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    readAcceptanceEditFn = readAcceptanceEdit,
     onIdle = () => {}
   }) {
+    /** T-0449: who/when edited the live Acceptance text (db card_events); null when unknown. */
+    this.readAcceptanceEditFn = readAcceptanceEditFn;
+    /** T-0449: taskId -> the Acceptance section frozen for the run in flight (memory only). */
+    this._freezes = new Map();
     /** T-0485: the 00:00-10:00 Europe/Budapest window; see quietHours.js. */
     this.quietHours = quietHours;
     /** taskId -> launch trigger of the run in flight ("auto" unless the Run button started it). */
@@ -669,6 +675,7 @@ export class RunOrchestrator {
         await this._preserveBranch(taskId, worktreeDir, branch);
       }
       this.activeCardIds.delete(taskId);
+      this._freezes.delete(taskId);
       this._runTriggers.delete(taskId);
       // Best-effort: the orphan reaper only ever trusts a *present* runstate file, so once
       // there's no more span of runCard() left to protect, clearing it (rather than leaving a
@@ -731,8 +738,10 @@ export class RunOrchestrator {
     // missing Acceptance section would prevent legitimate recovery runs (the Blocked note
     // appended to the body doesn't add an Acceptance section, so a previously-valid card
     // that was blocked mid-run would be permanently un-runnable).
+    let startCopy = null;
     if (task.status !== "blocked") {
       const preFlightTask = await this.store.get(taskId);
+      startCopy = preFlightTask;
       const preflight = checkAcceptancePreflight(preFlightTask);
       if (!preflight.ok) {
         await this._blocked(taskId, preflight.message);
@@ -803,6 +812,10 @@ export class RunOrchestrator {
       }
     }
 
+    // T-0449: freeze the Acceptance section from the same copy the start checks passed (or, for a
+    // blocked card that skipped them, a copy read now, after planning). Never later than this.
+    if (!(await this._freezeAcceptance(taskId, startCopy ?? (await this.store.get(taskId)), runLog))) return;
+
     let currentReused = reused;
     const attemptRecords = [];
     // T-0343: this card's own attempt budget, falling back to MAX_AUTO_RETRY_ATTEMPTS when the
@@ -819,7 +832,7 @@ export class RunOrchestrator {
       const liveTask = await this.store.get(taskId);
       await this._updateAndBroadcast(taskId, { attempts: attempt });
 
-      const { stop, verdict, events } = await this._runAttempt(
+      const attemptResult = await this._runAttempt(
         taskId,
         liveTask,
         effectiveAgent,
@@ -829,7 +842,10 @@ export class RunOrchestrator {
         currentReused,
         attempt
       );
-      if (stop) return;
+      if (attemptResult.stop) return;
+      const { events } = attemptResult;
+      // T-0449: attach what was judged to the verdict before any branch below handles it.
+      const verdict = this._withJudgment(taskId, attemptResult.verdict);
 
       if (verdict.verdict === "PASS") {
         await this._handlePass(taskId, liveTask, worktreeDir, branch, verdict, runLog, currentReused, effectiveAgent);
@@ -900,6 +916,9 @@ export class RunOrchestrator {
     const rules = this.loadRulesFn({ rulesDir: this.rulesDir });
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
     const verdictEntries = await this.readVerdictEntriesFn(this.tasksDir, taskId);
+    // T-0449: the card as the agents see it (frozen section, plus a notice if the live one was edited).
+    const view = await this._acceptanceView(taskId, task, runLog);
+    task = view.promptTask;
     const prompt = this.buildPromptFn({
       task: { ...task, agent: effectiveAgent },
       agentDef,
@@ -994,7 +1013,8 @@ export class RunOrchestrator {
       // structuralUnsatisfiability.js's classifier needs both to tell a genuinely unsatisfiable
       // acceptance item from an ordinary unmet one.
       implementerAgent: effectiveAgent,
-      taskStoreKind: this.taskStoreKind
+      taskStoreKind: this.taskStoreKind,
+      ...(view.frozenSection === undefined ? {} : { frozenAcceptance: view.frozenSection })
     });
 
     const reviewerResult = await this._runPhase({
@@ -1664,6 +1684,95 @@ export class RunOrchestrator {
     });
   }
 
+  /**
+   * T-0449: freezes the card's Acceptance section for this run and records it as the run log's
+   * first entry. Returns false (card blocked, no implementer starts) when that entry cannot be
+   * written; true otherwise, including for a card with no Acceptance section (handled as before).
+   */
+  async _freezeAcceptance(taskId, card, runLog) {
+    const frozen = freezeAcceptance(card?.body);
+    if (!frozen) return true;
+    try {
+      await runLog.append({
+        type: "acceptance-frozen",
+        runId: runLog.runId,
+        section: frozen.section,
+        hash: frozen.hash,
+        at: this.now().toISOString()
+      });
+    } catch (err) {
+      await this._blocked(taskId, `acceptance freeze could not be recorded in the run log: ${err.message}`);
+      return false;
+    }
+    this._freezes.set(taskId, {
+      runId: runLog.runId,
+      section: frozen.section,
+      hash: frozen.hash,
+      lastSeen: frozen.section,
+      editor: "unknown",
+      differed: false
+    });
+    return true;
+  }
+
+  /**
+   * T-0449: what this attempt's agents see. The card as it is now with the frozen section in
+   * place of the live one (and a quoted notice after it when the live one differs), plus the
+   * frozen section alone for the judged list. Never writes to the store. Every change of the live
+   * section seen here, including a change back, gets its own run-log entry.
+   */
+  async _acceptanceView(taskId, task, runLog) {
+    const freeze = this._freezes.get(taskId);
+    if (!freeze) return { promptTask: task, frozenSection: undefined };
+    const live = findAcceptanceSection(task.body)?.text ?? "";
+    if (live !== freeze.lastSeen) {
+      let edit = null;
+      try {
+        edit = await this.readAcceptanceEditFn(this.store, taskId, live);
+      } catch {
+        edit = null;
+      }
+      freeze.editor = edit?.actor ?? "unknown";
+      freeze.lastSeen = live;
+      try {
+        await runLog.append({
+          type: "acceptance-edit",
+          seenAt: this.now().toISOString(),
+          editor: freeze.editor,
+          editedAt: edit?.at ?? null,
+          text: live,
+          hash: live === "" ? null : acceptanceHashOf(live)
+        });
+      } catch (err) {
+        console.warn(`assembled-board: could not log an acceptance edit for ${taskId}: ${err.message}`);
+      }
+    }
+    freeze.differed = live !== freeze.section;
+    const promptTask = freeze.differed
+      ? { ...task, body: substituteAcceptance(task.body, freeze, { editor: freeze.editor }) }
+      : task;
+    return { promptTask, frozenSection: freeze.section };
+  }
+
+  /** T-0449: attaches the run id and acceptance hash this verdict was judged against. */
+  _withJudgment(taskId, verdict) {
+    const freeze = this._freezes.get(taskId);
+    if (!freeze) return verdict;
+    return { ...verdict, judgedAgainst: { runId: freeze.runId, hash: freeze.hash, differed: freeze.differed } };
+  }
+
+  /** The stored-text line naming what was judged -- recorded by the runner, not the reviewer. */
+  _judgedSuffix(verdict) {
+    const j = verdict?.judgedAgainst;
+    if (!j) return "";
+    return (
+      `\n\n(Recorded by the runner, not stated by the reviewer: judged against run ${j.runId}, ` +
+      `acceptance hash ${j.hash}.` +
+      (j.differed ? " The live Acceptance section differed from the frozen one at this attempt." : "") +
+      ")"
+    );
+  }
+
   async _blocked(taskId, reason) {
     const current = await this.store.get(taskId);
     await this._updateAndBroadcast(taskId, { status: "blocked", body: appendNote(current.body, "Blocked", reason) });
@@ -1692,7 +1801,7 @@ export class RunOrchestrator {
       body: appendNote(
         current.body,
         "Needs Human Decision",
-        `${verdict.notes}\n\n(run ${attempt} of ${maxAttempts}) Reviewer verdict: NEEDS_HUMAN_DECISION -- this is a scope or design question for a human, not a fixable FAIL. Auto-retry loop halted immediately; no further attempt was made.`
+        `${verdict.notes}\n\n(run ${attempt} of ${maxAttempts}) Reviewer verdict: NEEDS_HUMAN_DECISION -- this is a scope or design question for a human, not a fixable FAIL. Auto-retry loop halted immediately; no further attempt was made.${this._judgedSuffix(verdict)}`
       )
     });
     await this._recordRoundWithoutDeliverable(taskId);
@@ -1757,7 +1866,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: FAIL",
       timestamp: this.now().toISOString(),
-      text: this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts })
+      text: this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts }) + this._judgedSuffix(verdict)
     });
     await this._updateAndBroadcast(taskId, { status: retrying ? "in-progress" : "blocked" });
     if (!retrying) {
@@ -1980,7 +2089,9 @@ export class RunOrchestrator {
       return;
     }
 
-    const prUrl = await this._openPullRequest({ taskId, task, worktreeDir, branch, verdict, runLog, commit });
+    const freeze = this._freezes.get(taskId);
+    const prTask = freeze ? { ...task, body: substituteAcceptance(task.body, freeze, { notice: false }) } : task;
+    const prUrl = await this._openPullRequest({ taskId, task: prTask, worktreeDir, branch, verdict, runLog, commit });
 
     // Persist the PASS verdict, PR link, commit and branch NOW -- before the develop-sync step
     // below, which spawns yet another agent process and can fail for reasons that have nothing
@@ -1996,7 +2107,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: PASS",
       timestamp: this.now().toISOString(),
-      text: verdict.notes
+      text: verdict.notes + this._judgedSuffix(verdict)
     });
     // PASS clears the auto-retry counter -- the card is starting a clean slate for review,
     // not carrying over how many attempts a previous round of FAILs consumed. It also clears the

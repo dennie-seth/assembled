@@ -196,10 +196,16 @@ function makeHarness({ task, script, orchestratorOptions = {}, worktreesDir, run
       if (step.before) await step.before({ store });
       const child = fakeChild();
       if (!step.silent) {
-        setImmediate(() => {
+        const emit = () => {
+          // wait until the orchestrator is actually listening
+          if (child.listenerCount("exit") === 0 || child.stdout.listenerCount("data") === 0) {
+            setTimeout(emit, 2);
+            return;
+          }
           child.stdout.emit("data", ndjson(assistant(step.text ?? "working")));
           child.emit("exit", 0, null);
-        });
+        };
+        setTimeout(emit, 2);
       }
       return { runId: "run", child };
     }),
@@ -309,7 +315,7 @@ describe("T-0449 through the orchestrator", () => {
     });
     await h.orchestrator.runCard("T-0449");
 
-    const live = await h.store.get("T-0449");
+    const live = baseTask();
     const expectedImpl = buildPrompt({
       task: { ...live, agent: "infra" },
       agentDef: IMPL_DEF,
@@ -369,14 +375,16 @@ describe("T-0449 through the orchestrator", () => {
       }
       // no parser can read the quoted text as a heading or an item
       const noticeStart = text.indexOf("not in force");
-      const notice = text.slice(text.lastIndexOf("\n", noticeStart)).split("\n").filter((l) => l.trim());
+      const noticeEnd = text.indexOf("\n## History");
+      const notice = text.slice(text.lastIndexOf("\n", noticeStart), noticeEnd).split("\n").filter((l) => l.trim());
       expect(notice.every((l) => l.startsWith(">"))).toBe(true);
     }
     // the judged list does not change: three items, none of them the new checkbox
     const reviewer2 = h.prompts[3];
     expect(reviewer2).toContain("3. edge item");
     expect(reviewer2).not.toMatch(/\d\. a brand new checkbox/);
-    expect(reviewer2).not.toContain("CHANGED label\n");
+    const list = reviewer2.slice(reviewer2.indexOf("## Acceptance criteria"), reviewer2.indexOf("## Task card"));
+    expect(list).not.toContain("CHANGED");
     // PR description is built from the frozen section, with no notice
     expect(harnessPrs).toHaveLength(1);
     expect(harnessPrs[0].body).toContain("onto a second line with a LABEL");

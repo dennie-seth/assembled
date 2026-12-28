@@ -1,0 +1,138 @@
+import { createHash } from "node:crypto";
+import { ACCEPTANCE_HEADING_RE, HEADING_RE, parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
+
+/**
+ * T-0449: a run is judged against the Acceptance section it started with.
+ *
+ * The runner re-reads the card before every attempt, so an edit to `## Acceptance` mid-run used
+ * to change the target silently. A run lives inside one board process, so the frozen text is
+ * simply kept in memory (see RunOrchestrator's `_freezes`); nothing here touches the card store.
+ *
+ * Section selection is fence-aware: a line inside a fenced code block is never a heading. That is
+ * the one deliberate difference from acceptanceCriteria.js's parser, which stays as it is.
+ */
+
+const FENCE_RE = /^(`{3,}|~{3,})/;
+
+/** Line indexes that sit inside (or on the delimiters of) a fenced code block. */
+function fencedLineFlags(lines) {
+  const flags = new Array(lines.length).fill(false);
+  let open = null;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const match = FENCE_RE.exec(trimmed);
+    if (open) {
+      flags[i] = true;
+      if (match && match[1][0] === open.char && match[1].length >= open.len && trimmed === match[1]) {
+        open = null;
+      }
+    } else if (match) {
+      flags[i] = true;
+      open = { char: match[1][0], len: match[1].length };
+    }
+  }
+  return flags;
+}
+
+/**
+ * The real Acceptance section of a card body: from its heading to the line before the next
+ * heading outside a code block, trailing blank lines dropped. Returns `{start, end, text}` (line
+ * indexes, `end` exclusive) or null when the card has none.
+ */
+export function findAcceptanceSection(body) {
+  if (typeof body !== "string") return null;
+  const lines = body.split(/\r?\n/);
+  const fenced = fencedLineFlags(lines);
+  const start = lines.findIndex((line, i) => !fenced[i] && ACCEPTANCE_HEADING_RE.test(line.trim()));
+  if (start === -1) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (!fenced[i] && HEADING_RE.test(lines[i].trim())) {
+      end = i;
+      break;
+    }
+  }
+  while (end > start + 1 && lines[end - 1].trim() === "") end--;
+  return { start, end, text: lines.slice(start, end).join("\n") };
+}
+
+export function acceptanceHash(section) {
+  return createHash("sha256").update(section).digest("hex");
+}
+
+/** `{section, hash}` for a card body, or null when it has no Acceptance section. */
+export function freezeAcceptance(body) {
+  const found = findAcceptanceSection(body);
+  return found ? { section: found.text, hash: acceptanceHash(found.text) } : null;
+}
+
+/**
+ * The numbered-list items of a frozen section, by the shared parser, with fenced lines blanked so
+ * a heading-looking line in a code block does not cut the list short.
+ */
+export function parseFrozenCriteria(section) {
+  const lines = section.split("\n");
+  const fenced = fencedLineFlags(lines);
+  return parseAcceptanceCriteria(lines.map((l, i) => (fenced[i] ? "" : l)).join("\n"));
+}
+
+function oneLine(text) {
+  return String(text).replace(/\s+/g, " ").trim();
+}
+
+function buildNotice(liveText, editor) {
+  const quoted = (liveText === "" ? ["(the section was removed)"] : liveText.split("\n"))
+    .map((line) => `> ${line}`.trimEnd())
+    .join("\n");
+  return (
+    `> **The Acceptance section was edited after this run started and the edit is not in force.** ` +
+    `Edited by ${oneLine(editor || "unknown")}. This run is judged against the frozen section above. ` +
+    `The edited text, quoted:\n>\n${quoted}`
+  );
+}
+
+/**
+ * The card body with the frozen section in place of the live one. Unedited: the body itself,
+ * byte for byte. Edited: the frozen section, then (when `notice`) a quoted notice with the new
+ * text. A live card with no section gets the frozen one appended.
+ */
+export function substituteAcceptance(body, frozen, { editor, notice = true } = {}) {
+  const live = findAcceptanceSection(body);
+  if (live && live.text === frozen.section) return body;
+  const parts = [frozen.section];
+  if (notice) parts.push(buildNotice(live ? live.text : "", editor));
+  const block = parts.join("\n\n");
+  if (!live) return `${body.replace(/\s+$/, "")}\n\n${block}\n`;
+  const lines = body.split(/\r?\n/);
+  const before = lines.slice(0, live.start).join("\n");
+  const after = lines.slice(live.end).join("\n");
+  return `${before}${before ? "\n" : ""}${block}\n${after}`;
+}
+
+/**
+ * Who made the live Acceptance text, and when, from the db store's `card_events` snapshots.
+ * Returns `{actor, at}` or null when the edit is not found (file store, no matching event).
+ */
+export async function readAcceptanceEdit(store, taskId, liveText) {
+  const db = store?.db;
+  if (!db || typeof db.prepare !== "function") return null;
+  try {
+    const rows = db
+      .prepare("SELECT actor, created_at, body FROM card_events WHERE task_id = ? ORDER BY id DESC")
+      .all(taskId);
+    return findEdit(rows, liveText);
+  } catch {
+    return null;
+  }
+}
+
+/** Rows newest first. The edit is the oldest event of the trailing run that already has `liveText`. */
+export function findEdit(rows, liveText) {
+  let edit = null;
+  for (const row of rows) {
+    const section = findAcceptanceSection(row.body ?? "")?.text ?? "";
+    if (section !== liveText) return edit;
+    edit = { actor: row.actor, at: row.created_at };
+  }
+  return null;
+}
