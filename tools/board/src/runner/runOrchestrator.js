@@ -2053,14 +2053,10 @@ export class RunOrchestrator {
 
     // T-0504: merging develop can add a commit (clean, or resolved after a conflict). The card's
     // `commit` is the head of the branch on origin, so record the head as it is now.
-    if (prUrl && syncOutcome.ok) {
-      try {
-        const finalHead = await this.git.getHeadCommit({ worktreeDir });
-        if (finalHead && finalHead !== commit) await this._updateAndBroadcast(taskId, { commit: finalHead });
-      } catch (err) {
-        console.warn(`assembled-board: could not re-read the head of ${branch} for ${taskId}: ${err.message}`);
-      }
-    }
+    // Also when the sync reports a failure: the merge may have been pushed and only a later step
+    // (the log entry) failed, and then origin has moved on all the same.
+    let headFailure = null;
+    if (prUrl) headFailure = await this._recordFinalHead(taskId, worktreeDir, commit);
 
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir });
@@ -2068,7 +2064,13 @@ export class RunOrchestrator {
       // best-effort cleanup -- the branch is already pushed, review can proceed regardless
     }
 
+    if (syncOutcome.ok && headFailure) {
+      await this._blocked(taskId, headFailure);
+      return;
+    }
+
     if (!syncOutcome.ok) {
+      if (headFailure) syncOutcome = { ...syncOutcome, reason: `${syncOutcome.reason} (${headFailure})` };
       // The PR exists but the branch could not be brought in sync with develop -- surface it
       // explicitly rather than silently settling the card into review with a stale/conflicted
       // branch (see docs/design and the "many cards bounce back stale" motivation for this step).
@@ -2102,6 +2104,28 @@ export class RunOrchestrator {
   }
 
   /**
+   * T-0504: the card's `commit` is the head of the branch on origin. Reads the head and records it
+   * when it differs from `commit`; each of the two steps is tried at most three times in all.
+   * Returns null on success, or the reason to block the card with.
+   */
+  async _recordFinalHead(taskId, worktreeDir, commit) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const finalHead = await this.git.getHeadCommit({ worktreeDir });
+        if (finalHead && finalHead !== commit) await this._updateAndBroadcast(taskId, { commit: finalHead });
+        return null;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    return (
+      `could not record the head of the branch after the develop merge (${lastError.message}); ` +
+      `the card still shows commit ${commit}, but origin has moved on.`
+    );
+  }
+
+  /**
    * The approval-ledger step of a PASS (T-0313, narrowed by T-0504). See approvalLedgerRegen.js.
    *
    * - exempt branch (`LEDGER_REFRESH_BRANCH`): nothing is done.
@@ -2118,7 +2142,16 @@ export class RunOrchestrator {
   async _scopeApprovalLedger(taskId, worktreeDir, branch) {
     let classified;
     try {
-      await this.git.fetch({ worktreeDir });
+      // A short network problem must not cost a PASS: three tries, a short wait in between.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await this.git.fetch({ worktreeDir });
+          break;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+          await this.sleepFn(1000 * attempt);
+        }
+      }
       classified = await classifyBranchForLedger({
         git: this.git,
         worktreeDir,
@@ -2161,10 +2194,19 @@ export class RunOrchestrator {
    * stays as it is (`_preserveBranch` in the run's finally block).
    */
   async _refuseLedgerStep(taskId, task, worktreeDir, branch, reason) {
-    const live = await this.store.get(taskId);
+    // The hold comes first: nothing below may let `_preserveBranch` push the PR's branch. A card
+    // that cannot be read is treated as one with a PR -- a recovery branch too many does no harm.
+    this._recoveryHeld.add(taskId);
+    let hasPr = true;
+    try {
+      const live = await this.store.get(taskId);
+      hasPr = Boolean(live?.pr ?? task.pr);
+    } catch (err) {
+      console.error(`assembled-board: could not read ${taskId} to see whether it has a PR (${err.message}); treating it as having one`);
+    }
+    if (!hasPr) this._recoveryHeld.delete(taskId);
     let message = `PASS not pushed: ${reason}.`;
-    if (live?.pr ?? task.pr) {
-      this._recoveryHeld.add(taskId);
+    if (hasPr) {
       let recovery = null;
       try {
         const head = await this.git.getHeadCommit({ worktreeDir });
@@ -2177,7 +2219,12 @@ export class RunOrchestrator {
           ` ${branch} on origin was not moved.`;
       }
     }
-    await this._blocked(taskId, message);
+    try {
+      await this._blocked(taskId, message);
+    } catch (err) {
+      // The hold and the recovery push stand; the reason at least goes to the board's log.
+      console.error(`assembled-board: could not block ${taskId} (${err.message}). Reason: ${message}`);
+    }
   }
 
   /**

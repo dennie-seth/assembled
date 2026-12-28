@@ -465,14 +465,19 @@ export async function readFileAtRef({ worktreeDir, ref, filePath }) {
  * from its content at `ref`. A file missing on one side only counts as different (T-0504).
  */
 export async function fileDiffersFromRef({ worktreeDir, ref, filePath }) {
-  const atRef = await readFileAtRef({ worktreeDir, ref, filePath });
-  let current = null;
+  // Git's own content ids: `hash-object --path` applies the same line-ending and filter rules as
+  // `add`, so a checkout with other line endings is no change, and an untracked file is seen.
+  // A path missing at the ref (or in the worktree) is normal; every other git error rejects.
+  const { stdout: listing } = await git(["ls-tree", ref, "--", filePath], worktreeDir);
+  const idAtRef = listing.trim() ? (await git(["rev-parse", `${ref}:${filePath}`], worktreeDir)).stdout.trim() : null;
+  let idNow = null;
   try {
-    current = await fs.readFile(path.join(worktreeDir, filePath), "utf8");
+    await fs.lstat(path.join(worktreeDir, filePath));
+    idNow = (await git(["hash-object", `--path=${filePath}`, "--", filePath], worktreeDir)).stdout.trim();
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
-  return atRef !== current;
+  return idAtRef !== idNow;
 }
 
 /**
