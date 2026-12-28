@@ -5,7 +5,9 @@
  * API directly). Run natively here, this has full git and API access, so it can implement every
  * vetting rule for real instead of coin-flipping on a browser-JS fallback.
  *
- *   node tools/board/ops/vetAndReady.js            # dry run (default): writes nothing
+ *   node tools/board/ops/vetAndReady.js            # dry run (default): changes no card. It still runs
+ *                                                   # `git fetch --prune origin`, which updates and prunes
+ *                                                   # this checkout's remote-tracking refs
  *   node tools/board/ops/vetAndReady.js --apply     # PATCHes status: ready on the readied cards
  *
  * It only ever writes `status: "ready"` on vetted cards -- never launches a run, never merges,
@@ -151,15 +153,36 @@ export function makeGitCommitMessages({ repoRoot, baseBranch, execFileFn }) {
  * since the last fetch is seen and a deleted one is not. Any git failure throws, which the library
  * turns into a skip-as-uncertain.
  */
+export const FETCH_TIMEOUT_MS = 60000;
+
 export function makeGitBranchState({ repoRoot, baseBranch, execFileFn }) {
-  let fetched;
-  return async function gitBranchState(branch) {
-    fetched ??= execFileFn("git", ["-C", repoRoot, "fetch", "--prune", "origin"]);
-    await fetched;
+  let listing;
+  async function load() {
+    try {
+      await execFileFn("git", ["-C", repoRoot, "fetch", "--prune", "origin"], {
+        timeout: FETCH_TIMEOUT_MS,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+      });
+    } catch (err) {
+      if (err && (err.killed || err.code === "ETIMEDOUT" || err.signal === "SIGTERM")) {
+        throw new Error(`git fetch timed out after ${FETCH_TIMEOUT_MS / 1000} s`);
+      }
+      throw err;
+    }
     const { stdout } = await execFileFn("git", [
-      "-C", repoRoot, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`
+      "-C", repoRoot, "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin"
     ]);
-    const sha = String(stdout).trim().split("\n")[0];
+    const skip = new Set([baseBranch, "main", "HEAD"]);
+    const map = new Map();
+    for (const line of String(stdout).split("\n")) {
+      const m = /^(\S+) refs\/remotes\/origin\/(.+)$/.exec(line.trim());
+      if (m && !skip.has(m[2])) map.set(m[2], m[1]);
+    }
+    return map;
+  }
+  return async function gitBranchState(branch) {
+    listing ??= load();
+    const sha = (await listing).get(branch);
     if (!sha) return "absent";
     try {
       await execFileFn("git", ["-C", repoRoot, "merge-base", "--is-ancestor", sha, baseBranch]);
@@ -365,7 +388,7 @@ export async function runVetAndReady({
     appliedSummary = applied.summary;
     writeRefused = applied.writeRefused;
   } else {
-    appliedSummary = "Dry run (default) -- nothing was written. Pass --apply to PATCH status: ready on the readied cards above.";
+    appliedSummary = "Dry run (default) -- no card was changed. Pass --apply to PATCH status: ready on the readied cards above.";
   }
 
   const report = formatReport({ result, poller, timestamp, appliedSummary });

@@ -284,8 +284,6 @@ export function extractAcceptancePaths(body) {
   return [...paths];
 }
 
-const BRANCH_TOKEN_RE = /^(?:feature|art|release|hotfix|bugfix)\/[A-Za-z0-9._-]+$/;
-
 /** Whole-id matcher: `T-0480` matches `feature/T-0480` and `(T-0480)` but never `T-04801`. */
 function cardIdRe(id) {
   return new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
@@ -305,16 +303,24 @@ export function classifyCommitForCard(commit, id) {
   const subjectHit = idRe.test(subject);
   if (isRevert && (subjectHit || idRe.test(body))) return "revert";
   if (subjectHit) return "own";
-  const closing = new RegExp(`\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\b[^\\n.;]*?${idRe.source}`, "i");
-  return body.split(/\r?\n/).some((line) => closing.test(line)) ? "own" : "mention";
+  // The verb stands directly before the id (only "card" and/or "#" between) and is not negated.
+  const closing = new RegExp(`\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\s+(?:card\\s+)?#?${idRe.source}`, "gi");
+  const negated = /(?:\bnot|\bnever|n't)\s+(?:yet\s+)?$/i;
+  const own = body.split(/\r?\n/).some((line) => {
+    for (const m of line.matchAll(closing)) {
+      if (!negated.test(line.slice(0, m.index))) return true;
+    }
+    return false;
+  });
+  return own ? "own" : "mention";
 }
 
-/** Branch names the card's text puts in backticks, plus the card's own `feature/<id>`. */
+/** Every name the card's text puts in backticks (gitBranchState matches it against origin's whole branch list), plus the card's own `feature/<id>`. */
 export function extractNamedBranches(body, id) {
   const names = [];
   for (const [, token] of (body ?? "").matchAll(/`([^`\s]+)`/g)) {
     const name = token.replace(/^origin\//, "");
-    if (BRANCH_TOKEN_RE.test(name)) names.push(name);
+    if (name) names.push(name);
   }
   names.push(`feature/${id}`);
   return [...new Set(names)];
@@ -389,6 +395,14 @@ export async function mergedWorkCheck({ task, gitLogGrep, gitCommitMessages, git
     }
   }
 
+  if (reverts.length > 0) {
+    return {
+      ok: false,
+      reason: `uncertain -- a revert commit on develop names this card, so its merged state cannot be told mechanically`,
+      evidence: reverts.slice(0, 5).join(" | ")
+    };
+  }
+
   if (hits.length > 0) {
     return {
       ok: false,
@@ -397,14 +411,6 @@ export async function mergedWorkCheck({ task, gitLogGrep, gitCommitMessages, git
         .flatMap((h) => h.commits)
         .slice(0, 5)
         .join(" | ")
-    };
-  }
-
-  if (reverts.length > 0) {
-    return {
-      ok: false,
-      reason: `uncertain -- a revert commit on develop names this card, so its merged state cannot be told mechanically`,
-      evidence: reverts.slice(0, 5).join(" | ")
     };
   }
 

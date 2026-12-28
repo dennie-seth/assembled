@@ -254,7 +254,7 @@ describe("mergedWorkCheck: finished work waits for review", () => {
     });
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/uncertain/);
-    expect(result.reason).toContain("feature/T-0470-x");
+    expect(result.reason).toContain("could not check branch");
   });
 });
 
