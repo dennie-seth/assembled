@@ -409,3 +409,44 @@ describe("fix round 1 -- the address is read from the source and never requested
     expect(transport.calls).toEqual([metaUrl]);
   });
 });
+
+describe("fix round 2 -- MIT addresses", () => {
+  const BAD = [
+    "https://opensource.org/license/mit-0",
+    "https://opensource.org/license/apache-2-0",
+    "https://creativecommons.org/licenses/mit/4.0/",
+    "https://creativecommons.org/licenses/by/4.0/",
+    "https://www.opensource.org/license/apache-2-0"
+  ];
+  it.each(["blender-direct", "blender-training"])("refuses non-MIT addresses for MIT, purpose %s", (purpose) => {
+    for (const licenseUrl of BAD) {
+      expect(evaluateLicense("MIT", { purpose, licenseUrl }).accepted, licenseUrl).toBe(false);
+    }
+    expect(evaluateLicense("MIT", { purpose, licenseUrl: "https://www.opensource.org/licenses/MIT" }).accepted).toBe(true);
+    expect(evaluateLicense("MIT", { purpose, licenseUrl: "https://opensource.org/license/mit" }).accepted).toBe(true);
+  });
+  it.each(["blender-direct", "blender-training"])("fetch stops after the metadata call, purpose %s", async (purpose) => {
+    for (const license_url of BAD.slice(0, 3)) {
+      const dir = await makeTmpDir();
+      const transport = fakeTransport(openverseTable({ license: "MIT", license_url }));
+      await expect(
+        fetchReference({ sourceId: "openverse", assetId: "abc-123", quarantineDir: dir, transport, purpose })
+      ).rejects.toThrow(/rejected/);
+      expect(transport.calls).toEqual([OV_META]);
+    }
+  });
+});
+
+describe("fix round 2 -- a value that starts with -- is a missing value", () => {
+  it("--purpose --purpose=blender-training is a usage error", async () => {
+    const dir = await makeTmpDir();
+    const transport = fakeTransport(openverseTable({ license: "by", license_version: "4.0" }));
+    const code = await runCli(["fetch", "openverse", "abc-123", dir, "--purpose", "--purpose=blender-training"], {
+      transport,
+      err: () => {},
+      log: () => {}
+    });
+    expect(code).toBe(64);
+    expect(transport.calls).toEqual([]);
+  });
+});
