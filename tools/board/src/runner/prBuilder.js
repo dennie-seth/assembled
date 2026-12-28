@@ -1,3 +1,27 @@
+/**
+ * Swaps the board-written part of an existing PR description for `next` (a fresh buildPrBody
+ * result). The part runs from the line starting `## <id>: ` to the closing line
+ * `_Card <id> carries the full body, including its acceptance history._`; everything outside it
+ * stays byte for byte. Returns { ok: true, body } or { ok: false, reason } when either end is
+ * missing (T-0501).
+ */
+export function replaceBoardPart({ current, next, taskId }) {
+  const text = String(current ?? "");
+  const headingPrefix = `## ${taskId}: `;
+  let start = -1;
+  for (let i = text.indexOf(headingPrefix); i !== -1; i = text.indexOf(headingPrefix, i + 1)) {
+    if (i === 0 || text[i - 1] === "\n") {
+      start = i;
+      break;
+    }
+  }
+  if (start === -1) return { ok: false, reason: `no "${headingPrefix}" heading found` };
+  const closing = `_Card ${taskId} carries the full body, including its acceptance history._`;
+  const closeAt = text.indexOf(closing, start);
+  if (closeAt === -1) return { ok: false, reason: `no closing line "${closing}" found` };
+  return { ok: true, body: text.slice(0, start) + next + text.slice(closeAt + closing.length) };
+}
+
 /** PR title for a card: "T-XXXX: <card title>". */
 export function buildPrTitle({ task }) {
   return `${task.id}: ${task.title}`;
