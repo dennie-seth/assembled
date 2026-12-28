@@ -318,9 +318,39 @@ export async function commitAll({ worktreeDir, message, author }) {
   return true;
 }
 
-/** File paths changed relative to baseBranch (develop), for reviewer path-rule resolution. */
+/**
+ * The ref a card's changes are measured against (T-0508): `origin/<baseBranch>` when that
+ * remote-tracking ref exists, else `baseBranch` itself. The local `develop` can be older than
+ * origin's during a run (the board moves it, not the run), so it must not be the base.
+ */
+export async function resolveBaseRef({ worktreeDir, baseBranch = "develop" }) {
+  try {
+    await git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}`], worktreeDir);
+    return `origin/${baseBranch}`;
+  } catch {
+    return baseBranch;
+  }
+}
+
+/** Full SHA `ref` points at in the worktree's repository; rejects when it does not resolve. */
+export async function resolveRef({ worktreeDir, ref }) {
+  const { stdout } = await git(["rev-parse", "--verify", `${ref}^{commit}`], worktreeDir);
+  return stdout.trim();
+}
+
+/** File paths that differ between two commits (`from..to`, a two-dot diff). */
+export async function diffNamesBetween({ worktreeDir, from, to }) {
+  const { stdout } = await git(["diff", "--name-only", from, to], worktreeDir);
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** File paths changed relative to baseBranch (develop; its origin ref when there is one), for reviewer path-rule resolution. */
 export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
-  const { stdout } = await git(["diff", `${baseBranch}...HEAD`, "--name-only"], worktreeDir);
+  const base = await resolveBaseRef({ worktreeDir, baseBranch });
+  const { stdout } = await git(["diff", `${base}...HEAD`, "--name-only"], worktreeDir);
   return stdout
     .split("\n")
     .map((line) => line.trim())

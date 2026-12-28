@@ -214,7 +214,8 @@ export function buildReviewerPrompt({
   baseBranch = "develop",
   implementerAgent,
   taskStoreKind = "fs",
-  frozenAcceptance
+  frozenAcceptance,
+  developMerge
 }) {
   if (!task || typeof task.body !== "string") {
     throw new Error("buildReviewerPrompt requires a task with a body");
@@ -233,6 +234,13 @@ export function buildReviewerPrompt({
 
   for (const rule of rules) {
     sections.push(`## Rule: ${rule.name}\n\n${rule.body.trim()}`);
+  }
+
+  if (developMerge?.ref) {
+    // T-0508: the branch under review already contains develop, merged just before this review.
+    sections.push(
+      `## Base of this review\n\nThe orchestrator merged \`${developMerge.ref}\`${developMerge.commit ? ` (at \`${developMerge.commit}\`)` : ""} into this branch before your review started, so the code you test is the branch together with current develop -- the same combination a pull request is tested as. The card's own changes are \`git diff ${developMerge.ref}...HEAD\`; changes from develop are not the card's work. Do not FAIL the card for them, and do not judge the diff or the acceptance criteria by them. If the combination is red (a failure that only appears together with what develop brought in), that is a FAIL: say which develop change interacts with the card's work.`
+    );
   }
 
   const requiredVerification = buildRequiredVerificationSection(changedPaths, baseBranch, task);

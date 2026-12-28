@@ -13,6 +13,7 @@ import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesy
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
 import {
+  APPROVAL_LEDGER_RELATIVE_PATH,
   regenerateApprovalLedgerIfChanged,
   classifyBranchForLedger,
   restoreLedgerToMergeBase
@@ -462,6 +463,8 @@ export class RunOrchestrator {
     this._branchPushed = new Set();
     /** taskIds whose PR branch must not be pushed by the finally block: a refused ledger step sent the work to a recovery branch (T-0504). */
     this._recoveryHeld = new Set();
+    /** T-0508: taskId -> { head, developCommit } the reviewer last tested (memory only). */
+    this._reviewedStates = new Map();
     this.clearRunStateFn = clearRunStateFn;
     this.createCardFn = createCardFn;
     this.hostIssueRegistry = hostIssueRegistry;
@@ -923,6 +926,117 @@ export class RunOrchestrator {
     }
   }
 
+  /**
+   * T-0508: merges `origin/<base>` into the worktree just before the reviewer starts, with a normal
+   * merge and no push, so the reviewer tests the branch together with current develop.
+   *
+   * Returns `{ stop: true }` when the run was cancelled meanwhile (nothing further may start), else
+   * `{ contains, merged }`: `contains` is whether the branch now holds origin's develop (merged, or
+   * already level), `merged` whether a merge commit was made. Never throws and never blocks the
+   * card: a fetch failure, uncommitted changes or a conflict only skip the step, with a line in the
+   * run log, and the review goes on as before (after a PASS, `_syncBranchWithDevelop` resolves a
+   * conflict). A conflicting merge is aborted, so the worktree is as it was.
+   *
+   * The merge registers in `activeRuns` (no child process) so `cancelRun` waits for it to finish
+   * instead of removing the worktree under it.
+   */
+  async _mergeDevelopBeforeReview({ taskId, worktreeDir, runLog }) {
+    const g = this.git;
+    if (typeof g.fetch !== "function" || typeof g.mergeDevelop !== "function") return { contains: false, merged: false };
+    const skip = async (why) => {
+      await this._logFinalize(taskId, runLog, `merge before review skipped: ${why}; the review goes on without develop merged in.`);
+      return { contains: false, merged: false };
+    };
+    const entry = { phase: "merge-before-review", run: null, worktreeDir, cancelled: false };
+    let settle;
+    entry.settled = new Promise((resolve) => {
+      settle = resolve;
+    });
+    this.activeRuns.set(taskId, entry);
+    try {
+      if (await g.hasUncommittedChanges({ worktreeDir })) return await skip("the worktree still has uncommitted changes");
+      try {
+        await g.fetch({ worktreeDir });
+      } catch (err) {
+        return await skip(`git fetch failed: ${err.message}`);
+      }
+      if (entry.cancelled) return { stop: true };
+      let result;
+      try {
+        result = await g.mergeDevelop({ worktreeDir, baseBranch: this.baseBranch });
+      } catch (err) {
+        await this._abortMergeBestEffort(worktreeDir);
+        if (entry.cancelled) return { stop: true };
+        return await skip(`git merge failed: ${err.message}`);
+      }
+      if (result.conflicted) await this._abortMergeBestEffort(worktreeDir);
+      if (entry.cancelled) return { stop: true };
+      if (result.conflicted) {
+        await this._logFinalize(
+          taskId,
+          runLog,
+          `merge before review: origin/${this.baseBranch} conflicts in ${result.conflictedFiles.join(", ")}; merge aborted, worktree unchanged, the review goes on without develop merged in.`
+        );
+        return { contains: false, merged: false };
+      }
+      if (result.changed) await this._logFinalize(taskId, runLog, `merge before review: merged origin/${this.baseBranch} into the branch (not pushed).`);
+      return { contains: true, merged: Boolean(result.changed) };
+    } catch (err) {
+      await this._abortMergeBestEffort(worktreeDir);
+      return entry.cancelled ? { stop: true } : await skip(err.message);
+    } finally {
+      if (this.activeRuns.get(taskId) === entry) this.activeRuns.delete(taskId);
+      settle();
+    }
+  }
+
+  /**
+   * T-0508: the base ref the reviewer's prompt and cross-check use (`origin/<base>` when it exists),
+   * plus -- when the branch holds origin's develop -- the note for the prompt. Also remembers which
+   * head the reviewer is about to test, for the comment `_handlePass` may post.
+   */
+  async _noteReviewedState(taskId, worktreeDir, developStep) {
+    let baseRef = this.baseBranch;
+    let developMerge = null;
+    try {
+      if (typeof this.git.resolveBaseRef === "function") baseRef = await this.git.resolveBaseRef({ worktreeDir, baseBranch: this.baseBranch });
+      if (baseRef.startsWith("origin/") && typeof this.git.resolveRef === "function") {
+        const commit = await this.git.resolveRef({ worktreeDir, ref: baseRef });
+        if (developStep.contains) developMerge = { ref: baseRef, commit };
+        const head = await this.git.getHeadCommit({ worktreeDir });
+        this._reviewedStates.set(taskId, { head, developCommit: developStep.contains ? commit : null });
+      }
+    } catch {
+      // Instrumentation only: without it the prompt names no merged commit and no comment is posted.
+    }
+    return { baseRef, developMerge };
+  }
+
+  /**
+   * T-0508: after a PASS pushed a newer develop (clean or resolved), the text of the one comment
+   * saying only CI has tested that combination -- or null when there is nothing to say (the review
+   * state is unknown, or only the approval ledger came in, which T-0504 ended as a source of surprise).
+   */
+  async _untestedMergeComment(worktreeDir, reviewed, headBeforeSync) {
+    if (!reviewed || typeof this.git.diffNamesBetween !== "function" || typeof this.git.resolveRef !== "function") return null;
+    try {
+      const pushedHead = await this.git.getHeadCommit({ worktreeDir });
+      if (!pushedHead || pushedHead === headBeforeSync) return null;
+      const brought = await this.git.diffNamesBetween({ worktreeDir, from: headBeforeSync, to: pushedHead });
+      const ledger = APPROVAL_LEDGER_RELATIVE_PATH.split(path.sep).join("/");
+      if (brought.every((file) => file === ledger)) return null;
+      const developCommit = await this.git.resolveRef({ worktreeDir, ref: `origin/${this.baseBranch}` });
+      return (
+        `develop moved after the reviewer started. The reviewer tested \`${reviewed.head}\`` +
+        `${reviewed.developCommit ? ` (with origin/${this.baseBranch} at \`${reviewed.developCommit}\`)` : ""}; ` +
+        `the pushed head is \`${pushedHead}\`, which also contains origin/${this.baseBranch} at \`${developCommit}\`. ` +
+        `Only CI on the pull request has tested this combination.`
+      );
+    } catch {
+      return null;
+    }
+  }
+
   /** Runs one implementer+reviewer cycle. Returns `{stop: true}` once the card has already been left in a terminal state (crash/blocked/cancelled) -- the caller must not act further -- or `{stop: false, verdict}` for the caller to grade. */
   async _runAttempt(taskId, task, effectiveAgent, worktreeDir, branch, runLog, reused, attempt) {
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
@@ -999,6 +1113,10 @@ export class RunOrchestrator {
       await this._captureUncommittedImplementerWork(taskId, worktreeDir, runLog);
     }
 
+    // T-0508: the reviewer tests the branch together with current develop. Nothing is pushed here.
+    const developStep = await this._mergeDevelopBeforeReview({ taskId, worktreeDir, runLog });
+    if (developStep.stop) return { stop: true };
+
     const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch }).catch(() => []);
 
     if (changedPaths.length === 0) {
@@ -1017,12 +1135,16 @@ export class RunOrchestrator {
     const reviewerAgentDef = this.loadAgentDefFn("reviewer", { agentsDir: this.agentsDir });
     const reviewerRules = resolveRulesForPaths(changedPaths, this.loadRulesFn({ rulesDir: this.rulesDir }));
     const reviewerAllowedTools = this.resolveAllowedToolsFn("reviewer", { agentsDir: this.agentsDir });
+    // T-0508: the base is origin/develop (the local develop can be older), and the reviewer is told
+    // which develop commit is in the branch it tests; remembered for the note after the PASS.
+    const review = await this._noteReviewedState(taskId, worktreeDir, developStep);
     const reviewerPrompt = this.buildReviewerPromptFn({
       task,
       agentDef: reviewerAgentDef,
       rules: reviewerRules,
       changedPaths,
-      baseBranch: this.baseBranch,
+      baseBranch: review.baseRef,
+      ...(review.developMerge ? { developMerge: review.developMerge } : {}),
       // T-0409: which agent's actions the reviewer is auditing, and in which task-store mode --
       // structuralUnsatisfiability.js's classifier needs both to tell a genuinely unsatisfiable
       // acceptance item from an ordinary unmet one.
@@ -1073,7 +1195,7 @@ export class RunOrchestrator {
       events: reviewerResult.events,
       changedPaths,
       task,
-      baseBranch: this.baseBranch
+      baseBranch: review.baseRef
     });
     if (verdict.downgraded) {
       await this._logCrossCheck(taskId, runLog, verdict.notes);
@@ -1672,18 +1794,24 @@ export class RunOrchestrator {
       throw new Error(`No active run for ${taskId}`);
     }
     entry.cancelled = true;
-    const child = entry.run.child;
+    if (entry.run) {
+      const child = entry.run.child;
 
-    const exited = new Promise((resolve) => {
-      if (child.exitCode !== null && child.exitCode !== undefined) {
-        resolve();
-        return;
-      }
-      child.once("exit", () => resolve());
-    });
+      const exited = new Promise((resolve) => {
+        if (child.exitCode !== null && child.exitCode !== undefined) {
+          resolve();
+          return;
+        }
+        child.once("exit", () => resolve());
+      });
 
-    this.runner.kill(entry.run);
-    await exited;
+      this.runner.kill(entry.run);
+      await exited;
+    } else {
+      // T-0508: the merge before the review has no child process; wait until it has finished (or
+      // aborted itself) so the worktree is not removed from under a running git command.
+      await entry.settled;
+    }
 
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir: entry.worktreeDir });
@@ -2195,6 +2323,13 @@ export class RunOrchestrator {
     // Only when the merge was pushed: a local merge commit that never reached origin is not the head.
     if (prUrl && pushState.pushed) headFailure = await this._recordFinalHead(taskId, worktreeDir, commit);
 
+    // T-0508: develop moved after the reviewer started and the step above brought it in -- the
+    // combination pushed is one the reviewer has not tested. Said once on the card, below.
+    const reviewed = this._reviewedStates.get(taskId);
+    this._reviewedStates.delete(taskId);
+    const untestedComment =
+      prUrl && pushState.pushed ? await this._untestedMergeComment(worktreeDir, reviewed, commit) : null;
+
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir });
     } catch {
@@ -2223,6 +2358,14 @@ export class RunOrchestrator {
           `The PR (${prUrl ?? "n/a"}) is still open but its branch has unresolved conflicts against origin/${this.baseBranch} -- manual resolution required before this card can proceed to review.`
       );
       return;
+    }
+
+    if (untestedComment) {
+      try {
+        await this._appendComment(taskId, "assembled-board", untestedComment);
+      } catch (err) {
+        console.error(`Board: could not post the untested-merge comment for ${taskId}: ${err.message}`);
+      }
     }
 
     // Human direction-approval gate (approvalGate.js, docs/board-invariants.md AP-1/AP-3): a

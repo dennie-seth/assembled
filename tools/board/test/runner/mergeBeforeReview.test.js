@@ -150,6 +150,7 @@ function makeGit(overrides = {}) {
 }
 
 function makeOrchestrator({ store, git, runner, worktreesDir, logEvents = [], extra = {} }) {
+  const verdictArchive = [];
   return new RunOrchestrator({
     store,
     hub: { broadcast: vi.fn() },
@@ -178,8 +179,10 @@ function makeOrchestrator({ store, git, runner, worktreesDir, logEvents = [], ex
       close: vi.fn(async () => {})
     })),
     crossCheckVerdictFn: ({ verdict }) => verdict,
-    readVerdictEntriesFn: async () => [],
-    appendVerdictEntryFn: async () => {},
+    readVerdictEntriesFn: async () => verdictArchive,
+    appendVerdictEntryFn: async (_dir, _id, entry) => {
+      verdictArchive.push(entry);
+    },
     sleepFn: async () => {},
     writeRunStateFn: async () => {},
     clearRunStateFn: async () => {},
@@ -237,7 +240,7 @@ describe("T-0508: develop is merged in before the reviewer starts", () => {
       if (call.phase === "implementer") {
         if (call.n === 1) return implementerCommit()(call);
         // Second attempt: the implementer got the reason and fixes the combination.
-        expect(call.prompt).toContain("combination is red");
+        expect(call.prompt).toContain("BREAK present");
         return implementerCommit("FIXED", "fixed\n")(call);
       }
       const broken = await fs.access(path.join(call.worktreeDir, "BREAK")).then(() => true, () => false);
