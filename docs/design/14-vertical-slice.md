@@ -68,11 +68,11 @@ Escalating order, calmest at the base (`11` §1):
 
 **Mechanism:** environmental-logic type (`11` §6), distinct from Power Substation's light-chase. Archive drawers show faded wear-marks from repeated use — the correct opening order is read off which drawer faces are most worn, not an active light cue. Session-tier unlock (`10` §3), same as any puzzle gate.
 
-**Reward — Resonance Key (unique).** On solve, the room's Climax slot resolves (`11` §7): the highest-tier item currently hosted by the player's universe, guaranteed *if available* — unique if hosted, else rare, else empty.
+**Reward — Resonance Key (rare-tier key, DL-13).** On solve, the room's Climax slot resolves (`11` §7): the highest-tier item currently hosted by the player's universe, guaranteed *if available* — unique if hosted, else rare, else empty.
 
 **This is deliberate, not an oversight:** because the Resonance Key specifically is what opens Broadcast Deck's chain tear (§6), full progress through the archetype chain in one sitting depends on a unique currently being hosted — exactly the same social gate the exit condition itself rests on (`01` §5), just applied one level down. A solo playtester without network activity should use **T-0107** (debug grant) to guarantee a Resonance Key for deterministic testing; this is not a bug to fix, it's the pillar ("alone you endure; together you escape") working as intended.
 
-Using the Key at the tear sends it onward, same as any unique-keyed unlock (`10` §3, `07` §3 "use").
+Using the Key at the tear sends it onward, same as any item-keyed unlock (`10` §3, `07` §3 "use").
 
 ---
 
@@ -94,7 +94,7 @@ Using the Key at the tear sends it onward, same as any unique-keyed unlock (`10`
 
 | Item | Tier | Source | Notes |
 |---|---|---|---|
-| **Resonance Key** | Unique | Puzzle/Climax reward, Records Room | Opens Broadcast Deck's chain tear. Circulates onward after use. |
+| **Resonance Key** | Rare | Puzzle/Climax reward, Records Room | Opens Broadcast Deck's chain tear. Circulates onward after use. |
 | **Relay Fuse** | Common/Rare | Puzzle reward, Power Substation | Gates + rewards the climb. |
 | **Copper Coil** | Common | Spawn pool, Storage Cache | Optional-branch pickup. |
 | **Rusted Transit Pass** | Common | Spawn pool, Ground Relay | Flavor pickup, first thing a player can find. |
@@ -200,3 +200,4 @@ None — VS-1 through VS-4 all resolved. `14` is complete for the vertical-slice
 | 2026-08-03 | v4: **Climax made its own declared tag** (`signal_tower.climax`, co-located with `records_room`/`music_cue`), per `16` §1 — was previously an informal role description, not a lookup-able anchor | Claude, rev. @DennieSeth |
 | 2026-08-03 | v5: **Archetype-chain redesign.** Records Room switched from item-locked to **puzzle-locked** (resolves the entry circularity); its Climax reward renamed **Resonance Key**, which now opens Broadcast Deck's tear — reclassified as a **chain tear** to Hospital (`19`), not a foreign pocket. Dead Frequency Room and the foreign Watcher relocated to Long Descent (`20`) as the run's terminal pocket tear. Signal Tower now 7 rooms (was 8). Power Substation's gate made an explicit object (D). Scope note added (H) clarifying exit/multiplayer systems are deliberately untested solo. Raised by @DennieSeth against a full-playthrough review | Claude, rev. @DennieSeth |
 | 2026-08-18 | **DL-18 (T-0193): §10 sensor parameters updated from side-on blockout measurement.** Top-down estimates voided: "90° cone angle" (sensor is 1-D, no angle) and "~4 s pass, ~2 s pause" (measured: 3 s/direction, 0 s pause, 6 s cycle). Sound walk radius narrowed from "~1–2 tiles" to confirmed 1.5 tiles. M4 finding noted: no safe crossing from cover pillar to door in the physical-patrol model — Power Substation needs a mid-zone alcove or fixed-sweep Watcher redesign. | Claude, rev. pending |
+| 2026-12-28 | **T-0493: Resonance Key is a rare-tier chain-tear key** (DL-13; §5 reward line, §7 item table), not unique. Climax room and its resolution rule (DL-17) unchanged. Open question for @DennieSeth in the run summary: §5's "deliberate, not an oversight" paragraph still says the chain depends on a unique being hosted | Claude, rev. pending |

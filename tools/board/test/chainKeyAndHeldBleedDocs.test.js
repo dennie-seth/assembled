@@ -22,15 +22,21 @@ describe("chain-tear key is rare-tier", () => {
   for (const name of CHAIN_DOCS) {
     describe(name, () => {
       const text = read("docs", "design", name);
+      // Changelog rows are history; only the body has to carry the current rule.
+      const body = text
+        .split("\n")
+        .filter((l) => !/^\| \d{4}-\d{2}-\d{2} \|/.test(l))
+        .join("\n");
       it("says a chain tear needs a held rare-tier item and cites DL-13", () => {
         expect(text).toMatch(/rare-tier/);
         expect(text).toMatch(/DL-13/);
       });
       it("no longer says a chain tear is unique-keyed", () => {
-        expect(text).not.toMatch(/chain tears?,? unlocked with a held unique/i);
-        expect(text).not.toMatch(/A held unique — same/);
-        expect(text).not.toMatch(/unique-keyed (unlock|first-cross)/i);
-        expect(text).not.toMatch(/A held \*\*Release Order\*\*[^\n]*\bunique\b/);
+        expect(body).not.toMatch(/chain tears?,? unlocked with a held unique/i);
+        expect(body).not.toMatch(/a held unique — same/i);
+        expect(body).not.toMatch(/unique-keyed (unlock|first-cross)/i);
+        expect(body).not.toMatch(/\((Resonance Key|Release Order|key),? ?\)?unique/i);
+        expect(body).not.toMatch(/\*\*(Resonance Key|Release Order)\*\* \| Unique/);
       });
       it("has a T-0493 changelog row", () => {
         expect(text).toMatch(/^\| 2026-12-28 \|[^\n]*T-0493/m);
@@ -57,7 +63,7 @@ describe("held items bleed in 60-75 minutes", () => {
 
   it("07 says 60–75 min in the timer table and the unique note, citing DL-20", () => {
     expect(items).toMatch(/\| \*\*Held\*\* \|[^\n]*\*\*60–75 min\*\*/);
-    expect(items).toMatch(/A 60–75 min timer makes holding several/);
+    expect(items).toMatch(/A 60–75 min timer \(DL-20\) makes holding several/);
     expect(items).toMatch(/DL-20/);
     expect(items).not.toMatch(/\*\*60–90 min\*\*/);
     expect(items).not.toMatch(/A 60–90 min timer/);
@@ -77,7 +83,8 @@ describe("client/tear_node.gd comments", () => {
   const comments = src
     .split("\n")
     .filter((l) => l.trimStart().startsWith("##"))
-    .join("\n");
+    .join("\n")
+    .replace(/req_unique/g, ""); // the parameter name stays; only the prose changes
 
   it("call the key a rare-tier item", () => {
     expect(comments).toMatch(/rare-tier/);
