@@ -541,6 +541,27 @@ Check the last run with `systemctl --user status board-vet-and-ready.service`,
 `journalctl --user -u board-vet-and-ready.service`, or by reading
 `~/.local/state/board-vet-and-ready/latest.md` directly.
 
+## Quiet hours (T-0485)
+
+The board starts no agent work between 00:00 and 10:00 Europe/Budapest (see
+`docs/board-invariants.md` RUN-6). This is in-process, not a timer: no systemd
+unit changes.
+
+- **The 01:00 `board-vet-and-ready` job stays at 01:00.** It calls no model and
+  only sets cards to `ready`. The cards it readies wait for the first auto-launch
+  tick after 10:00.
+- **Change or disable the window** with `BOARD_QUIET_HOURS` in the board
+  service's environment (the systemd drop-in): `00:00-10:00` is the default,
+  `HH:MM-HH:MM` sets another window (it may cross midnight), `off` disables it.
+  A malformed value logs one warning and uses the default, never "no quiet
+  hours". Restart the board service after changing it.
+- **See it:** `GET /api/poller` shows `lastResult.reason` (for example
+  `quiet hours until 2026-12-28 10:00 Europe/Budapest`); the journal has the same
+  line, plus a line per card skipped because its first attempt would end past
+  midnight.
+- **The Run button is exempt.** A person pressed it, so a manual run is neither
+  refused nor stopped; it logs that it is running in quiet hours.
+
 ## Scheduled approval-ledger export (T-0434)
 
 ### The incident
@@ -549,7 +570,10 @@ Check the last run with `systemctl --user status board-vet-and-ready.service`,
 `checkApprovalProvenanceDrift.js` falls back to in CI, where `tasks/*.md`
 stops at T-0365 and the live DB is unreachable. It was regenerated only by
 hand, or incidentally by `approvalLedgerRegen.js` inside `_handlePass` --
-and that regeneration runs only on a PASS, writes into THAT card's own
+and that regeneration runs only on a PASS of a provenance branch (T-0504: an
+ordinary PR gets its ledger restored to the merge-base version instead, so two
+PRs never conflict in the file; develop's copy is kept current only by this
+timer and by merged provenance PRs, so it can be some hours old), writes into THAT card's own
 worktree, and (correctly, for its own purpose) skips the write whenever the
 regenerated `cards` are byte-identical to what's committed, so an unrelated
 PR never carries a `generated_at`-only diff. A quiet stretch on `develop`

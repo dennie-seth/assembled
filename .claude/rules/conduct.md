@@ -23,11 +23,12 @@ files add to this, they never relax it.
 - **git-flow.** One branch per task, cut from `develop`:
   `feature/T-NNNN-short-slug`. Work happens in the card's own worktree. A PR
   targets `develop`, never `main` directly. See `docs/branching.md`.
-- **An agent never merges and never moves a card to `done`.** `review` is
-  the terminal state automation can reach — a human is the only actor that
-  advances `review` -> `done`. This holds for every implementer agent and
-  for the `reviewer` agent alike; a PASS verdict moves a card to `review`,
-  not `done`.
+- **A working agent never merges and never moves a card to `done`.** `review`
+  is the last state a run can reach: a PASS verdict moves a card to `review`,
+  not `done`. This holds for every implementer agent and for the `reviewer`
+  agent alike. The board moves the card to `done` itself once its PR has merged
+  into `develop`. A card with `requires_approval` stays in `review` even then,
+  until `docs/board-invariants.md` §10 is satisfied.
 - **Provenance for every generated asset.** Any asset produced by the
   `assets` or `audio` agent gets an `ASSET_PROVENANCE.md` entry before the
   card can leave `in-progress`. No exceptions, no "will backfill later." The
@@ -62,9 +63,9 @@ files add to this, they never relax it.
   `assets/src/keyart/**` — a mechanical backstop for exactly the
   misclassification this repo has already seen (below).
 - **A card with `requires_approval: true` in its frontmatter parks; you never
-  approve it.** Its deliverable is a *direction* — concept art, a style or
-  reference sheet — and it is finished only when a human has looked at the
-  artifact and said yes. Produce the artifact, commit it, attach it to the
+  approve it.** Its deliverable is usually *art direction*, as defined in
+  `docs/board-invariants.md` §10, and it is finished only when a human has
+  looked at the artifact and said yes. Produce the artifact, commit it, attach it to the
   card, and stop. Do **not** write an approval record anywhere (no
   `approved_by`/`approved_at` on the card, no approval entry in
   `docs/decision-log.md` or `ASSET_PROVENANCE.md`), do not mark the card done,
@@ -75,6 +76,10 @@ files add to this, they never relax it.
   it yourself is refused (`docs/board-invariants.md` §10) — but the reason not
   to try is that the human verdict is the whole point of the card, not that
   the board happens to stop you.
+  One exception, and never yours as the agent doing the work: on a card that is
+  not art direction, the gate may be removed after Claude and Codex have both
+  agreed in writing, by the steps in `docs/board-invariants.md` §10. Art
+  direction stays with @DennieSeth.
 - **Attach every produced deliverable to its card — not just to the repo.**
   A file committed to the repo is invisible to the board's own attachment
   pipeline (the card's Attachments list, the asset-export stager, Drive

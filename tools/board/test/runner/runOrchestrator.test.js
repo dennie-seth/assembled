@@ -15,6 +15,7 @@ import {
 } from "../../src/runner/runOrchestrator.js";
 import { crossCheckVerdict } from "../../src/runner/verdictCrossCheck.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -156,6 +157,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
@@ -1277,7 +1279,7 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
     expect(buildPromptFn).toHaveBeenCalledWith(expect.objectContaining({ continuing: false }));
   });
 
-  it("force-pushes (force: true) on PASS when the run continued an existing (reused) branch", async () => {
+  it("pushes plainly (no force) on PASS when the run continued an existing (reused) branch", async () => {
     const store = makeStore([baseTask({ status: "review" })]);
     const git = makeGit({ addWorktree: vi.fn(async () => ({ reused: true })) });
     const runner = makeRunner();
@@ -1293,8 +1295,7 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     expect(git.push).toHaveBeenCalledWith({
       worktreeDir: "/repo/worktrees/T-0001",
-      branch: "feature/T-0001",
-      force: true
+      branch: "feature/T-0001"
     });
   });
 
@@ -1412,7 +1413,7 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
     expect(finalTask.status).toBe("review");
   });
 
-  it("force-pushes on PASS when a blocked re-run continued an existing (reused) branch", async () => {
+  it("pushes plainly (no force) on PASS when a blocked re-run continued an existing (reused) branch", async () => {
     const store = makeStore([baseTask({ status: "blocked" })]);
     const git = makeGit({ addWorktree: vi.fn(async () => ({ reused: true })) });
     const runner = makeRunner();
@@ -1428,8 +1429,7 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     expect(git.push).toHaveBeenCalledWith({
       worktreeDir: "/repo/worktrees/T-0001",
-      branch: "feature/T-0001",
-      force: true
+      branch: "feature/T-0001"
     });
   });
 
@@ -1878,7 +1878,9 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     await driveToPass(runner);
     await runPromise;
 
-    expect(git.fetch).not.toHaveBeenCalled();
+    // T-0504: the one fetch is the approval-ledger step's (it needs a fresh origin/develop to find
+    // the merge base); the develop-sync step itself never ran.
+    expect(git.fetch).toHaveBeenCalledTimes(1);
     expect(git.mergeDevelop).not.toHaveBeenCalled();
   });
 
@@ -2111,7 +2113,7 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     await runPromise;
 
     for (const call of git.push.mock.calls) {
-      expect(call[0].force).not.toBe(true);
+      expect(call[0]).not.toHaveProperty("force");
     }
   });
 });

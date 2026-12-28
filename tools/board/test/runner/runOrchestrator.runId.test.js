@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 /**
  * T-0396: the board threads its own run id (the same id `createRunLog` derives for
  * `tasks/.runs/<id>.jsonl`) through to (a) the spawned child's `BOARD_RUN_ID` env var, via
@@ -94,6 +95,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["assets/src/concept/sheet.png"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),

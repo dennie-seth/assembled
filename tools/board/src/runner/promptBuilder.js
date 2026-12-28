@@ -14,7 +14,7 @@ This card already has a branch with prior work committed to it. You are resuming
 
 1. Inspect what's already on the branch -- read the diff against the base branch and the existing tests to understand the current state before changing anything.
 2. Read the "## Prior validation history (digest)" section below if present (a summary of prior verdicts -- the full text of each is archived, not repeated here), and the "## Human comments on this card" section if present -- they describe what's still wrong or what changed.
-3. Fix the specific issues raised. Add or adjust failing tests first for any new behavior the fix requires, then implement to green.
+3. Fix the specific issues raised. Add or adjust failing tests first for any new behavior the fix requires, then implement to green. **Add new commits only:** if this branch is on origin, never amend, rebase or force-push it -- history already on origin is published and a reviewer may have read it. The board pushes plainly and stops the card if published history was rewritten.
 4. **Commit the fix now, before you self-verify.** \`git add -A && git commit\` right after the fix is written — do not wait until after self-verification to do this. Self-verification (next step) can eat many turns chasing an unrelated tool/permission/environment issue; if that happens with the fix still uncommitted, the real, working code you wrote is at risk of being lost, and the reviewer will FAIL the card on "implementation not committed" even though the work is done. Commit first, then verify.
 5. Self-verify — run the verify skill for your subsystem (tests + lint + build). If self-verify surfaces a further fix, make it and commit that too.
 6. **Before you stop: run \`git status --porcelain\` and confirm it is empty.** If anything is uncommitted or untracked, commit it now — this is not optional and it is your last chance to do it. An implementer run that ends with uncommitted changes has not finished the task, regardless of how much of the acceptance criteria the code satisfies: the reviewer only ever sees committed history, and uncommitted work is invisible to it and effectively unreviewed.
@@ -77,15 +77,11 @@ export function resolveRulesForTask(task, rules = []) {
 
 /** Converts a rule's glob pattern ("tools/**", "server/**") into a RegExp matching literal file paths. */
 function globToRegExp(pattern) {
-  const PLACEHOLDER = " DOUBLESTAR ";
+  // "**/" matches zero or more whole folders, so "a/**/b" also matches "a/b".
   const escaped = pattern
-    .split("**")
-    .join(PLACEHOLDER)
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .split("*")
-    .join("[^/]*")
-    .split(PLACEHOLDER)
-    .join(".*");
+    .split("**/")
+    .map((part) => part.split("**").map((seg) => seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").split("*").join("[^/]*")).join(".*"))
+    .join("(?:.*/)?");
   return new RegExp(`^${escaped}$`);
 }
 

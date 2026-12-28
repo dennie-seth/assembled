@@ -28,7 +28,8 @@ Load `.claude/rules/cpp.md`, `.claude/rules/godot.md`, and
 - GDExtension C++ follows the same `cpp.md` rules as `server/`: RAII,
   clang-format, SOLID/DRY, getters/setters, Doxygen.
 - GDScript: tabs, typed GDScript everywhere, signals over polling.
-- gdUnit4 for tests, TDD non-negotiable — test file before implementation.
+- Tests are scripts in `client/tests/`, run by headless Godot. TDD
+  non-negotiable — test file before implementation.
 - `shared/` template tables are the single source of truth for note
   rendering — never hardcode a template string in a scene or script.
 - Client must stay playable with the server unreachable (offline/degraded
@@ -37,10 +38,10 @@ Load `.claude/rules/cpp.md`, `.claude/rules/godot.md`, and
 
 ## Workflow
 
-Follow the `tdd` skill: think through the design, write failing gdUnit4
-tests and commit them, implement to green and commit that immediately
+Follow the `tdd` skill: think through the design, write failing test
+scripts and commit them, implement to green and commit that immediately
 (before self-verify — see the `tdd` skill's commit step), self-verify with
-the `verify` skill (gdUnit4 + `godot --headless` export sanity + build),
+the `verify` skill (headless test scripts + `godot --headless` export sanity + build),
 then stop once `git status --porcelain` is empty. Always run a `client/tests/*.gd`
 test file under `timeout 600` (`cd client && timeout 600 godot --headless
 --script tests/<file>.gd`), never bare — a test script that never calls
