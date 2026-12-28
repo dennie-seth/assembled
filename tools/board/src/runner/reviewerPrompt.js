@@ -61,7 +61,12 @@ function buildRequiredVerificationSection(changedPaths, baseBranch, task) {
   const hasGodotRoute = routes.some((route) => route.id.startsWith("client-godot-verify:"));
   const hasGateReportRoute = routes.some((route) => route.id === "gate-report-pointer");
 
+  const hasBoardRoute = routes.some((route) => route.id === "board-suite");
+
   let enforcement = `Actually execute every command above yourself with Bash -- do not read the diff and infer whether tests would pass. A check you did not run is a FAIL, not an unverified pass.`;
+  if (hasBoardRoute) {
+    enforcement += ` Run the board suite command exactly as given: \`--maxWorkers=4\` keeps a busy PC from overloading the suite's time-sensitive tests, and it is still the whole suite. Give this command a limit of ten minutes (Bash \`timeout\` of 600000 ms), because the usual two minutes can be too short for the suite plus lint on a busy PC. A test that fails in this run is a failure: name it in your verdict. Do not repeat the full run with other settings (more workers, a filter, a retry, a longer test timeout) until it is green.`;
+  }
   if (hasPythonRoute) {
     enforcement += ` A python-verify step you did not run is a FAIL ("tests unverified, no venv" is not a passing verdict), not an unverified pass; report the real \`pytest\`/\`ruff\` output, including any failures, in your notes.`;
   }
