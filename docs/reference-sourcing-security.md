@@ -106,7 +106,12 @@ read from that specific asset's own metadata (via each source's
   because the record has no place for it. A Creative Commons address of another
   kind, or for an MIT picture, is refused; an address on any other host never
   supplies a version and, for a Creative Commons licence, is refused. No address at
-  all is fine if the version comes from the name or the version field.
+  all is fine if the version comes from the name or the version field, and a missing
+  version field is fine when the name or the address supplies the version. On
+  `opensource.org` and `www.opensource.org` only the MIT addresses are accepted; every
+  other path is refused. A Creative Commons address is refused for MIT whatever kind
+  it names, and a kind Creative Commons does not have (`/licenses/mit/4.0/`) is an
+  unknown form.
 - The command line takes `--purpose <value>` or `--purpose=<value>` once, on
   `fetch` only. Any other `--` option, a repeated `--purpose`, `--purpose` on
   `search`, or an extra argument is a usage error (exit 64) before any request.

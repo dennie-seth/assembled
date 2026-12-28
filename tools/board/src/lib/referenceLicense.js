@@ -82,9 +82,9 @@ function parseLicenseAddress(licenseUrl) {
   if (u.protocol !== "http:" && u.protocol !== "https:") return { ok: false, reason: "licence address is not http(s)" };
   if (u.username || u.password || u.port) return { ok: false, reason: "licence address has credentials or a port" };
   if (CC_HOSTS.has(u.hostname)) {
-    let m = /^\/licenses\/([a-z-]+)\/(\d+\.\d+)(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.exec(u.pathname);
+    let m = /^\/licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd)\/(\d+\.\d+)(?:\/(?:(?:deed|legalcode)(?:\.[a-z_-]+)?)?)?$/.exec(u.pathname);
     if (m) return { ok: true, host: "cc", kind: m[1], version: m[2] };
-    m = /^\/licenses\/([a-z-]+)\/(\d+\.\d+)\/([a-z]{2,3})(?:\/|$)/.exec(u.pathname);
+    m = /^\/licenses\/(by|by-sa|by-nc|by-nd|by-nc-sa|by-nc-nd)\/(\d+\.\d+)\/([a-z]{2,3})(?:\/|$)/.exec(u.pathname);
     if (m) {
       return { ok: false, reason: `licence address has a country part (${m[3]}); the record has no place for it` };
     }
@@ -93,8 +93,9 @@ function parseLicenseAddress(licenseUrl) {
     }
     return { ok: false, reason: "licence address is a Creative Commons address in an unknown form" };
   }
-  if (u.hostname === "opensource.org" && /^\/licen[sc]es?\/mit\/?$/i.test(u.pathname)) {
-    return { ok: true, host: "osi", kind: "mit", version: null };
+  if (u.hostname === "opensource.org" || u.hostname === "www.opensource.org") {
+    if (/^\/licen[sc]es?\/mit\/?$/i.test(u.pathname)) return { ok: true, host: "osi", kind: "mit", version: null };
+    return { ok: false, reason: "licence address is an opensource.org address that is not the MIT licence" };
   }
   return { ok: true, host: "other", kind: null, version: null };
 }
@@ -117,6 +118,7 @@ function evaluateForPurpose(rawLicense, version, purpose, licenseUrl) {
     if (addr.host === "other") {
       return kind === "mit" ? null : `licence address is not on creativecommons.org (licence ${kind})`;
     }
+    if (kind === "mit" && addr.host === "cc") return "licence address is a Creative Commons address for an MIT licence";
     if (addr.kind !== kind) return `licence address says ${addr.kind}, the licence says ${kind}`;
     return null;
   };

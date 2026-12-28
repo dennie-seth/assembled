@@ -59,7 +59,7 @@ function extractPurpose(argv) {
       if (seen) return { args, usageError: "--purpose given more than once" };
       seen = true;
       if (a === "--purpose") {
-        if (i + 1 >= argv.length) return { args, usageError: "--purpose needs a value" };
+        if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) return { args, usageError: "--purpose needs a value" };
         i += 1;
         purpose = argv[i];
       } else {
