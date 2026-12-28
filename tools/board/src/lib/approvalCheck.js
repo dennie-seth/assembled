@@ -137,16 +137,37 @@ export async function checkApproval({
   }
 
   const entry = findLedgerEntry(ledger, taskId);
-  const ageMs = ledger ? ledgerAgeMs(ledger, now) : Infinity;
-  // A date in the future would otherwise count as fresh forever. Ask the board instead, as the
-  // other two ledger age checks do.
-  const isFresh = ageMs >= 0 && ageMs <= freshnessBudgetMs;
 
   let res;
   try {
-    res = await fetchFn(`${boardBaseUrl}/api/tasks/${taskId}/approval`, { signal: AbortSignal.timeout(timeoutMs) });
+    // redirect: "manual" -- a redirect must never carry the question to some other address.
+    res = await fetchFn(`${boardBaseUrl}/api/tasks/${taskId}/approval`, {
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: "manual"
+    });
   } catch (err) {
+    // Age is measured now, after the request has failed, not before it started. A future-dated
+    // ledger (negative age) is never fresh.
+    const ageMs = ledger ? ledgerAgeMs(ledger, now) : Infinity;
+    const isFresh = ageMs >= 0 && ageMs <= freshnessBudgetMs;
     const verdict = unreachableVerdict({ taskId, entry, isFresh, ledger, ageMs, err });
+    logRefusal(verdict, log);
+    return verdict;
+  }
+
+  const ageMs = ledger ? ledgerAgeMs(ledger, now) : Infinity;
+
+  if (res.status >= 300 && res.status < 400) {
+    const verdict = verdictFor({
+      taskId,
+      requiresApproval: true,
+      approved: false,
+      source: "board-error",
+      generatedAt: ledger?.generated_at ?? null,
+      ageMs: ledger ? ageMs : null,
+      verified: false,
+      reason: `the live board answered with a redirect (${res.status}), which is not followed -- cannot verify, failing closed`
+    });
     logRefusal(verdict, log);
     return verdict;
   }
@@ -187,7 +208,7 @@ export async function checkApproval({
   } catch {
     // Handled below, together with a body that parses but is not a verdict.
   }
-  if (typeof body?.requiresApproval !== "boolean" || typeof body.approved !== "boolean") {
+  if (typeof body?.requiresApproval !== "boolean" || typeof body.approved !== "boolean" || body.taskId !== taskId) {
     const verdict = verdictFor({
       taskId,
       requiresApproval: true,
