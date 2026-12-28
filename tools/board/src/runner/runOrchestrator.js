@@ -2036,9 +2036,10 @@ export class RunOrchestrator {
     // call (T-0243's actual failure) -- so it can only ever downgrade the PASS state just
     // persisted above, never discard it by escaping this method uncaught.
     let syncOutcome;
+    const pushState = { pushed: false }; // set as soon as the develop merge has reached origin
     try {
       syncOutcome = prUrl
-        ? await this._syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog })
+        ? await this._syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog, pushState })
         : { ok: true };
     } catch (err) {
       await this._abortMergeBestEffort(worktreeDir);
@@ -2056,7 +2057,8 @@ export class RunOrchestrator {
     // Also when the sync reports a failure: the merge may have been pushed and only a later step
     // (the log entry) failed, and then origin has moved on all the same.
     let headFailure = null;
-    if (prUrl) headFailure = await this._recordFinalHead(taskId, worktreeDir, commit);
+    // Only when the merge was pushed: a local merge commit that never reached origin is not the head.
+    if (prUrl && pushState.pushed) headFailure = await this._recordFinalHead(taskId, worktreeDir, commit);
 
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir });
@@ -2297,7 +2299,7 @@ export class RunOrchestrator {
    * commit step and `_openPullRequest` already take -- only a genuine, detected conflict (or a
    * failure to resolve one) is a reason to hold the card back.
    */
-  async _syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog }) {
+  async _syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog, pushState = {} }) {
     let mergeResult;
     try {
       await this.git.fetch({ worktreeDir });
@@ -2317,6 +2319,7 @@ export class RunOrchestrator {
       } catch (err) {
         return { ok: false, reason: `merged origin/${this.baseBranch} cleanly but push failed: ${err.message}` };
       }
+      pushState.pushed = true;
       await this._logFinalize(taskId, runLog, `Merged origin/${this.baseBranch} into ${branch} (clean) and pushed.`);
       return { ok: true };
     }
@@ -2406,6 +2409,7 @@ export class RunOrchestrator {
     } catch (err) {
       return { ok: false, reason: `merge conflicts resolved but push failed: ${err.message}` };
     }
+    pushState.pushed = true;
     await this._logFinalize(taskId, runLog, `Resolved merge conflicts against origin/${this.baseBranch} and pushed.`);
     return { ok: true };
   }
