@@ -474,6 +474,32 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 
 ---
 
+## 14. The reviewer tests the branch together with current develop (T-0508)
+
+Order of a run attempt: the implementer commits, then the run fetches and merges `origin/develop`
+into the card's worktree with a normal merge (nothing is pushed), then the changed files are
+listed, then the reviewer starts. A PASS therefore means the same as a green pull request. If the
+combination is red, that is an ordinary FAIL and the normal retry follows in the same run.
+
+- The card's own changes are measured against `origin/develop` (file list, the reviewer's prompt
+  and the verdict cross-check), never the local `develop`, which may be older. The prompt names the
+  base and the merged commit and says that changes from develop are not the card's work. The local
+  `develop` is never moved during a run. With no `origin/develop` ref, everything is as before.
+- A conflict, a failed fetch or uncommitted changes in the worktree do not stop the review: the
+  merge is skipped or aborted (the worktree is as before), the run log says why, and the review
+  goes on. After a PASS, `_syncBranchWithDevelop` resolves a conflict as it always did. A branch
+  already level with develop gets no merge commit. A card with no changes of its own is still
+  blocked. A cancel during the merge waits for it, leaves no merge in progress and starts no reviewer.
+- **When develop moves during the review**, the run does not start over: the step after the PASS
+  brings the newer develop in, and the card gets one comment naming the head the reviewer tested,
+  the pushed head and the develop commit, saying that only CI has tested that combination (no
+  comment when only `tools/board/approval-ledger.json` came in). The card still goes to `review`.
+- **CI on the final head stays the last word.** The orchestrator runs no tests itself.
+
+Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |
