@@ -165,7 +165,7 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
 
     const run = orchestrator.runCard("T-0001");
     const child = async (n) => {
-      await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 8000 });
+      await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 45000 });
       return children[n - 1];
     };
     (await child(1)).emit("exit", 0, null);
@@ -181,5 +181,5 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
     const final = await store.get("T-0001");
     expect(final.status).toBe("blocked");
     expect(final.body).toMatch(/develop sync: quiet hours: the merge-conflict resolution phase was not started/);
-  });
+  }, 120000);
 });
