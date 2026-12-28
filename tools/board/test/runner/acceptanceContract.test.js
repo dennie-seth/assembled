@@ -94,6 +94,58 @@ describe("findAcceptanceSection", () => {
     expect(parseFrozenCriteria(section.text).map((c) => c.text)).toEqual(["one", "two", "three"]);
   });
 
+  describe("indentation counted in columns (CommonMark top-level blocks)", () => {
+    const items = (section) => parseFrozenCriteria(section.text).map((c) => c.text);
+
+    it("a fence indented by four spaces or a tab does not close a real block", () => {
+      for (const indented of ["    ```", "\t```"]) {
+        const body = ["## Context", "", "```md", indented, "## Acceptance", "- [ ] fake", "```", "", ACCEPTANCE_V1].join("\n");
+        const section = findAcceptanceSection(body);
+        expect(section.text).toBe(ACCEPTANCE_V1);
+        expect(items(section)).toEqual(["first item that wraps", "second item", "edge item"]);
+      }
+    });
+
+    it("a single line of three backticks indented by four spaces opens nothing", () => {
+      const body = ["## Context", "", "    ```", "", ACCEPTANCE_V1].join("\n");
+      expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+    });
+
+    it("a space and a tab make four columns, so that heading is not a heading", () => {
+      const body = ["## Context", "", " \t## Acceptance", "- [ ] fake", "", ACCEPTANCE_V1].join("\n");
+      expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+    });
+
+    it("a heading indented by three spaces is still a heading", () => {
+      expect(findAcceptanceSection("   ## Acceptance\n- [ ] x\n").text).toBe("   ## Acceptance\n- [ ] x");
+    });
+
+    it("four backticks are not closed by three; tildes do not close backticks; backticks plus a word close nothing", () => {
+      for (const closer of ["```", "~~~~", "````x"]) {
+        const body = ["````", closer, "## Acceptance", "- [ ] fake", "````", "", ACCEPTANCE_V1].join("\n");
+        expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+      }
+    });
+
+    it("a closing line indented by three spaces, or with a tab after it, closes the block", () => {
+      for (const closer of ["   ```", "```\t"]) {
+        const body = ["```", "x", closer, "", ACCEPTANCE_V1].join("\n");
+        expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+      }
+    });
+
+    it("an unclosed block inside the section is reported", () => {
+      const body = ["## Acceptance", "", "- [ ] one", "```", "- [ ] two"].join("\n");
+      expect(findAcceptanceSection(body).unclosedFence).toBe(true);
+      expect(findAcceptanceSection(cardBody()).unclosedFence).toBeFalsy();
+    });
+
+    it("Windows line endings give the same section", () => {
+      const body = cardBody().replace(/\n/g, "\r\n");
+      expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
+    });
+  });
+
   it("ends the section at the next real heading", () => {
     const section = findAcceptanceSection(cardBody());
     expect(section.text).not.toContain("History");
@@ -614,6 +666,16 @@ describe("T-0449 through the orchestrator", () => {
     const live = await h.store.get("T-0449");
     expect(live.status).toBe("blocked");
     expect(live.body).toMatch(/no Acceptance section could be frozen/i);
+  });
+
+  it("blocks the card, with a reason and no implementer, when a code block in the section is never closed", async () => {
+    const body = cardBody("## Acceptance\n\n- [ ] one\n```\n- [ ] swallowed", "\n");
+    const h = makeHarness({ task: baseTask({ status: "blocked", body }), worktreesDir, script: [] });
+    await h.orchestrator.runCard("T-0449");
+    expect(h.runner.start).not.toHaveBeenCalled();
+    const live = await h.store.get("T-0449");
+    expect(live.status).toBe("blocked");
+    expect(live.body).toMatch(/never closed/i);
   });
 
   it("stops before the implementer when the log entry for an edit cannot be written", async () => {
