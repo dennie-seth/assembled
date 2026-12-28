@@ -3,6 +3,7 @@ import { resolveVerifyRoutes, resolveDeliverableRoute } from "./verifyRouter.js"
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { PRE_REGISTRATION_HEADING, FINDING_HEADING } from "../lib/preRegisteredFinding.js";
 import { DELIVERABLE_HEADING } from "../lib/deliverableCheck.js";
+import { parseFrozenCriteria } from "./acceptanceFreeze.js";
 import { classifyAcceptanceItems } from "./structuralUnsatisfiability.js";
 
 const VERDICT_FOOTER = `## Verdict output format — REQUIRED
@@ -96,8 +97,14 @@ function buildRequiredVerificationSection(changedPaths, baseBranch, task) {
  * at all is itself a FAIL rather than a silently-skipped check, since an
  * un-auditable card can never be verified.
  */
-function buildAcceptanceCriteriaSection(task) {
-  const criteria = parseAcceptanceCriteria(task.body);
+function criteriaFor(task, frozenAcceptance) {
+  return typeof frozenAcceptance === "string"
+    ? parseFrozenCriteria(frozenAcceptance)
+    : parseAcceptanceCriteria(task.body);
+}
+
+function buildAcceptanceCriteriaSection(task, frozenAcceptance) {
+  const criteria = criteriaFor(task, frozenAcceptance);
   const distrust =
     `Green tests and a clean lint/build are evidence the check discipline was followed -- they are not evidence any specific acceptance criterion below was met. **"Green tests" is not the same claim as "acceptance met."** A criterion can be unmet even when every required verification above passed.\n\n` +
     `Distrust a test that mocks away the very side effect a criterion requires -- e.g. a test that mocks \`urllib\`/\`requests\`/an HTTP client so no real network call, file write, or upload ever happens. A green suite built entirely on such mocks proves the code *could* satisfy the criterion under the right conditions, not that it *did*; find independent evidence the effect actually occurred, not just that the code path which would cause it has test coverage.`;
@@ -109,7 +116,7 @@ function buildAcceptanceCriteriaSection(task) {
     );
   }
 
-  const lines = criteria.map((c, i) => `${i + 1}. ${c.text}`).join("\n");
+  const lines = criteria.map((c, i) => `${i + 1}. ${escapeTaskBody(c.text)}`).join("\n");
   return (
     `## Acceptance criteria -- verify each one explicitly\n\n` +
     `This card's body lists ${criteria.length} acceptance ${criteria.length === 1 ? "criterion" : "criteria"} below. For EACH one, state explicitly whether it is met and cite concrete evidence -- a command you ran, a file you inspected, output you saw -- not "should work" or "the code looks correct." Any one criterion you cannot confirm, or confirm is false, is a FAIL for the whole card; do not average partial credit across criteria.\n\n${distrust}\n\n${lines}`
@@ -130,8 +137,8 @@ function buildAcceptanceCriteriaSection(task) {
  * outstanding, attributed to whoever can actually satisfy it, and the reviewer still must state
  * that in its verdict notes.
  */
-function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskStoreKind }) {
-  const items = parseAcceptanceCriteria(task.body);
+function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskStoreKind, frozenAcceptance }) {
+  const items = criteriaFor(task, frozenAcceptance);
   const classified = classifyAcceptanceItems(items, { agentName: implementerAgent, taskStoreKind }).filter(
     (i) => i.classification !== null
   );
@@ -140,7 +147,7 @@ function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskSt
   }
 
   const lines = classified.map(
-    (i, idx) => `${idx + 1}. "${i.text}" -- ${i.classification.reason}. Owner: ${i.classification.owner}.`
+    (i, idx) => `${idx + 1}. "${escapeTaskBody(i.text)}" -- ${i.classification.reason}. Owner: ${i.classification.owner}.`
   );
 
   const allImpossible = classified.length === items.length;
@@ -206,7 +213,8 @@ export function buildReviewerPrompt({
   changedPaths = [],
   baseBranch = "develop",
   implementerAgent,
-  taskStoreKind = "fs"
+  taskStoreKind = "fs",
+  frozenAcceptance
 }) {
   if (!task || typeof task.body !== "string") {
     throw new Error("buildReviewerPrompt requires a task with a body");
@@ -232,11 +240,12 @@ export function buildReviewerPrompt({
     sections.push(requiredVerification);
   }
 
-  sections.push(buildAcceptanceCriteriaSection(task));
+  sections.push(buildAcceptanceCriteriaSection(task, frozenAcceptance));
 
   const structuralSection = buildStructuralUnsatisfiabilitySection(task, {
     implementerAgent: effectiveImplementerAgent,
-    taskStoreKind
+    taskStoreKind,
+    frozenAcceptance
   });
   if (structuralSection) {
     sections.push(structuralSection);
