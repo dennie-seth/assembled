@@ -133,9 +133,10 @@ describe("before and after on the five cards from 2026-12-27", () => {
     it(`${id}: the old any-mention rule skipped it; the own-work rule does not`, async () => {
       const commits = FIXTURE[id];
       expect(commits.length).toBeGreaterThan(0);
-      // Before: any commit message mentioning the id was a hit.
-      const before = await mergedWorkCheck({ task: task(id), gitLogGrep: async (t) => (t === id ? commits.map((c) => c.subject) : []) });
-      expect(before.ok).toBe(false);
+      // Before: `git log --grep=<id>` found these commits (id anywhere in the message), and any
+      // such hit was a skip.
+      const mentionsId = new RegExp(`${id}(?!\\d)`);
+      expect(commits.every((c) => mentionsId.test(`${c.subject}\n${c.body}`))).toBe(true);
       // After: classified by subject / closing body line.
       const after = await mergedWorkCheck({ task: task(id), gitLogGrep: none, gitCommitMessages: async () => commits });
       expect(after.ok).toBe(true);
@@ -239,7 +240,7 @@ describe("git helpers against temporary repositories", () => {
     return { work };
   }
 
-  it("makeGitCommitMessages returns subject and body, whole-card-id matches only", async () => {
+  it("makeGitCommitMessages returns subject and body per commit", async () => {
     const { work } = await makeRepos();
     const get = makeGitCommitMessages({ repoRoot: work, baseBranch: "develop", execFileFn });
     const msgs = await get("T-0480");
@@ -247,7 +248,6 @@ describe("git helpers against temporary repositories", () => {
     expect(msgs[0].body).toContain("Closes T-0481");
     const own = await get("T-0482");
     expect(classifyCommitForCard(own[0], "T-0482")).toBe("own");
-    expect(await get("T-048")).toEqual([]);
   });
 
   it("makeGitBranchState reports absent, merged and unmerged", async () => {

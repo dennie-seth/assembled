@@ -208,6 +208,27 @@ access, so it implements every vetting rule for real:
    this corpus today), or skip-as-uncertain. See `src/lib/vetAndReady.js`'s
    `mergedWorkCheck` for the documented limit of what a mechanical check can
    safely claim beyond this.
+
+   Two refinements (T-0487), both in `mergedWorkCheck`:
+
+   - **A mention is not a match.** A develop commit counts as the card's own
+     work only if the whole card number is in its subject line
+     (`T-0480: ...`, `... (T-0480)`, `Merge pull request #470 from
+     dennie-seth/feature/T-0480`), or a body line says it closes, implements
+     or completes that card. A plan document or ledger update that only names
+     the number in its body is ignored. `T-0480` never matches `T-04801`; a
+     subject naming several cards counts for each. A revert commit naming the
+     card is not merged work, and the card is skipped as uncertain. The
+     path rule is unchanged: no acceptance path is still uncertain, and a
+     path with history on develop is still a skip.
+   - **Waiting work is caught.** Every backtick-quoted branch name in the
+     card's text (`feature/`, `art/`, `release/`, `hotfix/`, `bugfix/`), plus
+     the card's own `feature/<card id>`, is looked up on `origin` after a
+     `git fetch --prune origin`. A branch that exists there and is not merged
+     into the base branch skips the card with "finished work waits for review
+     on `<branch>`". A branch gone from `origin`, or already merged, is
+     ignored. If git fails or a branch cannot be checked, the card is skipped
+     as uncertain.
 3. The card's body carries none of a fixed set of superseding/held marker
    rules (`HELD`, `RE-SCOPED`/`RESCOPED`, `SUPERSEDED`, "This section
    governs", "stop and report"/"stop-and-report", a `## Finding` heading),

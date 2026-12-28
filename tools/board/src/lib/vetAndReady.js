@@ -284,6 +284,42 @@ export function extractAcceptancePaths(body) {
   return [...paths];
 }
 
+const BRANCH_TOKEN_RE = /^(?:feature|art|release|hotfix|bugfix)\/[A-Za-z0-9._-]+$/;
+
+/** Whole-id matcher: `T-0480` matches `feature/T-0480` and `(T-0480)` but never `T-04801`. */
+function cardIdRe(id) {
+  return new RegExp(`(?<![\\w-])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\d)`);
+}
+
+/**
+ * T-0487: is this develop commit the card's OWN work? `own` when the card id is in the subject
+ * (`T-0480: ...`, `... (T-0480)`, `Merge pull request #470 from x/feature/T-0480`), or a body
+ * line says it closes/implements/completes the card. `revert` when a revert commit names it.
+ * Anything else -- a plan document or ledger update that only mentions the id -- is `mention`.
+ */
+export function classifyCommitForCard(commit, id) {
+  const idRe = cardIdRe(id);
+  const subject = commit.subject ?? "";
+  const body = commit.body ?? "";
+  const isRevert = /^(?:[0-9a-f]{7,40}\s+)?revert\b/i.test(subject);
+  const subjectHit = idRe.test(subject);
+  if (isRevert && (subjectHit || idRe.test(body))) return "revert";
+  if (subjectHit) return "own";
+  const closing = new RegExp(`\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\b[^\\n.;]*?${idRe.source}`, "i");
+  return body.split(/\r?\n/).some((line) => closing.test(line)) ? "own" : "mention";
+}
+
+/** Branch names the card's text puts in backticks, plus the card's own `feature/<id>`. */
+export function extractNamedBranches(body, id) {
+  const names = [];
+  for (const [, token] of (body ?? "").matchAll(/`([^`\s]+)`/g)) {
+    const name = token.replace(/^origin\//, "");
+    if (BRANCH_TOKEN_RE.test(name)) names.push(name);
+  }
+  names.push(`feature/${id}`);
+  return [...new Set(names)];
+}
+
 /**
  * Rule 2: not already satisfied by merged work. Checks the base branch (`develop`) two ways,
  * both via the single injected `gitLogGrep(term)` (see `tools/board/ops/vetAndReady.js`'s
@@ -317,23 +353,39 @@ export function extractAcceptancePaths(body) {
  * absent id-grep -- this returns skip-as-uncertain instead, unless the id-grep itself hit (which
  * still means "possibly already satisfied", handled the same as before).
  */
-export async function mergedWorkCheck({ task, gitLogGrep }) {
+export async function mergedWorkCheck({ task, gitLogGrep, gitCommitMessages, gitBranchState }) {
   const paths = extractAcceptancePaths(task.body);
-  const candidates = [
-    { term: task.id, label: `card id ${task.id}` },
-    ...paths.map((p) => ({ term: p, label: `acceptance path \`${p}\`` }))
-  ];
 
   const hits = [];
-  for (const candidate of candidates) {
+  const reverts = [];
+
+  // T-0487: a commit that merely MENTIONS the card id is not the card's own work. Only a commit
+  // whose subject carries the id, or whose body says it closes/implements/completes the card,
+  // counts; a revert naming the card is neither merged nor clear, so it is uncertain.
+  try {
+    const messages = gitCommitMessages
+      ? await gitCommitMessages(task.id)
+      : ((await gitLogGrep(task.id)) ?? []).map((line) => ({ subject: line, body: "" }));
+    const own = [];
+    for (const message of messages ?? []) {
+      const kind = classifyCommitForCard(message, task.id);
+      if (kind === "own") own.push(message.subject);
+      else if (kind === "revert") reverts.push(message.subject);
+    }
+    if (own.length > 0) hits.push({ label: `card id ${task.id}`, commits: own });
+  } catch (err) {
+    return { ok: false, reason: `could not verify merged-work status (git check failed): ${err.message}`, evidence: "" };
+  }
+
+  for (const p of paths) {
     let result;
     try {
-      result = await gitLogGrep(candidate.term);
+      result = await gitLogGrep(p);
     } catch (err) {
       return { ok: false, reason: `could not verify merged-work status (git check failed): ${err.message}`, evidence: "" };
     }
     if (result && result.length > 0) {
-      hits.push({ ...candidate, commits: result });
+      hits.push({ label: `acceptance path \`${p}\``, commits: result });
     }
   }
 
@@ -346,6 +398,36 @@ export async function mergedWorkCheck({ task, gitLogGrep }) {
         .slice(0, 5)
         .join(" | ")
     };
+  }
+
+  if (reverts.length > 0) {
+    return {
+      ok: false,
+      reason: `uncertain -- a revert commit on develop names this card, so its merged state cannot be told mechanically`,
+      evidence: reverts.slice(0, 5).join(" | ")
+    };
+  }
+
+  if (gitBranchState) {
+    for (const branch of extractNamedBranches(task.body, task.id)) {
+      let state;
+      try {
+        state = await gitBranchState(branch);
+      } catch (err) {
+        return {
+          ok: false,
+          reason: `uncertain -- could not check branch \`${branch}\` on origin: ${err.message}`,
+          evidence: ""
+        };
+      }
+      if (state === "unmerged") {
+        return {
+          ok: false,
+          reason: `finished work waits for review on \`${branch}\` (on origin, not merged into the base branch)`,
+          evidence: branch
+        };
+      }
+    }
   }
 
   if (paths.length === 0) {
@@ -411,7 +493,7 @@ async function computeAcceptanceFlags(task) {
  * cards were readied, which were skipped, the rule that decided each, and the evidence behind it.
  * Never mutates `tasks`. Deterministic: both lists are sorted by numeric card id.
  */
-export async function vetAndReady({ tasks, gitLogGrep, cap = READY_CAP }) {
+export async function vetAndReady({ tasks, gitLogGrep, gitCommitMessages, gitBranchState, cap = READY_CAP }) {
   // Codex review 2026-09-18, finding 4: the per-run cap is a hard ceiling -- a caller (config
   // parsing, a future direct caller of this library function) can lower it, never raise it above
   // READY_CAP. Enforced here, at the selection boundary itself, so this guarantee holds no
@@ -450,7 +532,7 @@ export async function vetAndReady({ tasks, gitLogGrep, cap = READY_CAP }) {
 
   const passRule2 = [];
   for (const task of passRule3) {
-    const check = await mergedWorkCheck({ task, gitLogGrep });
+    const check = await mergedWorkCheck({ task, gitLogGrep, gitCommitMessages, gitBranchState });
     if (check.ok) passRule2.push(task);
     else await skip(task, "2-merged", check);
   }

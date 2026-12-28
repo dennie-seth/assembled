@@ -125,6 +125,53 @@ export function makeGitLogGrep({ repoRoot, baseBranch, execFileFn }) {
 }
 
 /**
+ * T-0487: the full messages (subject + body) of base-branch commits whose message matches the card
+ * id, so `classifyCommitForCard` can tell the card's own work from a bare mention. The `--grep`
+ * is a loose prefilter (`T-0480` also hits `T-04801`); the whole-id decision is the library's.
+ */
+export function makeGitCommitMessages({ repoRoot, baseBranch, execFileFn }) {
+  return async function gitCommitMessages(id) {
+    const { stdout } = await execFileFn("git", [
+      "-C", repoRoot, "log", baseBranch, "-i", `--grep=${id}`, "--format=%s%x1f%b%x1e"
+    ]);
+    return String(stdout)
+      .split("\x1e")
+      .map((record) => record.replace(/^\n/, ""))
+      .filter((record) => record.trim())
+      .map((record) => {
+        const [subject, body = ""] = record.split("\x1f");
+        return { subject: subject.trim(), body: body.trim() };
+      });
+  };
+}
+
+/**
+ * T-0487: `absent` | `merged` | `unmerged` for one branch on `origin` relative to the base branch.
+ * Refreshes the remote-tracking refs once per run (`git fetch --prune origin`) so a branch pushed
+ * since the last fetch is seen and a deleted one is not. Any git failure throws, which the library
+ * turns into a skip-as-uncertain.
+ */
+export function makeGitBranchState({ repoRoot, baseBranch, execFileFn }) {
+  let fetched;
+  return async function gitBranchState(branch) {
+    fetched ??= execFileFn("git", ["-C", repoRoot, "fetch", "--prune", "origin"]);
+    await fetched;
+    const { stdout } = await execFileFn("git", [
+      "-C", repoRoot, "for-each-ref", "--format=%(objectname)", `refs/remotes/origin/${branch}`
+    ]);
+    const sha = String(stdout).trim().split("\n")[0];
+    if (!sha) return "absent";
+    try {
+      await execFileFn("git", ["-C", repoRoot, "merge-base", "--is-ancestor", sha, baseBranch]);
+      return "merged";
+    } catch (err) {
+      if (err && err.code === 1) return "unmerged";
+      throw err;
+    }
+  };
+}
+
+/**
  * Builds the `X-Board-Expected-Fields` payload from a freshly-observed task snapshot: every field
  * this job's own rules vet, so the server-side write is conditioned on the WHOLE fingerprint --
  * never status alone. `body` is fingerprinted via `hashBody` rather than sent literally: a card
@@ -307,7 +354,9 @@ export async function runVetAndReady({
 
   const poller = await fetchPollerState({ baseUrl: config.baseUrl, fetchImpl });
   const gitLogGrep = makeGitLogGrep({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
-  const result = await vetAndReady({ tasks, gitLogGrep, cap: config.cap });
+  const gitCommitMessages = makeGitCommitMessages({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
+  const gitBranchState = makeGitBranchState({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
+  const result = await vetAndReady({ tasks, gitLogGrep, gitCommitMessages, gitBranchState, cap: config.cap });
 
   let appliedSummary;
   let writeRefused = false;
