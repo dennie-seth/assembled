@@ -141,6 +141,21 @@ describe("findAcceptanceSection", () => {
       expect(findAcceptanceSection(cardBody()).unclosedFence).toBeFalsy();
     });
 
+    it("an unclosed block in a later section does not count, and the section is the same", () => {
+      const body = cardBody(ACCEPTANCE_V1, "\n\n## History\n\n```\nnever closed\n");
+      const found = findAcceptanceSection(body);
+      expect(found.unclosedFence).toBe(false);
+      expect(found.text).toBe(ACCEPTANCE_V1);
+      expect(freezeAcceptance(body).unclosedFence).toBe(false);
+    });
+
+    it("an unclosed block on the last line of the section is reported, with or without blank lines after", () => {
+      const lastLine = "## Acceptance\n\n- [ ] one\n```";
+      expect(findAcceptanceSection(lastLine).unclosedFence).toBe(true);
+      expect(findAcceptanceSection(`${lastLine}\n\n\n`).unclosedFence).toBe(true);
+      expect(findAcceptanceSection(`${lastLine}\n\n## History\n\nx`).unclosedFence).toBe(true);
+    });
+
     it("Windows line endings give the same section", () => {
       const body = cardBody().replace(/\n/g, "\r\n");
       expect(findAcceptanceSection(body).text).toBe(ACCEPTANCE_V1);
@@ -685,6 +700,19 @@ describe("T-0449 through the orchestrator", () => {
     const live = await h.store.get("T-0449");
     expect(live.status).toBe("blocked");
     expect(live.body).toMatch(/never closed/i);
+  });
+
+  it("an unclosed block under a later heading does not block the card", async () => {
+    const body = cardBody(ACCEPTANCE_V1, "\n\n## History\n\n```\nnever closed\n");
+    const h = makeHarness({
+      task: baseTask({ status: "blocked", body }),
+      worktreesDir,
+      script: [{}, { text: verdictBlock("PASS", "ok") }]
+    });
+    await h.orchestrator.runCard("T-0449");
+    expect(h.runner.start).toHaveBeenCalled();
+    expect(h.prompts[1]).toContain("1. first item that wraps");
+    expect((await h.store.get("T-0449")).body).not.toMatch(/never closed\./i);
   });
 
   it("stops before the implementer when the log entry for an edit cannot be written", async () => {
