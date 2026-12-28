@@ -574,6 +574,19 @@ describe("T-0504 round 2: the recorded commit is corrected or the card blocks", 
     expect(after.commit).toBe(await originHead("T-0100"));
   });
 
+  it("keeps the pushed head when the push after a clean merge fails", async () => {
+    const store = makeStore([card("T-0001"), card("T-0100")]);
+    const wt = await startBranch("T-0100");
+    await commitOnDevelop("other.txt", "other\n", "develop moved");
+    let pushes = 0;
+    const gitImpl = { ...baseGit, push: async (a) => { if (++pushes > 1) throw new Error("origin down"); return baseGit.push(a); } };
+    const orch = makeOrchestrator({ store, gitImpl, pr });
+    const after = await pass(orch, store, "T-0100", wt);
+    expect(pushes).toBeGreaterThan(1);
+    expect(after.status).toBe("blocked");
+    expect(after.commit).toBe(await originHead("T-0100"));
+  });
+
   it("is corrected after a conflict that the stand-in agent resolves and commits", async () => {
     const store = makeStore([card("T-0001"), card("T-0100")]);
     const wt = await startBranch("T-0100", { "shared.txt": "branch\n" });
