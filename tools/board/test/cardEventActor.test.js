@@ -64,7 +64,7 @@ afterEach(async () => {
 
 const hdr = (actor) => ({ "Content-Type": "application/json", ...(actor === undefined ? {} : { "X-Board-Actor": actor }) });
 
-async function create(actor = "Alice", overrides = {}) {
+async function create(actor, overrides = {}) {
   const res = await fetch(`${baseUrl}/api/tasks`, {
     method: "POST",
     headers: hdr(actor),

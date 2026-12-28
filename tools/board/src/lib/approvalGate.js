@@ -241,6 +241,32 @@ export function actorFromHeaders(headers = {}) {
   return trimmed.length > 0 ? trimmed : UNKNOWN_ACTOR;
 }
 
+/** Longest name written to `card_events.actor`. */
+export const RECORDED_ACTOR_MAX_LENGTH = 100;
+/** Names the board uses for itself; a request that sends one is recorded as `unknown`. */
+const BOARD_OWN_ACTOR_NAMES = Object.freeze(new Set(["system", "importer"]));
+
+/**
+ * T-0507: the name written to `card_events.actor` for a request. Self-reported -- anyone who
+ * can reach the board can send any name -- so it only helps to follow what happened. It is never
+ * an input to a decision and never resolves to the configured operator.
+ *
+ * One usable name, trimmed and otherwise as sent, cut to 100 characters. A missing or blank
+ * header, `unknown`, several names, and the board's own `system`/`importer` (any case) are all
+ * recorded as `unknown`: a request must not pass for the board itself.
+ */
+export function recordedActorFromHeaders(headers = {}) {
+  const raw = headers[ACTOR_HEADER];
+  const joined = Array.isArray(raw) ? raw.join(",") : raw;
+  if (typeof joined !== "string") return UNKNOWN_ACTOR;
+  const parts = joined.split(",").map((part) => part.trim());
+  if (parts.length !== 1) return UNKNOWN_ACTOR;
+  const [name] = parts;
+  const lower = name.toLowerCase();
+  if (name.length === 0 || lower === UNKNOWN_ACTOR || BOARD_OWN_ACTOR_NAMES.has(lower)) return UNKNOWN_ACTOR;
+  return name.slice(0, RECORDED_ACTOR_MAX_LENGTH);
+}
+
 /**
  * Does `text` carry an approval marker? See `APPROVAL_MARKERS` for why only the first
  * non-empty line counts.
