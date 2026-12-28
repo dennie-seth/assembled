@@ -242,6 +242,15 @@ describe("findExistingPrRest", () => {
   });
 });
 
+describe("findExistingPrRest method (T-0501)", () => {
+  it("reads with --method GET instead of letting -f turn the call into a POST", async () => {
+    await fs.writeFile(path.join(stateDir, "rest-list-result.json"), "[]");
+    await findExistingPrRest({ worktreeDir: tmpDir, branch: "feature/T-0200" });
+    const args = await fs.readFile(path.join(stateDir, "last-rest-list-args"), "utf8");
+    expect(args).toContain("api\n--method\nGET\nrepos/{owner}/{repo}/pulls");
+  });
+});
+
 describe("createPr", () => {
   it("creates a PR and returns its URL", async () => {
     const url = await createPr({
