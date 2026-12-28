@@ -1,0 +1,72 @@
+{
+  "T-0362": [
+    {
+      "sha": "66774559",
+      "subject": "docs(T-0384): FIX ROUND 4 -- document the two write-safety fixes, refresh the live dry run",
+      "body": "Documents both P2 fixes from the FIX ROUND 4 fix commit (comparing each\ncandidate's fresh re-fetch against its ORIGINAL vetted snapshot via\nfindChangedVettedFields, and enforcing dependency status inside the atomic\nwrite via the new X-Board-Require-Dependencies-Satisfied header/\nrequireDependenciesSatisfied store option) in the write-safety section this\nREADME already carries.\n\nCodex's vetting-probe.mjs for this round is mirrored at\n/home/dennieseth/codex-2026-09-19/, which is outside this worktree and\nconfirmed unreachable from this sandbox (a hard filesystem boundary -- `ls`\non it is blocked, not merely denied by a permission prompt). Per the card's\nown fallback, the four new real-HTTP-server + real-DbTaskStore regressions\nin test/ops/vetAndReady.test.js stand in for it and are named here.\n\nRe-ran the live dry run against 127.0.0.1:4173 on the FIX ROUND 4 head and\nreplaced the stale evidence block: 3 eligible cards (T-0362, T-0371, T-0372),\nall skipped for the same reasons as before (T-0362's unmet T-0338 dependency,\nT-0371/T-0372's HELD markers) -- T-0385 has since left backlog. Confirmed via\nGET /api/tasks/<id> on each that nothing was written; git status --porcelain\nwas unchanged throughout. FIX ROUND 4's two fixes only bite at write time,\nand a dry run never reaches one, so this table is unaffected by them.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "d30179ba",
+      "subject": "docs(board): refresh the live dry-run evidence and document the AC10 fix (T-0384)",
+      "body": "Re-run node ops/vetAndReady.js (no --apply) against the live board now\nthat it's reachable, and replace the stale \"board unreachable\" note with\nthe real decision table: T-0371/T-0372 now correctly skip on their HELD\nmarkers (finding 1's own fix), T-0362 is unchanged (unmet T-0338\ndependency), and T-0385 -- a card that didn't exist when the earlier\ntable was captured -- skips on rule 2-merged. Confirmed via GET\n/api/tasks/<id> that every listed card still reads its pre-run status.\n\nAlso documents the AC10 mergedWorkCheck fix and the acceptance-section\nregex bug it surfaced, and clarifies that Codex's original cap-override\nprobe (a path-less prose body) now correctly skips at rule 2 before ever\nreaching the cap step -- re-verified separately with a checkable-path\nfixture that the cap itself still clamps to 4.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "78465fb4",
+      "subject": "docs(T-0361): document the real per-part reference, its limit, and the recalibrated table",
+      "body": "Rewrites \"The spatial / part-aware identity check\" for the 2026-09-17 Codex\nfix: what was wrong with the binary-rig-silhouette reference, the fix\n(compare against a real reference frame, this sheet's own frame 0), and its\ndocumented anchor-frame limit (a defect present identically in every frame\nincluding frame 0 is invisible -- the degenerate single-frame case is not a\nlive gap in practice, since every committed fixture has 8 frames and a\nsingle-frame sheet still fails character_motion_fidelity's own pose-fidelity\nfloor).\n\nDocuments the two new committed proof fixtures (positive_controls/\nmulti_color_identity, part_identity_negative_controls/swapped_limb_colors)\nand why the swap fixture lives outside negative_controls/ rather than as a\n7th entry in that suite's own exact-value-pinned calibration table.\n\nRecalibrates the six named controls' part_identity_range under the new\ndesign (no PIL-rasterization dependency, unlike pose_fidelity_range) --\nswapped_limbs now also fails character_part_identity, an accurate emergent\nresult satisfying the acceptance item's second branch. Records that\nPART_IDENTITY_HISTOGRAM_CAP (0.40) is unchanged, with the new, thinner\nmargin for T-0362 to look at.\n\nAdds a note confirming the committed assets/final tree still exits 0: no\nsheet there currently declares a higher-cap motion_class, so the new\nreference is not exercised against real committed art yet.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "fe411c2d",
+      "subject": "docs(T-0361): calibration table for the six negative controls + open blockers",
+      "body": "Records, per control, the measured pose-fidelity/identity-stability/\npart-identity ranges vs. threshold and which check catches it (numbers from\nthe committed generator script's own arithmetic, mirroring asset_gate.art/\ncharacter exactly by construction). No threshold value from T-0340 is\nchanged; PART_IDENTITY_HISTOGRAM_CAP is a new, separate, still-provisional\nconstant -- T-0362 freezes real numbers against an approved walk.\n\nDocuments two blockers this session could not close, each with a\nhost-action-request: (1) the session-13 rescue -- this worktree's filesystem\nsandbox has no access to /mnt/f/... or the sibling worktrees/T-0259, so the\ntwo files named in the card's own \"PRESERVED COPY\" section could not be\ncopied in; (2) no live Python execution was available to this session (the\ninfra persona's Bash grant is node/npm/npx vitest/git only), so ruff and the\npytest suite could not be run here -- the reviewer's own VALIDATION pass is\nthe next point this can happen.\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+    }
+  ],
+  "T-0413": [
+    {
+      "sha": "c2738f22",
+      "subject": "fix(board): isDirectiveMarkerLine restores the undecorated bare-marker-line positive (T-0420)",
+      "body": "Reviewer FAIL on branch head 87e54d04: the undecorated-line branch of\nisDirectiveMarkerLine required a \"WORD:\" label in every case, which\nsilently stopped matching a bare marker line on its own (\"HELD\" alone, or\n\"HELD -- see T-0007 instead.\"). That shape was covered by this module's own\ntests before T-0420 touched this file and must stay green per this card's\nown acceptance criteria.\n\nlabelRe now also matches the word immediately followed by a \"--\" label\nseparator, or by nothing else at all (the word is the entire trimmed\nline). Neither addition reopens the T-0413/T-0402 defect: both real\ntriggering sentences, and the line-leading-bare-word edge case (\"held\nentries were counted again\"), have the word followed by more prose on the\nsame line -- never a colon, a dash, or end-of-line -- so none of them match\neither new branch.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "87e54d04",
+      "subject": "fix(board): isDirectiveMarkerLine recognises combined bullet/heading/emphasis decoration (T-0420)",
+      "body": "#445 changes-requested, P2: the prior version tested heading, bold, and label markers as\nmutually exclusive branches against the raw line, so a bold marker nested inside a\nheading (\"## **HELD**\") or inside a list bullet (\"- **HELD -- pending human review**\")\nmatched none of the three and was silently released -- both are plausible genuine-hold\nshapes. Now normalises a line's leading bullet, then heading, then emphasis decoration,\nremembering which were present, before deciding: any heading/emphasis presence makes a\nleading bare word a directive; with neither, only the \"WORD:\" label form counts. The\nbare-word-in-prose negative (T-0413/T-0402's shape) is unchanged since neither decoration\nis present there.\n\nAlso strips ~~~-fenced blocks the same way backtick fences already were, so a tilde-fenced\nworked example quoting the marker is released like the backtick-fenced one already was.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "4feceb4e",
+      "subject": "fix(board): HELD/SUPERSEDED must match a directive line, not the word (T-0420)",
+      "body": "vetAndReady.js's \\bheld\\b and \\bsuperseded\\b matched the ordinary English\nword, not a hold/supersede directive -- T-0413 (\"the list held 3 entries\")\nand T-0402 (\"is held with a reason\") were skipped every nightly\nvet-and-ready run, indefinitely, with no visible sign anything was wrong\n(a skip looks exactly like a correct decision in the log).\n\nBoth labels now go through isDirectiveMarkerLine: the word only counts\nwhen it appears, on its own trimmed line, as a heading (\"## HELD\"), a bold\nmarker (\"**HELD ...**\"), or a line-leading \"WORD:\" label -- the same\n\"is this a directive, not prose discussing it\" discipline approvalGate.js\nand roundCap.js already apply to a comment's first line, extended here to\nany line in the body. Code fences and inline code spans are stripped\nfirst, so a body that only quotes the marker as a worked example never\ntrips. RE-SCOPED, STOP AND REPORT, and \"This section governs\" are left on\nthe existing \\b/phrase match -- no real card has reused those words as\nordinary prose, so narrowing them has no fixed defect behind it.\n\nFixes T-0413 and T-0402's false skip; the upheld/withheld \\b-boundary test\nfrom #396 is untouched. No other vetting rule changed.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "00568684",
+      "subject": "test(board): red -- HELD/SUPERSEDED must match a directive, not the word (T-0420)",
+      "body": "vetAndReady's \\bheld\\b and \\bsuperseded\\b trip on any occurrence of either\nordinary English word, not just a hold/supersede directive someone wrote as\na marker. T-0413 (\"the list held 3 entries\") and T-0402 (\"is held with a\nreason\") get skipped by the nightly vet-and-ready job every single night as\na result, and will be indefinitely.\n\nCommits the failing regression first: supersededCheck must return ok:true\nfor T-0413's and T-0402's real triggering sentences and for a body that\nonly quotes the marker as a worked example, while a genuine marker line\n(heading, bold, or line-leading \"WORD:\" label) must still trip it. Red\nagainst the current \\b-only implementation.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    }
+  ],
+  "T-0433": [
+    {
+      "sha": "5e27216e",
+      "subject": "chore(board): regenerate the approval ledger so #440's provenance gate passes",
+      "body": "tools/board/approval-ledger.json was generated 2026-10-05T21:20:57Z and had\naged past BOARD_APPROVAL_LEDGER_STALE_HOURS (24h), which made\ncheckApprovalProvenanceDrift.js fail on PR #440 as \"stale AND load-bearing\".\nNothing in the crouch animation is involved; this is board state that rides in\nthe repo.\n\nRegenerated on the board with BOARD_TASK_STORE=db:\n  node tools/board/scripts/exportApprovalLedger.js\n  -> 368 cards (8 gated, 5 of those approved)\n\nVerified before committing, old vs new:\n  - approvals lost:    0\n  - approvals changed: 0\n  - gated cards dropped: 0\n  - ids only in the old ledger: 0\n  - ids added: T-0432, T-0433 (created today)\n  - gated/approved counts identical: 8 / 5\n\nThe \"244 card(s) the live task store could not resolve\" in the CI failure is\nexpected, not a DB problem. Committed tasks/*.md stop at T-0365 -- card files\nwere no longer committed after the cards-to-database cutover -- so CI's\nFsTaskStore can only see 122 of them and the ledger legitimately carries the\nrest. Confirmed from both sides: with BOARD_TASK_STORE=fs the checker reports\n246 supplied and passes; with BOARD_TASK_STORE=db it reports nothing supplied\nat all, i.e. the live store resolves all 368 on its own.\n\nCo-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>"
+    }
+  ],
+  "T-0444": [
+    {
+      "sha": "ce7194fe",
+      "subject": "feat(board): auto-complete a card when its linked PR is observed merged (T-0458)",
+      "body": "T-0434 sat in review with #444 already merged and on develop because the\nmerge happened while the board was restarting -- nothing was watching for\nit. mergeReconciler.js now does: reconcileCard reads a card's linked PR via\ngithubOps.js's new getPrState (by URL, not branch -- the card's worktree is\nalready gone by review) and moves it to done only when state is exactly\nMERGED, only from review, never for an unapproved requires_approval card,\nnever across a shared/misattributed PR link, and never racing a human\n(StaleWriteError on a conflicting write is swallowed, not retried).\n\ncreateMergeReconciler wires this to two independently-disableable recovery\npaths -- reconcileOnStartup (sweeps full history once at boot, fire-and-\nforget so a long outage can't delay boot) and sweepOnce on a 5-minute\ntimer -- wired into boardServer.js alongside the existing orphanReaper/\nautoPullPoller pollers. See docs/design/auto-done-on-merge.md for the full\ndesign, including what this deliberately does not do (T-0444's SHA\ntracking, un-merging a reverted PR).\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    },
+    {
+      "sha": "4f2d391a",
+      "subject": "docs(board): write the board QoL 2026-10 delivery plan (T-0443)",
+      "body": "Maps all nine numbered items from Chat's 2026-10-09 board logic audit\n(source revision 692edb99, report at F:\\PetProjects\\assembled\\board_audit_2026-10-09\\REPORT.md)\nto their child cards (T-0444..T-0456), records the three-slice sequence\nand why trustworthy review state has to land before avoiding repeated\nwork and reducing waiting, and carries over the audit's non-goals\n(non-random verdict sample, deferred concurrency, inspect-not-tune).\nNo behaviour change -- docs only.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    }
+  ],
+  "T-0456": [
+    {
+      "sha": "4f2d391a",
+      "subject": "docs(board): write the board QoL 2026-10 delivery plan (T-0443)",
+      "body": "Maps all nine numbered items from Chat's 2026-10-09 board logic audit\n(source revision 692edb99, report at F:\\PetProjects\\assembled\\board_audit_2026-10-09\\REPORT.md)\nto their child cards (T-0444..T-0456), records the three-slice sequence\nand why trustworthy review state has to land before avoiding repeated\nwork and reducing waiting, and carries over the audit's non-goals\n(non-random verdict sample, deferred concurrency, inspect-not-tune).\nNo behaviour change -- docs only.\n\nCo-authored-by: Claude <noreply@anthropic.com>"
+    }
+  ]
+}
