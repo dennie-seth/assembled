@@ -70,8 +70,26 @@ export const STDERR_TAIL_BYTES = 8192;
 /** T-0486: what `systemd-run` writes when it cannot create the transient scope. */
 export const SCOPE_START_FAILURE_MARKER = "Failed to start transient scope unit";
 
-// systemd byte sizes (suffix K/M/G/T) or a percentage of physical memory.
-const MEMORY_MAX_PATTERN = /^(\d+[KMGT]?|\d{1,3}%)$/i;
+/**
+ * systemd byte sizes (suffix K/M/G/T) or a percentage of physical memory. Zero in any unit and a
+ * percentage above 100 are malformed: a zero limit kills every run at once, over 100% is no limit.
+ */
+function isValidMemoryMax(value) {
+  const percent = /^(\d{1,3})%$/.exec(value);
+  if (percent) return Number(percent[1]) > 0 && Number(percent[1]) <= 100;
+  const size = /^(\d+)[KMGT]?$/i.exec(value);
+  return Boolean(size) && Number(size[1]) > 0;
+}
+
+/** Whether any process of group `pgid` is still alive (EPERM still means it exists). */
+function groupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err) && err.code === "EPERM";
+  }
+}
 
 /**
  * Default probe: is `systemd-run` on PATH and is there a user session to talk to? Pure file
@@ -156,6 +174,9 @@ export class ClaudeCliRunner extends AgentRunner {
     this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
     this.logger = logger;
     this.activeChildren = new Set();
+    // Process groups whose leader exited but may still hold a grandchild (own scope: nothing else ends it).
+    this.lingeringGroups = new Set();
+    this.closing = false;
     this._memoryPlan = null;
   }
 
@@ -173,7 +194,7 @@ export class ClaudeCliRunner extends AgentRunner {
     } else {
       if (raw !== undefined && raw !== "") {
         const value = String(raw).trim();
-        if (MEMORY_MAX_PATTERN.test(value)) {
+        if (isValidMemoryMax(value)) {
           limit = value;
         } else {
           this.logger.warn(
@@ -279,6 +300,10 @@ export class ClaudeCliRunner extends AgentRunner {
           "--collect",
           `--property=MemoryMax=${limit}`,
           "--property=OOMPolicy=continue",
+          // Only systemd-run needs the user session; `env` replaces itself (same pid) and the
+          // agent and its tools never see these two variables.
+          "env",
+          ...SYSTEMD_RUN_ENV_KEYS.flatMap((key) => ["-u", key]),
           this.command,
           ...args
         ],
@@ -299,6 +324,15 @@ export class ClaudeCliRunner extends AgentRunner {
 
   async start({ task, prompt, allowedTools, worktreeDir, model, boardRunId }) {
     const invocation = this.buildInvocation({ task, prompt, allowedTools, worktreeDir, model, boardRunId });
+    if (this.closing) {
+      // Shutting down: no new agent child, not even a reviewer after an implementer that just ended.
+      return {
+        runId: task.id,
+        child: null,
+        invocation,
+        spawnError: new Error("the board is shutting down; no new agent run can start")
+      };
+    }
     let child;
     try {
       child = this.spawnFn(invocation.command, invocation.args, {
@@ -327,7 +361,15 @@ export class ClaudeCliRunner extends AgentRunner {
     const run = { runId: task.id, child, invocation, spawnError: null };
     if (child && typeof child.once === "function") {
       this.activeChildren.add(child);
-      child.once("exit", () => this.activeChildren.delete(child));
+      child.once("exit", () => {
+        this.activeChildren.delete(child);
+        if (typeof child.pid === "number") {
+          for (const pgid of this.lingeringGroups) if (!groupAlive(pgid)) this.lingeringGroups.delete(pgid);
+          if (groupAlive(child.pid)) this.lingeringGroups.add(child.pid);
+        }
+      });
+      // A child that failed to start emits 'error' and 'close' but never 'exit'.
+      child.once("close", () => this.activeChildren.delete(child));
     }
     // Attached synchronously, in the same tick as spawnFn() above -- Node delivers a spawn
     // failure (e.g. ENOENT when `command` isn't resolvable on the child's PATH) as an async
@@ -346,12 +388,19 @@ export class ClaudeCliRunner extends AgentRunner {
     // STDERR_TAIL_BYTES of stderr are kept, and none of it is added to the run's events.
     run.scoped = invocation.command === this.systemdRunCommand && invocation.command !== this.command;
     run.exitInfo = null;
-    let stderrTail = "";
-    run.stderrTail = () => stderrTail;
+    // Counted in bytes, not characters; a cut in the middle of a character is trimmed off the front.
+    let stderrTail = Buffer.alloc(0);
+    run.stderrTail = () => stderrTail.toString("utf8");
     if (child.stderr && typeof child.stderr.on === "function") {
-      if (typeof child.stderr.setEncoding === "function") child.stderr.setEncoding("utf8");
       child.stderr.on("data", (chunk) => {
-        stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
+        let buf = Buffer.concat([stderrTail, Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk))]);
+        if (buf.length > STDERR_TAIL_BYTES) {
+          buf = buf.subarray(buf.length - STDERR_TAIL_BYTES);
+          let skip = 0;
+          while (skip < 3 && skip < buf.length && (buf[skip] & 0xc0) === 0x80) skip += 1;
+          buf = buf.subarray(skip);
+        }
+        stderrTail = buf;
       });
       child.stderr.on("error", () => {});
     }
@@ -401,8 +450,11 @@ export class ClaudeCliRunner extends AgentRunner {
    * stops every active child itself. Resolves once all have exited or after `timeoutMs`.
    */
   async stopAll({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
+    // From this moment no new child can start (see start()).
+    this.closing = true;
     const children = [...this.activeChildren];
-    if (children.length === 0) return;
+    const leftover = [...this.lingeringGroups].filter((pgid) => !children.some((c) => c.pid === pgid));
+    if (children.length === 0 && leftover.length === 0) return;
     const exits = children.map(
       (child) =>
         new Promise((resolve) => {
@@ -411,15 +463,23 @@ export class ClaudeCliRunner extends AgentRunner {
         })
     );
     for (const child of children) this.kill(child, { escalationMs });
+    // A leader that already exited may leave a grandchild behind: signal its group the same way.
+    for (const pgid of leftover) this.kill({ pid: pgid, kill() {} }, { escalationMs });
+    const pgids = [...children.map((c) => c.pid), ...leftover].filter((pid) => typeof pid === "number");
+    const gone = async () => {
+      await Promise.all(exits);
+      while (pgids.some(groupAlive)) await new Promise((resolve) => setTimeout(resolve, 50));
+    };
     let timer;
     await Promise.race([
-      Promise.all(exits),
+      gone(),
       new Promise((resolve) => {
         timer = setTimeout(resolve, timeoutMs);
         if (typeof timer.unref === "function") timer.unref();
       })
     ]);
     clearTimeout(timer);
+    for (const pgid of pgids) if (!groupAlive(pgid)) this.lingeringGroups.delete(pgid);
   }
 
   observe(run) {
@@ -434,7 +494,7 @@ export class ClaudeCliRunner extends AgentRunner {
    * uninterruptible read) would otherwise wedge forever even after a "kill". Cancelled
    * automatically if the child's own `exit` event fires first.
    */
-  kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout } = {}) {
+  kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS, setTimeoutFn = setTimeout } = {}) {
     const child = run && run.child ? run.child : run;
     if (!child || typeof child.kill !== "function") {
       return;
@@ -459,12 +519,12 @@ export class ClaudeCliRunner extends AgentRunner {
 
     sendSignal("SIGTERM");
 
+    // Not cancelled when the leader exits: `claude` may exit on SIGTERM while a grandchild that
+    // ignores it lives on, and in its own scope nothing else would end it. A group that no longer
+    // exists is no error (sendSignal swallows ESRCH).
     const escalationTimer = setTimeoutFn(() => sendSignal("SIGKILL"), escalationMs);
     if (typeof escalationTimer.unref === "function") {
       escalationTimer.unref();
-    }
-    if (typeof child.once === "function") {
-      child.once("exit", () => clearTimeoutFn(escalationTimer));
     }
   }
 }

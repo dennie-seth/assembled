@@ -11,9 +11,6 @@ import { createRunLog } from "./runLog.js";
 import { writeRunState, clearRunState } from "./runState.js";
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesystemLiveness.js";
 import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
-
-/** T-0486: how long _runPhase waits, after an exit, for stdout/stderr to end before deciding why. */
-export const DEFAULT_STREAM_END_WAIT_MS = 3000;
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
 import {
@@ -54,6 +51,9 @@ import { TRANSITIONS } from "./lifecycle.js";
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
+
+/** T-0486: how long _runPhase waits, after an exit, for stdout/stderr to end before deciding why. */
+export const DEFAULT_STREAM_END_WAIT_MS = 3000;
 
 /**
  * Default hard cap on total implementer/reviewer runs a card can consume across its bounded
@@ -1464,6 +1464,13 @@ export class RunOrchestrator {
     } else if (child && child.stdout && typeof child.stdout.on === "function") {
       child.stdout.on("data", onStdoutData);
     }
+    const detachStdout = () => {
+      if (unsubscribeStdout) {
+        unsubscribeStdout();
+      } else if (child && child.stdout && typeof child.stdout.off === "function") {
+        child.stdout.off("data", onStdoutData);
+      }
+    };
 
     // Filesystem-progress companion to the stdout-only watchdog above (T-0308): a subagent-owned
     // tool call doesn't forward the CLI's `tool_progress` heartbeat up the parent stream, so a
@@ -1557,11 +1564,7 @@ export class RunOrchestrator {
       // Stop streaming further output into an event log for a phase that's already being
       // treated as over -- the kill below may take a moment (TERM-then-KILL escalation, see
       // ClaudeCliRunner.kill) and the child can keep writing to stdout in the meantime.
-      if (unsubscribeStdout) {
-        unsubscribeStdout();
-      } else if (child && child.stdout && typeof child.stdout.off === "function") {
-        child.stdout.off("data", onStdoutData);
-      }
+      detachStdout();
       if (result.timeoutKind === "inactivity") {
         await this._logLivenessAtKill(taskId, runLog, phase, lastLiveness);
       }
@@ -1579,7 +1582,7 @@ export class RunOrchestrator {
       result.exitCode !== null &&
       result.exitCode !== 0 &&
       !entry.cancelled;
-    if (maybeScopeFailure && run.closed) {
+    if (!result.timedOut && run.closed) {
       let waitTimer;
       await Promise.race([
         run.closed,
@@ -1591,6 +1594,10 @@ export class RunOrchestrator {
       clearTimeout(waitTimer);
     }
 
+    // The phase is over: nothing a surviving grandchild writes later may reach it (no event, no log
+    // line) or re-arm the inactivity timer.
+    detachStdout();
+    clearTimeout(inactivityTimer);
     parser.end();
     await appendChain;
 
