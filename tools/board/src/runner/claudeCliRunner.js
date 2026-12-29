@@ -481,7 +481,14 @@ export class ClaudeCliRunner extends AgentRunner {
     const done = (async () => {
       try {
         send("SIGTERM");
-        await sleep(this.groupGraceMs);
+        // Look every 50 ms during the grace period: as soon as the group is gone, stop (no SIGKILL).
+        const deadline = Date.now() + this.groupGraceMs;
+        for (;;) {
+          const left = deadline - Date.now();
+          if (left <= 0) break;
+          await sleep(Math.min(50, left));
+          if (this.halted || !groupAlive(pgid)) return;
+        }
         if (this.halted || !groupAlive(pgid)) return;
         send("SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for the group to disappear, never indefinitely.
