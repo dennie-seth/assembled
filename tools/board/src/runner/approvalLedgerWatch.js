@@ -13,12 +13,15 @@ import { createCard as createCardDefault } from "./cardCreation.js";
  * this runs in the board process -- independent of that timer, its service unit and its script. It
  * only reads: `origin/develop`'s ledger and the job's log folder.
  *
- * Two alerts, one card (dedupe by marker, retired once both are good again):
- *  - the ledger on origin/develop is older than 18h (a healthy quiet cycle peaks near 16h);
- *  - the job's last logged run is more than 9h ago (two missed 4-hourly runs). Judged only an hour
- *    after this process started, so a run the timer catches up after the PC was off can finish.
- * One failed refresh with a young ledger and a live job is deliberately NOT an alert; the card
- * quotes the job's last result when one is made.
+ * Two checks, each good, bad or unknown. One card (identified by marker first line + title + agent):
+ *  - the ledger on origin/develop is older than 18h (a healthy quiet cycle peaks near 16h): bad;
+ *  - the job's last logged run is more than 9h ago (two missed 4-hourly runs): bad. Judged only an
+ *    hour after this process started (or woke from sleep), so a run the timer catches up after the
+ *    PC was off can finish. Unknown while waiting, for a missing log before 9h, and for an
+ *    unreadable log.
+ * One bad result raises the alert; only two good results retire it. One failed refresh with a young
+ * ledger and a live job is deliberately NOT an alert; the card quotes the job's last result.
+ * Only the board process that owns the database checks (`owned`).
  */
 
 export const LEDGER_ALERT_AGE_HOURS = 18;
@@ -27,6 +30,8 @@ export const STARTUP_GRACE_MS = 60 * 60_000;
 export const WATCH_INTERVAL_MS = 60 * 60_000;
 export const CI_REFUSES_AFTER_HOURS = 24;
 export const ALERT_MARKER = "<!-- approval-ledger-watch -->";
+export const ALERT_TITLE = "Approval ledger on develop is stale or its refresh stopped running";
+export const ALERT_AGENT = "dispatch";
 export const LEDGER_RELATIVE_PATH = "tools/board/approval-ledger.json";
 
 const HOUR_MS = 3600_000;
@@ -44,22 +49,25 @@ export function ledgerExportLogDir(env = process.env) {
 }
 
 /**
- * Reads the last line of the job's `history.log` (`<iso timestamp> <summary>`). Null when there is
- * no parseable line.
+ * Reads the job's `history.log` (`<iso timestamp> <summary>` per line): the latest entry that is
+ * not dated after `now`. A future-dated entry is no proof of a run. Null when there is none.
  */
-export function parseLastRun(text) {
-  const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const space = lines[i].indexOf(" ");
-    const stamp = space === -1 ? lines[i] : lines[i].slice(0, space);
+export function parseLastRun(text, now = new Date()) {
+  let best = null;
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const space = line.indexOf(" ");
+    const stamp = space === -1 ? line : line.slice(0, space);
+    if (!/^\d{4}-\d{2}-\d{2}T/.test(stamp)) continue;
     const at = new Date(stamp);
-    if (Number.isNaN(at.getTime()) || !/^\d{4}-\d{2}-\d{2}T/.test(stamp)) continue;
-    return { at, result: space === -1 ? "" : lines[i].slice(space + 1) };
+    if (Number.isNaN(at.getTime()) || at.getTime() > now.getTime()) continue;
+    if (!best || at.getTime() >= best.at.getTime()) best = { at, result: space === -1 ? "" : line.slice(space + 1) };
   }
-  return null;
+  return best;
 }
 
-async function defaultReadLastRun({ logDir = ledgerExportLogDir() } = {}) {
+async function defaultReadLastRun({ logDir = ledgerExportLogDir(), now = () => new Date() } = {}) {
   let text;
   try {
     text = await fs.readFile(path.join(logDir, "history.log"), "utf8");
@@ -67,14 +75,17 @@ async function defaultReadLastRun({ logDir = ledgerExportLogDir() } = {}) {
     if (err && err.code === "ENOENT") return null;
     throw err;
   }
-  return parseLastRun(text);
+  return parseLastRun(text, now());
 }
 
-/** Fetches origin/develop (failure is tolerated: the last known ref is used and flagged), then reads the ledger there. */
-async function defaultReadLedger({ repoRoot, branch = "develop", execFileFn = execFileAsync, timeoutMs = 60_000 }) {
+/**
+ * Fetches origin/develop (failure is tolerated: the last known ref is used and flagged), then reads
+ * the ledger there. `--no-write-fetch-head` leaves FETCH_HEAD alone in the live checkout.
+ */
+export async function readOriginLedger({ repoRoot, branch = "develop", execFileFn = execFileAsync, timeoutMs = 60_000 }) {
   let fetchFailed = false;
   try {
-    await execFileFn("git", ["fetch", "origin", branch], { cwd: repoRoot, timeout: timeoutMs });
+    await execFileFn("git", ["fetch", "--no-write-fetch-head", "origin", branch], { cwd: repoRoot, timeout: timeoutMs });
   } catch {
     fetchFailed = true;
   }
@@ -93,28 +104,53 @@ async function defaultReadLedger({ repoRoot, branch = "develop", execFileFn = ex
 }
 
 /**
- * Pure decision. A ledger that is missing, unreadable or dated in the future counts as too old.
- * @returns {{alert: boolean, reasons: string[], ledgerAgeHours: number|null, lastRunAgeHours: number|null}}
+ * Pure decision. Each check is "good", "bad" or "unknown"; one bad raises the alert, two good
+ * retire it. A ledger that is missing, unreadable or dated in the future is bad; a ledger that
+ * could not be read at all (null) is unknown. The missed-run check is unknown during the grace
+ * hour, for a missing log before 9h of uptime, and when the log was unreadable.
+ * `graceStartedAt` (default `startedAt`) is where the grace hour counts from; it moves forward
+ * after a sleep, while a missing log still counts from `startedAt`.
  */
-export function evaluateLedgerWatch({ ledger, lastRun, now, startedAt }) {
+export function evaluateLedgerWatch({
+  ledger,
+  lastRun,
+  now,
+  startedAt,
+  graceStartedAt = startedAt,
+  lastRunUnreadable = false
+}) {
   const nowMs = now.getTime();
   const reasons = [];
 
   let ledgerAgeHours = null;
-  if (ledger?.ok && ledger.generatedAt) {
-    const age = (nowMs - ledger.generatedAt.getTime()) / HOUR_MS;
-    if (age >= 0) ledgerAgeHours = age;
+  let ledgerState = "unknown";
+  if (ledger) {
+    if (ledger.ok && ledger.generatedAt) {
+      const age = (nowMs - ledger.generatedAt.getTime()) / HOUR_MS;
+      if (age >= 0) ledgerAgeHours = age;
+    }
+    ledgerState = ledgerAgeHours === null || ledgerAgeHours > LEDGER_ALERT_AGE_HOURS ? "bad" : "good";
   }
-  if (ledgerAgeHours === null || ledgerAgeHours > LEDGER_ALERT_AGE_HOURS) reasons.push("ledger-old");
+  if (ledgerState === "bad") reasons.push("ledger-old");
 
-  const uptimeMs = nowMs - startedAt.getTime();
-  let lastRunAgeHours = null;
-  if (lastRun?.at) lastRunAgeHours = (nowMs - lastRun.at.getTime()) / HOUR_MS;
-  if (uptimeMs >= STARTUP_GRACE_MS) {
-    const missed = lastRun?.at ? lastRunAgeHours > MISSED_RUN_HOURS : uptimeMs / HOUR_MS > MISSED_RUN_HOURS;
-    if (missed) reasons.push("missed-runs");
+  const run = lastRun?.at && lastRun.at.getTime() <= nowMs ? lastRun : null;
+  const lastRunAgeHours = run ? (nowMs - run.at.getTime()) / HOUR_MS : null;
+  let runState = "unknown";
+  if (!lastRunUnreadable && nowMs - graceStartedAt.getTime() >= STARTUP_GRACE_MS) {
+    if (run) runState = lastRunAgeHours > MISSED_RUN_HOURS ? "bad" : "good";
+    else if ((nowMs - startedAt.getTime()) / HOUR_MS > MISSED_RUN_HOURS) runState = "bad";
   }
-  return { alert: reasons.length > 0, reasons, ledgerAgeHours, lastRunAgeHours };
+  if (runState === "bad") reasons.push("missed-runs");
+
+  return {
+    alert: reasons.length > 0,
+    retire: ledgerState === "good" && runState === "good",
+    ledger: ledgerState,
+    lastRun: runState,
+    reasons,
+    ledgerAgeHours,
+    lastRunAgeHours
+  };
 }
 
 function fmtHours(h) {
@@ -122,12 +158,25 @@ function fmtHours(h) {
 }
 
 /** The alert card's fields. */
-export function draftAlertCard({ evaluation, ledger, lastRun, now, logDir }) {
+export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable = false, now, logDir }) {
   const { reasons, ledgerAgeHours, lastRunAgeHours } = evaluation;
-  const refuseAt =
-    ledger?.ok && ledger.generatedAt
-      ? new Date(ledger.generatedAt.getTime() + CI_REFUSES_AFTER_HOURS * HOUR_MS).toISOString()
-      : "already -- no readable ledger date on origin/develop, so CI may be refusing PRs now";
+  const futureLedger = Boolean(ledger?.ok && ledger.generatedAt && ledger.generatedAt.getTime() > now.getTime());
+  let refuseLine;
+  if (futureLedger) {
+    refuseLine =
+      `- **CI may be refusing the ledger now:** its \`generated_at\` (${ledger.generatedAt.toISOString()}) ` +
+      "is in the future and invalid, so no acceptance deadline can be given.";
+  } else if (ledger?.ok && ledger.generatedAt) {
+    const at = new Date(ledger.generatedAt.getTime() + CI_REFUSES_AFTER_HOURS * HOUR_MS).toISOString();
+    refuseLine = `- **CI starts refusing the ledger at:** ${at} (${CI_REFUSES_AFTER_HOURS}h after its \`generated_at\`).`;
+  } else {
+    refuseLine =
+      "- **CI starts refusing the ledger at:** already -- no readable ledger date on origin/develop, " +
+      "so CI may be refusing PRs now.";
+  }
+  const lastResultLine = lastRunUnreadable
+    ? "- **Last job result:** unavailable -- the job's log could not be read (see the board log)"
+    : `- **Last job result:** ${lastRun ? lastRun.result || "(empty)" : "none -- the job's log is missing"}`;
   const lines = [
     ALERT_MARKER,
     "",
@@ -139,18 +188,20 @@ export function draftAlertCard({ evaluation, ledger, lastRun, now, logDir }) {
       ? [
           `- **Ledger too old:** \`${LEDGER_RELATIVE_PATH}\` on origin/develop is ${fmtHours(ledgerAgeHours)} old ` +
             `(alert above ${LEDGER_ALERT_AGE_HOURS}h; a healthy quiet cycle peaks near 16h).` +
-            (ledger?.ok ? "" : " The ledger is missing, unreadable or dated in the future, which counts as too old.")
+            (ledger?.ok && !futureLedger
+              ? ""
+              : " The ledger is missing, unreadable or dated in the future, which counts as too old.")
         ]
       : []),
     ...(reasons.includes("missed-runs")
       ? [
           `- **Missed runs:** the export job's last logged run is ${fmtHours(lastRunAgeHours)} ago` +
-            (lastRun ? ` (${lastRun.at.toISOString()})` : " (no log found under " + logDir + ")") +
+            (lastRun ? ` (${lastRun.at.toISOString()})` : ` (no usable log entry found under ${logDir})`) +
             `; more than ${MISSED_RUN_HOURS}h means two missed runs. The timer or the script has stopped.`
         ]
       : []),
-    `- **CI starts refusing the ledger at:** ${refuseAt} (${CI_REFUSES_AFTER_HOURS}h after its \`generated_at\`).`,
-    `- **Last job result:** ${lastRun ? lastRun.result || "(empty)" : "none -- the job's log is missing"}`,
+    refuseLine,
+    lastResultLine,
     ...(ledger?.fetchFailed
       ? ["- **Fetch failed:** `git fetch origin develop` failed, so the last known copy of origin/develop was used; the age above may be out of date."]
       : []),
@@ -171,15 +222,21 @@ export function draftAlertCard({ evaluation, ledger, lastRun, now, logDir }) {
     "The board retires this card by itself once both checks are good again."
   ];
   return {
-    title: "Approval ledger on develop is stale or its refresh stopped running",
+    title: ALERT_TITLE,
     status: "ready",
     priority: "P1",
     phase: 7,
-    agent: "dispatch",
+    agent: ALERT_AGENT,
     depends_on: [],
     deliverable_type: "code",
     body: lines.join("\n")
   };
+}
+
+/** True only for the watch's own card: marker exactly the first line, its own title, agent dispatch. */
+export function isOwnAlertCard(t) {
+  if (!t || typeof t.body !== "string") return false;
+  return t.body.split(/\r?\n/, 1)[0] === ALERT_MARKER && t.title === ALERT_TITLE && t.agent === ALERT_AGENT;
 }
 
 export function createApprovalLedgerWatch({
@@ -189,45 +246,74 @@ export function createApprovalLedgerWatch({
   tasksDir,
   taskStoreKind = "fs",
   hub,
+  owned = true,
   enabled = approvalLedgerWatchEnabledFromEnv(),
   intervalMs = WATCH_INTERVAL_MS,
   now = () => new Date(),
   startedAt = now(),
   logDir = ledgerExportLogDir(),
-  readLedgerFn = () => defaultReadLedger({ repoRoot }),
-  readLastRunFn = () => defaultReadLastRun({ logDir }),
+  readLedgerFn = () => readOriginLedger({ repoRoot }),
+  readLastRunFn = () => defaultReadLastRun({ logDir, now }),
   createCardFn = createCardDefault,
   logger = console
 }) {
   let timer = null;
   let running = false;
+  let generation = 0;
+  let graceStartedAt = startedAt;
+  let lastTickAt = null;
 
   async function findOpenAlert() {
     const tasks = await store.list();
-    return tasks.find((t) => typeof t.body === "string" && t.body.includes(ALERT_MARKER) && !CLOSED_STATUSES.has(t.status)) ?? null;
+    return tasks.find((t) => isOwnAlertCard(t) && !CLOSED_STATUSES.has(t.status)) ?? null;
   }
 
   async function tick() {
-    if (!enabled) return null;
+    if (!enabled || !owned) return null;
     if (running) return null;
     running = true;
+    const gen = generation;
+    const stopped = () => gen !== generation;
     try {
-      const ledger = await readLedgerFn();
-      const lastRun = await readLastRunFn();
+      // The two inputs are read separately: one failing must not hide the other.
+      let ledger = null;
+      try {
+        ledger = await readLedgerFn();
+      } catch (err) {
+        logger.error(`assembled-board: approval-ledger watch could not read the ledger (counts as unknown): ${err.message}`);
+      }
+      let lastRun = null;
+      let lastRunUnreadable = false;
+      try {
+        lastRun = await readLastRunFn();
+      } catch (err) {
+        lastRunUnreadable = true;
+        logger.error(`assembled-board: approval-ledger watch could not read the export job's log (counts as unknown): ${err.message}`);
+      }
+      if (ledger?.fetchFailed) {
+        logger.warn?.("assembled-board: approval-ledger watch: git fetch origin develop failed; using the last known copy of origin/develop");
+      }
       const at = now();
-      const evaluation = evaluateLedgerWatch({ ledger, lastRun, now: at, startedAt });
+      if (lastTickAt !== null && at.getTime() - lastTickAt.getTime() > 2 * intervalMs) graceStartedAt = at;
+      lastTickAt = at;
+      const evaluation = evaluateLedgerWatch({ ledger, lastRun, now: at, startedAt, graceStartedAt, lastRunUnreadable });
       const open = await findOpenAlert();
 
-      if (!evaluation.alert) {
+      if (evaluation.retire) {
         if (open) {
-          await store.update(open.id, { status: "retired" });
+          if (stopped()) return null;
+          const updated = await store.update(open.id, { status: "retired" });
+          if (taskStoreKind === "db" && hub && typeof hub.broadcast === "function") {
+            hub.broadcast({ type: "changed", id: open.id, task: updated });
+          }
           logger.log(`assembled-board: approval-ledger watch retired ${open.id} -- ledger and export job are healthy again`);
         }
         return evaluation;
       }
-      if (open) return evaluation;
+      if (!evaluation.alert || open) return evaluation;
 
-      const fields = draftAlertCard({ evaluation, ledger, lastRun, now: at, logDir });
+      if (stopped()) return null;
+      const fields = draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable, now: at, logDir });
       const created = await createCardFn({ store, idAllocator, repoRoot, tasksDir, fields, taskStoreKind, hub });
       logger.log(`assembled-board: approval-ledger watch raised ${created.id} (${evaluation.reasons.join(", ")})`);
       return evaluation;
@@ -240,7 +326,7 @@ export function createApprovalLedgerWatch({
   }
 
   function start() {
-    if (!enabled || timer) return;
+    if (!enabled || !owned || timer) return;
     tick();
     timer = setInterval(() => {
       tick();
@@ -249,6 +335,7 @@ export function createApprovalLedgerWatch({
   }
 
   function stop() {
+    generation += 1;
     if (timer) {
       clearInterval(timer);
       timer = null;
@@ -260,7 +347,7 @@ export function createApprovalLedgerWatch({
     start,
     stop,
     get enabled() {
-      return enabled;
+      return enabled && owned;
     }
   };
 }

@@ -183,7 +183,9 @@ export async function startBoardServer({
     repoRoot: REPO_ROOT,
     tasksDir,
     taskStoreKind,
-    hub
+    hub,
+    // Only the process that owns the database checks, so a second board makes no second alert.
+    owned: ownership.owned
   });
   // T-0458: notices a card's linked PR being merged (including merges missed while this
   // process was down) and moves it to `done` -- see docs/design/auto-done-on-merge.md. Reads
