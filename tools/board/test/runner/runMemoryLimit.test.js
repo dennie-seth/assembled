@@ -662,22 +662,57 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
 });
 
 describe("stopAll() ends cleanly (T-0486 round 4)", () => {
-  it("leaves no timer probing the group after the time limit", async () => {
+  // process.kill stays replaced until no timer of the runner is left.
+  async function withFakeKill(pgid, body) {
+    vi.useFakeTimers();
     const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
     try {
+      await body(spy);
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+    return pgid;
+  }
+
+  it("at the time limit: one SIGKILL for the group, then no check and no signal", async () => {
+    await withFakeKill(7003, async (spy) => {
       const child = fakeChild();
       child.pid = 7003;
       const r = runner({ spawnFn: vi.fn(() => child) });
       await r.start(BASE);
       setTimeout(() => child.emit("exit", 0, null), 20); // claude is gone, the group never is
-      await r.stopAll({ timeoutMs: 120, escalationMs: 30 });
-      await new Promise((res) => setTimeout(res, 100));
+      const stopping = r.stopAll({ timeoutMs: 120, escalationMs: 5000 });
+      await vi.advanceTimersByTimeAsync(119);
+      expect(spy.mock.calls.filter(([, sig]) => sig === "SIGKILL")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(5);
+      await stopping;
+      expect(spy.mock.calls.filter(([t, sig]) => t === -7003 && sig === "SIGKILL")).toHaveLength(1);
       spy.mockClear();
-      await new Promise((res) => setTimeout(res, 300));
-      expect(spy.mock.calls.filter(([t, sig]) => t === -7003 && sig === 0)).toHaveLength(0);
-    } finally {
-      spy.mockRestore();
-    }
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(spy).not.toHaveBeenCalled();
+    });
+  });
+
+  it("a group already being ended when the shutdown began is killed once at the limit, then left alone", async () => {
+    await withFakeKill(7005, async (spy) => {
+      const child = fakeChild();
+      child.pid = 7005;
+      const r = runner({ spawnFn: vi.fn(() => child) });
+      await r.start(BASE);
+      child.emit("exit", 0, null);
+      expect(r.endingGroups.has(7005)).toBe(true);
+      const stopping = r.stopAll({ timeoutMs: 100 });
+      await vi.advanceTimersByTimeAsync(101);
+      await stopping;
+      expect(spy.mock.calls.filter(([t, sig]) => t === -7005 && sig === "SIGKILL")).toHaveLength(1);
+      expect(r.endingGroups.size).toBe(0);
+      spy.mockClear();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(spy).not.toHaveBeenCalled();
+    });
   });
 
   it("a start that fails ('error' then 'close', no 'exit') after stopAll began does not use up the limit", async () => {
