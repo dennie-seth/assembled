@@ -66,12 +66,29 @@ if (logPath && !fs[MARK]) {
   };
   const wrapPromise = (obj, name, kind) => {
     const orig = obj[name];
-    obj[name] = async function (p, ...rest) {
-      const out = await orig.call(this, p, ...rest);
-      record(p, kind);
-      return out;
+    // Returns the original promise untouched: wrapping it in an async function would add
+    // microtask ticks that timing-sensitive tests can see.
+    obj[name] = function (p, ...rest) {
+      const promise = orig.call(this, p, ...rest);
+      promise.then(
+        () => record(p, kind),
+        () => {}
+      );
+      return promise;
     };
   };
+
+  // One marker per test file that ran, so the whole-suite check can tell a full run from a
+  // filtered one (test/globalSetup/ciTriggerReads.js).
+  try {
+    const testPath = expect.getState().testPath;
+    if (testPath) {
+      const testFile = path.relative(process.cwd(), testPath).split(path.sep).join("/");
+      appendFileSync(logPath, JSON.stringify({ kind: "run", testFile }) + "\n");
+    }
+  } catch {
+    // Recording must never change what a test does.
+  }
 
   wrapSync(fs, "readFileSync", "file");
   wrapSync(fs, "readdirSync", "dir");

@@ -30,6 +30,8 @@ export default defineConfig({
     setupFiles: ["test/setup/envIsolation.js", "test/setup/fsReadRecorder.js"],
     // Fails the whole run if any test leaves the real repo's working tree dirtier than it found
     // it -- see test/globalSetup/workingTreeGuard.js (T-0302).
-    globalSetup: ["test/globalSetup/workingTreeGuard.js"]
+    globalSetup: ["test/globalSetup/workingTreeGuard.js", "test/globalSetup/ciTriggerReads.js"],
+    // (the second entry) T-0517: after the last test file, fails the run if a repo file the tests
+    // read is not covered by ci-board.yml's `paths` -- see test/globalSetup/ciTriggerReads.js.
   }
 });

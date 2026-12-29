@@ -298,3 +298,79 @@ are unaffected — a human running `godot --headless --import` once by
 hand and seeing `Aborted (core dumped)` after the same `DONE` markers can
 now cross-reference this section instead of assuming something is
 broken.
+
+## T-0517 — ci-board.yml starts for every file the board tests read
+
+**Author:** Claude (Sonnet 5.5)
+
+Many board tests read files outside `tools/board/` (agent, rule and skill files, docs, cards).
+`ci-board.yml` used to start only for `tools/board/**`, so a change to one of those files ran no board
+tests (PR 482 changed 19 Markdown files and only the secret scans ran).
+
+### The check
+
+`test/setup/fsReadRecorder.js` (a `setupFiles` entry) logs every read in every worker with the test
+file and test name, into a temp log that `test/globalSetup/ciTriggerReads.js` points it at. That
+global setup's teardown runs once, in the main process, after the last test file, and fails the run
+(like `workingTreeGuard.js`) if:
+
+- a repo file was read that matches no entry in `paths` (the message gives test file, test name, and
+  file), or
+- an entry in `paths` covers no read (so the list cannot grow stale; only judged when every test
+  file ran, since a filtered run cannot show an entry is unused), or
+- `pull_request` and `push` have different `paths`.
+
+It does not compare the workflow with a second list kept by hand. The log is a set and the verdict is
+given after everything finished, so it does not depend on test order or on how many workers run. The
+check itself reads `ci-board.yml`, so that entry is counted. `test/ciBoardTriggerPaths.test.js` tests
+the pieces and that the check can fail: a fixture suite (`test/fixtures/ciBoardTriggerPaths/`) reads
+`LICENSE`, which is outside the list, and the verdict must name that test and that file. (An earlier
+shape ran a second copy of the suite from inside a test; the two copies starved each other and made
+unrelated timing tests flake, so the verdict moved to the teardown.)
+
+When it fails: add a pattern to **both** `paths` lists in `ci-board.yml` (or remove the entry that is
+unused).
+
+### What counts as a read
+
+Counted, when the call succeeds, in the test or in board code the test runs:
+
+| Call | Counted |
+| --- | --- |
+| `readFile`, `readFileSync`, `fs.promises.readFile` | yes |
+| `createReadStream` | yes |
+| listing a folder: `readdir`, `readdirSync`, `opendirSync`, `fs.promises.readdir` | yes, as the folder: covered when a file under it is covered |
+| `existsSync`, `stat`, `access` (existence checks) | **no**: a test that expects a file to be missing, or only checks it exists, adds no entry |
+| failed reads (ENOENT etc.) | no |
+| child processes (`git`, `node`, `bash`) | **no**: their reads happen in another process |
+| `import` / `require` of a file outside `tools/board` | **no**: loaded through vite, not fs. No board test imports such a file today; add an entry by hand if one starts to |
+| `fs.promises.open` / file handles | no |
+
+Never reported: paths under the OS temp folder, under `node_modules` or `.git`, and anything outside
+the repository.
+
+### Result (whole suite, 244 files)
+
+Reads outside `tools/board/`, by folder, and the entry that covers each:
+
+| Folder | Entry |
+| --- | --- |
+| `.claude/` (agents, rules, skills, and the folders) | `.claude/**` |
+| `CLAUDE.md` | `CLAUDE.md` |
+| `docs/` (also `design/`, `decisions/`, `archive/`, `assets/`, `reviews/`) | `docs/**` |
+| `tasks/` | `tasks/**` |
+| `assets/src/keyart/` | `assets/src/keyart/**` |
+| `assets/src/character/ARM_PROFILE_ATTEMPT_LOG_T0272.md` | that file |
+| `client/tear_node.gd` | that file |
+| `.github/workflows/`: `ci-board`, `ci-client`, `ci-asset-gate`, `release`, `latest-release` | one entry each |
+
+`client/tear_node.gd` was not in the card's starting list; the recorder found it.
+
+### Tests that use the list of all tracked files
+
+`test/runner/ruleGlobMatching.test.js` runs `git ls-files` (a child process, so the recorder cannot see
+it) and matches every tracked path against the glob rules of `.claude/rules/`. **Decision:** the
+trigger is not widened to every file. The test's verdict changes only when a rule glob changes, and
+that is a change under `.claude/**`, which is in the list. A new or renamed file elsewhere changes its
+input but is not what it guards. The other `git ls-files` calls in the suite run against temporary
+repositories or named card files.

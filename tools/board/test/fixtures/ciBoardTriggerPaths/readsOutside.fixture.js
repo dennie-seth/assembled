@@ -18,7 +18,8 @@ describe("fixture", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t0517-fx-"));
     fs.writeFileSync(path.join(tmp, "a.txt"), "x");
     fs.readFileSync(path.join(tmp, "a.txt"), "utf8");
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.unlinkSync(path.join(tmp, "a.txt"));
+    fs.rmdirSync(tmp);
     // An expected-missing file: existence checks and failed reads are not reads.
     expect(fs.existsSync(path.join(repoRoot, "CREDITS.md.missing"))).toBe(false);
     expect(() => fs.readFileSync(path.join(repoRoot, "docs", "no-such-file.md"))).toThrow();

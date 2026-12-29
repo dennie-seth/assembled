@@ -1,44 +1,49 @@
 // T-0517: the ci-board.yml `paths` triggers must cover every repository file the board suite
 // reads, so a change to only an agent/rule/skill file or a doc still starts the board job.
 //
-// The reads are found by running the rest of the suite with an fs read recorder installed
-// (test/setup/fsReadRecorder.js) -- never by comparing the workflow with a hand-kept list.
-// What counts as a read: docs/ci-notes.md, "T-0517".
+// The reads are found by an fs read recorder (test/setup/fsReadRecorder.js), never by comparing
+// the workflow with a hand-kept list. The whole-suite verdict is given once, after the last test
+// file, by test/globalSetup/ciTriggerReads.js (it fails the run); this file tests the pieces and
+// the check's ability to fail. What counts as a read: docs/ci-notes.md, "T-0517".
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { rmTemp } from "./helpers/rmTemp.js";
 import {
   globMatches,
   matchesPaths,
   parseWorkflowPaths,
   repoRelative,
-  readsOutsidePaths,
-  entriesWithoutReads,
-  readRecordLog
+  readRecordLog,
+  evaluateCoverage
 } from "./support/ciTriggerPaths.js";
+import { listTestFiles } from "./globalSetup/ciTriggerReads.js";
 
 const boardDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(boardDir, "..", "..");
 const workflowPath = path.join(repoRoot, ".github", "workflows", "ci-board.yml");
 const vitestBin = path.join(boardDir, "node_modules", "vitest", "vitest.mjs");
-const SELF = "test/ciBoardTriggerPaths.test.js";
 
-function runVitest(args, logPath) {
-  const res = spawnSync(process.execPath, [vitestBin, "run", ...args], {
-    cwd: boardDir,
-    env: { ...process.env, BOARD_FS_READ_LOG: logPath, CI: "1" },
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"]
+function runFixtureSuite(logPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [vitestBin, "run", "--config", "test/fixtures/ciBoardTriggerPaths/vitest.config.js"],
+      {
+        cwd: boardDir,
+        env: { ...process.env, BOARD_FS_READ_LOG: logPath, CI: "1" },
+        stdio: ["ignore", "pipe", "pipe"]
+      }
+    );
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, out }));
   });
-  return res;
-}
-
-function tmpLog() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0517-"));
-  return { dir, log: path.join(dir, "reads.jsonl") };
 }
 
 describe("globMatches (GitHub Actions path filter semantics)", () => {
@@ -88,54 +93,86 @@ describe("ci-board.yml triggers", () => {
   });
 });
 
-describe("the read check can fail", () => {
-  it("reports the test name and file of a repo read outside the list", () => {
-    const { dir, log } = tmpLog();
-    const res = runVitest(
-      ["--config", "test/fixtures/ciBoardTriggerPaths/vitest.config.js"],
-      log
-    );
-    expect(res.status, res.stdout + res.stderr).toBe(0);
-    const reads = readRecordLog(log);
-    const bad = readsOutsidePaths(reads, repoRoot, ["tools/board/**"]);
-    expect(bad).toEqual([
-      {
-        test: "fixture reads LICENSE",
-        testFile: "test/fixtures/ciBoardTriggerPaths/readsOutside.fixture.js",
-        file: "LICENSE"
-      }
+describe("evaluateCoverage", () => {
+  const same = { pull_request: ["tools/board/**"], push: ["tools/board/**"] };
+  const read = (file, kind = "file") => ({
+    test: "t",
+    testFile: "test/a.test.js",
+    file: path.join(repoRoot, file),
+    kind
+  });
+
+  it("names the test and the file of a read outside the list", () => {
+    const problems = evaluateCoverage({
+      records: [read("docs/x.md")],
+      repoRoot,
+      triggers: same,
+      fullRun: false
+    });
+    expect(problems).toEqual([
+      "test/a.test.js > t reads docs/x.md, which ci-board.yml `paths` does not cover"
     ]);
-    // Covered once the list names it.
-    expect(readsOutsidePaths(reads, repoRoot, ["tools/board/**", "LICENSE"])).toEqual([]);
-    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reports an entry no read needs only for a full run", () => {
+    const base = { records: [read("tools/board/a.js")], repoRoot, triggers: same };
+    expect(evaluateCoverage({ ...base, fullRun: true })).toEqual([]);
+    const wide = { pull_request: ["tools/board/**", "docs/**"], push: ["tools/board/**", "docs/**"] };
+    expect(evaluateCoverage({ ...base, triggers: wide, fullRun: false })).toEqual([]);
+    expect(evaluateCoverage({ ...base, triggers: wide, fullRun: true })).toEqual([
+      'ci-board.yml `paths` entry "docs/**" covers no file any board test reads'
+    ]);
+  });
+
+  it("reports pull_request and push disagreeing", () => {
+    const problems = evaluateCoverage({
+      records: [],
+      repoRoot,
+      triggers: { pull_request: ["a/**"], push: ["b/**"] },
+      fullRun: false
+    });
+    expect(problems).toEqual(["ci-board.yml: `pull_request` and `push` have different `paths`"]);
+  });
+
+  it("does not count a folder listing as uncovered when a file under it would be covered", () => {
+    expect(
+      evaluateCoverage({
+        records: [read("tools/board", "dir")],
+        repoRoot,
+        triggers: same,
+        fullRun: false
+      })
+    ).toEqual([]);
+  });
+});
+
+describe("the read check can fail", () => {
+  it("reports the test name and file of a repo read outside the list, and ignores the rest", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0517-"));
+    try {
+      const log = path.join(dir, "reads.jsonl");
+      const res = await runFixtureSuite(log);
+      expect(res.status, res.out).toBe(0);
+      const triggers = { pull_request: ["tools/board/**"], push: ["tools/board/**"] };
+      const records = readRecordLog(log);
+      // Only LICENSE: temp folders, node_modules, a missing file and an existence check are not.
+      expect(evaluateCoverage({ records, repoRoot, triggers, fullRun: false })).toEqual([
+        "test/fixtures/ciBoardTriggerPaths/readsOutside.fixture.js > fixture > reads LICENSE reads " +
+          "LICENSE, which ci-board.yml `paths` does not cover"
+      ]);
+      const covered = { pull_request: [...triggers.pull_request, "LICENSE"], push: [] };
+      covered.push = covered.pull_request;
+      expect(evaluateCoverage({ records, repoRoot, triggers: covered, fullRun: false })).toEqual([]);
+    } finally {
+      await rmTemp(dir);
+    }
   }, 120000);
 });
 
-describe("every file the board suite reads is covered by the trigger", () => {
-  it("has no read outside `paths`, and no entry without a read", () => {
-    const { dir, log } = tmpLog();
-    // Everything but this file: it is the one doing the recording, and its own reads (the
-    // workflow file) are added below. Order and parallelism of the nested run do not matter,
-    // the log is a set.
-    runVitest(["--exclude", SELF], log);
-    const reads = readRecordLog(log);
-    expect(reads.length, "the nested suite recorded nothing").toBeGreaterThan(0);
-
-    const { pull_request: paths, push } = parseWorkflowPaths(fs.readFileSync(workflowPath, "utf8"));
-    expect(push).toEqual(paths);
-
-    const outside = readsOutsidePaths(reads, repoRoot, paths).map(
-      (r) => `${r.testFile} > ${r.test} reads ${r.file}`
-    );
-    expect(outside, "board tests read repo files that ci-board.yml `paths` does not cover").toEqual(
-      []
-    );
-
-    const withSelf = [
-      ...reads,
-      { test: "(this check)", testFile: SELF, file: workflowPath, kind: "file" }
-    ];
-    expect(entriesWithoutReads(withSelf, repoRoot, paths)).toEqual([]);
-    fs.rmSync(dir, { recursive: true, force: true });
-  }, 600000);
+describe("listTestFiles", () => {
+  it("finds the suite's own test files and not the Playwright specs", () => {
+    const files = listTestFiles(boardDir);
+    expect(files).toContain("test/ciBoardTriggerPaths.test.js");
+    expect(files.some((f) => f.startsWith("test/browser/"))).toBe(false);
+  });
 });
