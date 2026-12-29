@@ -10,6 +10,10 @@ import { resolveAllowedTools } from "./toolAllowlist.js";
 import { createRunLog } from "./runLog.js";
 import { writeRunState, clearRunState } from "./runState.js";
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesystemLiveness.js";
+import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
+
+/** T-0486: how long _runPhase waits, after an exit, for stdout/stderr to end before deciding why. */
+export const DEFAULT_STREAM_END_WAIT_MS = 3000;
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
 import {
@@ -363,6 +367,7 @@ export class RunOrchestrator {
     inactivityTimeoutMs = inactivityTimeoutOverrideFromEnv(),
     inactivityTimeoutsByAgent = INACTIVITY_TIMEOUT_MS_BY_AGENT,
     livenessProbeIntervalMs = DEFAULT_LIVENESS_PROBE_INTERVAL_MS,
+    streamEndWaitMs = DEFAULT_STREAM_END_WAIT_MS,
     probeLivenessMtimeFn = probeLivenessMtime,
     repoRoot,
     worktreesDir = path.join(repoRoot, "worktrees"),
@@ -424,6 +429,7 @@ export class RunOrchestrator {
     this.inactivityTimeoutMs = inactivityTimeoutMs ?? null;
     this.inactivityTimeoutsByAgent = inactivityTimeoutsByAgent;
     this.livenessProbeIntervalMs = livenessProbeIntervalMs;
+    this.streamEndWaitMs = streamEndWaitMs;
     this.probeLivenessMtimeFn = probeLivenessMtimeFn;
     this.repoRoot = repoRoot;
     this.worktreesDir = worktreesDir;
@@ -1451,7 +1457,11 @@ export class RunOrchestrator {
       armInactivityTimer();
       parser.push(chunk);
     };
-    if (child && child.stdout && typeof child.stdout.on === "function") {
+    let unsubscribeStdout = null;
+    if (typeof run.onStdout === "function") {
+      // The runner has held stdout since the spawn tick (T-0486); this replays it.
+      unsubscribeStdout = run.onStdout(onStdoutData);
+    } else if (child && child.stdout && typeof child.stdout.on === "function") {
       child.stdout.on("data", onStdoutData);
     }
 
@@ -1522,6 +1532,11 @@ export class RunOrchestrator {
         resolve({ exitCode: null, signal: null, spawnError: run.spawnError, timedOut: false });
         return;
       }
+      // Same for the exit: the runner records it in the tick of the spawn (T-0486).
+      if (run.exitInfo) {
+        resolve({ exitCode: run.exitInfo.code, signal: run.exitInfo.signal, spawnError: null, timedOut: false });
+        return;
+      }
       child.once("exit", (code, sig) => resolve({ exitCode: code, signal: sig, spawnError: null, timedOut: false }));
       child.once("error", (err) => resolve({ exitCode: null, signal: null, spawnError: err, timedOut: false }));
     });
@@ -1542,7 +1557,9 @@ export class RunOrchestrator {
       // Stop streaming further output into an event log for a phase that's already being
       // treated as over -- the kill below may take a moment (TERM-then-KILL escalation, see
       // ClaudeCliRunner.kill) and the child can keep writing to stdout in the meantime.
-      if (child && child.stdout && typeof child.stdout.off === "function") {
+      if (unsubscribeStdout) {
+        unsubscribeStdout();
+      } else if (child && child.stdout && typeof child.stdout.off === "function") {
         child.stdout.off("data", onStdoutData);
       }
       if (result.timeoutKind === "inactivity") {
@@ -1551,8 +1568,39 @@ export class RunOrchestrator {
       this.runner.kill(run);
     }
 
+    // T-0486: a child started through `systemd-run` that exited non-zero may be a failed scope
+    // start rather than an agent crash. Decide only after stdout and stderr have ended, so a fast
+    // exit hides neither the last events nor the error line; the wait is bounded so a surviving
+    // grandchild that keeps a stream open cannot hold the run up.
+    const maybeScopeFailure =
+      run.scoped &&
+      !result.timedOut &&
+      !result.spawnError &&
+      result.exitCode !== null &&
+      result.exitCode !== 0 &&
+      !entry.cancelled;
+    if (maybeScopeFailure && run.closed) {
+      let waitTimer;
+      await Promise.race([
+        run.closed,
+        new Promise((resolve) => {
+          waitTimer = setTimeout(resolve, this.streamEndWaitMs);
+          if (typeof waitTimer.unref === "function") waitTimer.unref();
+        })
+      ]);
+      clearTimeout(waitTimer);
+    }
+
     parser.end();
     await appendChain;
+
+    if (maybeScopeFailure && events.length === 0 && typeof run.stderrTail === "function") {
+      const line = run
+        .stderrTail()
+        .split("\n")
+        .find((l) => l.includes(SCOPE_START_FAILURE_MARKER));
+      if (line) result.spawnError = new Error(line.trim());
+    }
 
     this.activeRuns.delete(taskId);
 

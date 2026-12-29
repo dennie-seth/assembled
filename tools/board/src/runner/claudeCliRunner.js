@@ -64,6 +64,12 @@ export const SYSTEMD_RUN_ENV_KEYS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRES
 
 export const DEFAULT_RUN_MEMORY_MAX = "20G";
 
+/** T-0486: how much of a child's stderr is kept (the last bytes), to name a scope start failure. */
+export const STDERR_TAIL_BYTES = 8192;
+
+/** T-0486: what `systemd-run` writes when it cannot create the transient scope. */
+export const SCOPE_START_FAILURE_MARKER = "Failed to start transient scope unit";
+
 // systemd byte sizes (suffix K/M/G/T) or a percentage of physical memory.
 const MEMORY_MAX_PATTERN = /^(\d+[KMGT]?|\d{1,3}%)$/i;
 
@@ -333,6 +339,46 @@ export class ClaudeCliRunner extends AgentRunner {
     // `run.spawnError` even if its own listener attaches too late to catch the event itself.
     child.on("error", (err) => {
       run.spawnError = err;
+    });
+    // T-0486 round 2: stderr, the exit and the close are also recorded in this same tick, for the
+    // same reason: the caller attaches its own listeners only after an await, and a fast exit
+    // (e.g. `systemd-run` failing to create the scope) would otherwise be missed. Only the last
+    // STDERR_TAIL_BYTES of stderr are kept, and none of it is added to the run's events.
+    run.scoped = invocation.command === this.systemdRunCommand && invocation.command !== this.command;
+    run.exitInfo = null;
+    let stderrTail = "";
+    run.stderrTail = () => stderrTail;
+    if (child.stderr && typeof child.stderr.on === "function") {
+      if (typeof child.stderr.setEncoding === "function") child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
+      });
+      child.stderr.on("error", () => {});
+    }
+    // Node resumes and discards an unread stdout when the child exits, so a fast exit would lose
+    // its events. Chunks are held here until the caller subscribes with run.onStdout(fn), which
+    // replays them first and returns an unsubscribe function.
+    const earlyStdout = [];
+    let stdoutSink = null;
+    if (child.stdout && typeof child.stdout.on === "function") {
+      child.stdout.on("data", (chunk) => {
+        if (stdoutSink) stdoutSink(chunk);
+        else earlyStdout.push(chunk);
+      });
+    }
+    run.onStdout = (fn) => {
+      for (const chunk of earlyStdout.splice(0)) fn(chunk);
+      stdoutSink = fn;
+      return () => {
+        if (stdoutSink === fn) stdoutSink = () => {};
+      };
+    };
+    run.closed = new Promise((resolve) => {
+      child.once("close", () => resolve());
+      child.once("error", () => resolve());
+    });
+    child.once("exit", (code, signal) => {
+      run.exitInfo = { code, signal };
     });
     if (child.stdin) {
       // Same reasoning as the child's own 'error' listener above: an unlistened 'error' on
