@@ -9,6 +9,7 @@ import { createAutoLaunchPoller } from "../../src/runner/autoLaunchPoller.js";
 import { parseQuietHours, quietHoursFromEnv, quietState } from "../../src/runner/quietHours.js";
 import { buildRunnerAndLauncher } from "../../src/server/boardServer.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 
 const iso = (s) => Date.parse(s);
 const quiet = parseQuietHours("00:00-10:00", { logger: { warn() {} } });
@@ -228,7 +229,7 @@ describe("startBoardServer itself hands one BOARD_QUIET_HOURS value to the runne
       // poller also falls back to its runner's value, so a lost `...shared` yields a distinct object.
     } finally {
       await board.close();
-      await fs.rm(dir, { recursive: true, force: true });
+      await rmTemp(dir);
     }
   });
 });
