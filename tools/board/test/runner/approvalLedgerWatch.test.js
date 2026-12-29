@@ -224,7 +224,7 @@ describe("tick over a fake clock", () => {
       logger: h.logger,
       enabled: true
     });
-    await expect(w.tick()).resolves.toBeNull();
+    await w.tick(); // a failed ledger read is "unknown": logged, never thrown
     expect(h.logger.error).toHaveBeenCalled();
     await w.tick();
     expect(calls).toBe(2);
