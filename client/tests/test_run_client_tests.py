@@ -91,6 +91,18 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("1 passed, 1 failed", out)
 
+    def test_failed_tests_output_is_printed_under_its_name(self):
+        body = (
+            'case "$3" in *b.gd) echo UNIQUE_DIAGNOSTIC_LINE; exit 1;; esac; '
+            "echo T-0001 PASS: PASSING_TEST_OUTPUT\n"
+        )
+        code, out = self.run_main(body)
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"(?m)^=+ .*test_b.* =+$")
+        self.assertIn("UNIQUE_DIAGNOSTIC_LINE", out)
+        self.assertLess(out.index("1 passed, 1 failed"), out.index("UNIQUE_DIAGNOSTIC_LINE"))
+        self.assertNotIn("PASSING_TEST_OUTPUT", out)
+
     def test_no_match_is_an_error(self):
         self.assertEqual(self.run_main("echo T-0001 PASS: ok\n", "nothing")[0], 2)
 
