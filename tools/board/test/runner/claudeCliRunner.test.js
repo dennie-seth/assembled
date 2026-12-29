@@ -8,7 +8,8 @@ import { AgentRunner } from "../../src/runner/agentRunner.js";
 import {
   ClaudeCliRunner,
   DEFAULT_ENV_ALLOWLIST,
-  CLAUDE_DIR_BASH_HOOK_PATH
+  CLAUDE_DIR_BASH_HOOK_PATH,
+  SYSTEMD_RUN_ENV_KEYS
 } from "../../src/runner/claudeCliRunner.js";
 import { DEFAULT_KILL_ESCALATION_MS } from "../../src/runner/runState.js";
 import { commandTargetsClaudeDirWrite } from "../../src/runner/claudeDirBashGuard.js";
@@ -422,15 +423,34 @@ describe("ClaudeCliRunner env isolation", () => {
     expect(DEFAULT_ENV_ALLOWLIST).toContain("BOARD_DB_PATH");
   });
 
-  it("does not leak the whole process.env by default when hostEnv is not overridden", () => {
-    const runner = new ClaudeCliRunner({ spawnFn: vi.fn() });
+  it.each([
+    ["without a user session", false],
+    ["with a user session", true]
+  ])("does not leak the whole process.env by default when hostEnv is not overridden, %s", (_label, scoped) => {
+    const runner = new ClaudeCliRunner({
+      spawnFn: vi.fn(),
+      scopeAvailable: () => scoped,
+      logger: { warn: vi.fn() }
+    });
     const invocation = runner.buildInvocation({
       task: TASK,
       prompt: "x",
       allowedTools: ["Read"],
       worktreeDir: "/wt"
     });
-    expect(Object.keys(invocation.env).every((k) => runner.envAllowlist.includes(k))).toBe(true);
+    const allowed = scoped ? [...runner.envAllowlist, ...SYSTEMD_RUN_ENV_KEYS] : runner.envAllowlist;
+    expect(Object.keys(invocation.env).every((k) => allowed.includes(k))).toBe(true);
+    if (scoped) {
+      // The session variables are for systemd-run alone: the command after it must not get them.
+      const i = invocation.args.indexOf("env");
+      expect(invocation.args.slice(i, i + 5)).toEqual([
+        "env",
+        "-u",
+        "XDG_RUNTIME_DIR",
+        "-u",
+        "DBUS_SESSION_BUS_ADDRESS"
+      ]);
+    }
   });
 });
 
@@ -680,7 +700,8 @@ describe("ClaudeCliRunner.kill process-group behavior (no orphans)", () => {
 
       vi.advanceTimersByTime(DEFAULT_KILL_ESCALATION_MS);
 
-      expect(killSpy).not.toHaveBeenCalled();
+      // T-0486: a surviving grandchild must still get SIGKILL; a vanished group (ESRCH) is no error.
+      expect(killSpy).toHaveBeenCalledWith(-5556, "SIGKILL");
       killSpy.mockRestore();
     } finally {
       vi.useRealTimers();

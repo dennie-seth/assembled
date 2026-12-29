@@ -68,6 +68,11 @@ describe("scope wrapping", () => {
       "--collect",
       "--property=MemoryMax=20G",
       "--property=OOMPolicy=continue",
+      "env",
+      "-u",
+      "XDG_RUNTIME_DIR",
+      "-u",
+      "DBUS_SESSION_BUS_ADDRESS",
       "claude",
       ...plain.args
     ]);
@@ -392,5 +397,188 @@ describe("systemd-run cannot create the scope", () => {
         }
       }
     }
+  });
+});
+
+// ---- Third round ----
+
+describe("limit pattern: zero and over 100% are malformed", () => {
+  it.each(["0", "0G", "0%", "101%", "999%"])("%s falls back to 20G with one warning", (bad) => {
+    const logger = { warn: vi.fn() };
+    const r = runner({ hostEnv: { ...USER_ENV, BOARD_RUN_MEMORY_MAX: bad }, logger });
+    expect(r.buildInvocation(BASE).args).toContain("--property=MemoryMax=20G");
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("100% and 512M are accepted", () => {
+    for (const ok of ["100%", "512M"]) {
+      const logger = { warn: vi.fn() };
+      const r = runner({ hostEnv: { ...USER_ENV, BOARD_RUN_MEMORY_MAX: ok }, logger });
+      expect(r.buildInvocation(BASE).args).toContain(`--property=MemoryMax=${ok}`);
+      expect(logger.warn).not.toHaveBeenCalled();
+    }
+  });
+});
+
+function envDumpStandIn() {
+  const s = standIn();
+  const out = path.join(s.dir, "env.txt");
+  fs.writeFileSync(s.fake, "#!/bin/bash\nenv > " + JSON.stringify(out) + "\n", { mode: 0o755 });
+  return { ...s, out };
+}
+
+describe("the agent cannot see the user session (real child)", () => {
+  it.each([
+    ["with a user session", true],
+    ["without a user session", false]
+  ])("%s", async (_l, session) => {
+    const s = envDumpStandIn();
+    const hostEnv = { ...process.env, SECRET_TOKEN: "x" };
+    delete hostEnv.XDG_RUNTIME_DIR;
+    delete hostEnv.DBUS_SESSION_BUS_ADDRESS;
+    if (session) {
+      hostEnv.XDG_RUNTIME_DIR = "/run/user/1000";
+      hostEnv.DBUS_SESSION_BUS_ADDRESS = "unix:path=/run/user/1000/bus";
+    }
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      command: s.fake,
+      systemdRunCommand: s.sysrun,
+      hostEnv,
+      logger: { warn() {} },
+      scopeAvailable: () => session
+    });
+    // The stand-in systemd-run skips its --options and execs the rest, as the real one does.
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
+    await exitOf(run.child);
+    const env = Object.fromEntries(
+      fs
+        .readFileSync(s.out, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("="))
+        .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])
+    );
+    expect(env).not.toHaveProperty("XDG_RUNTIME_DIR");
+    expect(env).not.toHaveProperty("DBUS_SESSION_BUS_ADDRESS");
+    expect(env).not.toHaveProperty("SECRET_TOKEN");
+  });
+});
+
+function stubbornStandIn() {
+  const s = standIn();
+  // claude exits at once on SIGTERM; its grandchild ignores SIGTERM.
+  fs.writeFileSync(
+    s.fake,
+    "#!/bin/bash\n(trap '' TERM; exec sleep 300) &\necho $! > " +
+      JSON.stringify(path.join(s.dir, "grandchild.pid")) +
+      "\nwait\n",
+    { mode: 0o755 }
+  );
+  return s;
+}
+
+function grandchildPid(s) {
+  const file = path.join(s.dir, "grandchild.pid");
+  return waitFor(() => fs.existsSync(file) && fs.readFileSync(file, "utf8").trim()).then(Number);
+}
+
+describe("a grandchild that ignores SIGTERM is still killed", () => {
+  it("kill() sends SIGKILL to the group after the grace period even though claude exited first", async () => {
+    const s = stubbornStandIn();
+    const r = realRunner(s);
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
+    const gpid = await grandchildPid(s);
+    r.kill(run, { escalationMs: 500 });
+    await exitOf(run.child);
+    expect(isAlive(gpid)).toBe(true);
+    await waitFor(() => !isAlive(gpid), 4000);
+  });
+
+  it("stopAll() waits for the group, not only for claude", async () => {
+    const s = stubbornStandIn();
+    const r = realRunner(s);
+    await r.start({ ...BASE, worktreeDir: s.dir });
+    const gpid = await grandchildPid(s);
+    await r.stopAll({ timeoutMs: 5000, escalationMs: 300 });
+    expect(isAlive(gpid)).toBe(false);
+    expect(r.activeCount()).toBe(0);
+  });
+});
+
+describe("no new child during shutdown", () => {
+  it("start() after stopAll() began refuses and does not spawn", async () => {
+    const spawnFn = vi.fn(() => fakeChild());
+    const r = runner({ spawnFn });
+    const stopping = r.stopAll();
+    const run = await r.start(BASE);
+    await stopping;
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(run.child).toBeNull();
+    expect(run.spawnError).toBeInstanceOf(Error);
+    expect(run.spawnError.message).toMatch(/shutting down/);
+  });
+
+  it("board close() refuses a start that comes after it began, and stops a stubborn tree", async () => {
+    const s = stubbornStandIn();
+    const r = realRunner(s);
+    const tasksDir = fs.mkdtempSync(path.join(os.tmpdir(), "t0486-tasks-"));
+    tmpDirs.push(tasksDir);
+    const board = await startBoardServer({ tasksDir, taskStoreKind: "fs", runner: r });
+    await r.start({ ...BASE, worktreeDir: s.dir });
+    const gpid = await grandchildPid(s);
+    const closing = board.close();
+    const late = await r.start({ ...BASE, task: { id: "T-0100" }, worktreeDir: s.dir });
+    expect(late.child).toBeNull();
+    await closing;
+    expect(isAlive(gpid)).toBe(false);
+  }, 20000);
+});
+
+describe("a failed child leaves the active list", () => {
+  it("'error' then 'close' without 'exit' removes it and does not delay stopAll()", async () => {
+    const child = fakeChild();
+    const r = runner({ spawnFn: vi.fn(() => child) });
+    await r.start(BASE);
+    expect(r.activeCount()).toBe(1);
+    child.emit("error", new Error("spawn failed"));
+    child.emit("close");
+    expect(r.activeCount()).toBe(0);
+    const t0 = Date.now();
+    await r.stopAll({ timeoutMs: 5000 });
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});
+
+describe("stderr tail counts bytes", () => {
+  it("keeps at most 8192 bytes of multi-byte output", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0486e-"));
+    tmpDirs.push(dir);
+    const sysrun = writeScript(dir, "systemd-run", 'for i in $(seq 1 6000); do printf "é€é€" >&2; done; echo END >&2; exit 1');
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      systemdRunCommand: sysrun,
+      hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
+      logger: { warn() {} },
+      scopeAvailable: () => true
+    });
+    const run = await r.start({ ...BASE, worktreeDir: dir });
+    run.child.stdout.resume();
+    await Promise.race([run.closed, new Promise((res) => setTimeout(res, 3000))]);
+    const tail = run.stderrTail();
+    expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(8192);
+    expect(Buffer.byteLength(tail)).toBeGreaterThan(8000);
+    expect(tail.endsWith("END\n")).toBe(true);
+  });
+});
+
+describe("late output from a surviving grandchild", () => {
+  it("does not reach a finished phase", async () => {
+    const event = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "late" }] } });
+    const { appended } = await runPhaseWith(
+      "(sleep 1; echo '" + event + "') &\necho \"" + SCOPE_FAIL + "\" >&2\nexit 1",
+      { streamEndWaitMs: 200 }
+    );
+    await new Promise((r) => setTimeout(r, 1500));
+    expect(appended).toHaveLength(0);
   });
 });
