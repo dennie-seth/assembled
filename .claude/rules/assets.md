@@ -101,11 +101,11 @@ paths: ["assets/**"]
   finals, LoRA weights and checkpoints under `assets/final/` use LFS;
   `.gitattributes` has the exact patterns.
 
-## Blender renders (DL-33 to DL-35)
+## Blender renders (DL-33 to DL-36)
 
 A sprite rendered by Blender from committed scripts may ship. This is a second
 permitted origin beside a diffusion sample (DL-30). **`docs/decision-log.md`
-DL-33, DL-34 and DL-35 are the authority; read them before working on Blender
+DL-33 to DL-36 are the authority; read them before working on Blender
 art.**
 This section is a summary and grants no tool: if you cannot run Blender, that
 is a blocker to write down, as described above.
@@ -137,16 +137,19 @@ is a blocker to write down, as described above.
   lens may use its green `#00b004`. Both palette files are fixed in
   `tools/asset-gate/src/asset_gate/palette_register.py`; adding a palette or an
   exception there is a human decision.
-- **The green `#7ff0b0`** (DL-35) is allowed in Signal Tower Blender art for the
-  lamps, the tear with its light, and the resonance key, and for nothing else.
-  It is not in `home_palette.json`: the picture's record names it in
-  `palette_exception`. The gate cannot see what a green pixel shows, so whoever
-  reviews the picture checks that.
-- **Still open, do not settle or work around:** `#7ff0b0` for anything else,
-  such as the glow in the locker slots, whether the hero's palette satisfies
-  P-4 and how it changes in a palette swap, whether foreign palettes may use
-  the lens green, the palettes of other levels and worlds, and whether the
-  Blender character replaces the current one.
+- **The green `#7ff0b0`** is allowed in Signal Tower Blender art for the lamps,
+  the tear with its light, and the resonance key (DL-35), and for the slot of a
+  locker while the hero hides in it (DL-36), and for nothing else. An empty
+  locker's slot does not show it. The green is not in `home_palette.json`: the
+  picture's record names it in `palette_exception`. The record cites `DL-36`
+  when its uses include `occupied locker slot`, and `DL-35` otherwise. The gate
+  cannot see what a green pixel shows or whether the locker is occupied, so
+  whoever reviews the picture checks both.
+- **Still open, do not settle or work around:** `#7ff0b0` for anything
+  else, whether the hero's palette satisfies P-4 and how it changes
+  in a palette swap, whether foreign palettes may use the lens green, the
+  palettes of other levels and worlds, and whether the Blender character
+  replaces the current one.
 - **Record:** each sheet has a `.provenance.json` with every field DL-33 lists.
   Never invent a value; an inapplicable single value is `null` with the reason
   in `note`. `ASSET_PROVENANCE.md` gets a row with the Blender version, scripts,
