@@ -93,6 +93,33 @@ describe("recordedActorFromHeaders", () => {
   it("cuts a long name to 100 characters", () => {
     expect(recordedActorFromHeaders(h("x".repeat(250)))).toBe("x".repeat(100));
   });
+  it("checks the stored name: system plus many spaces and a letter is unknown", () => {
+    expect(recordedActorFromHeaders(h(`system${" ".repeat(94)}x`))).toBe("unknown");
+    expect(recordedActorFromHeaders(h(`importer${" ".repeat(150)}x`))).toBe("unknown");
+  });
+  it.each(["@DennieSeth", "dennieseth", "Dennie Seth", "  DENNIE-seth the great "])(
+    "marks a name containing the operator's as self-reported: %j",
+    (v) => {
+      expect(recordedActorFromHeaders(h(v))).toBe(`${v.trim()} (self-reported)`);
+    }
+  );
+  it("adds the mark once only", () => {
+    expect(recordedActorFromHeaders(h("@DennieSeth (self-reported)"))).toBe("@DennieSeth (self-reported)");
+  });
+  it("uses its own BOARD_HUMAN_ACTOR and ignores an operator with no letters or digits", () => {
+    expect(recordedActorFromHeaders(h("Zed Q"), { BOARD_HUMAN_ACTOR: "@zedq" })).toBe("Zed Q (self-reported)");
+    expect(recordedActorFromHeaders(h("@DennieSeth"), { BOARD_HUMAN_ACTOR: "@zedq" })).toBe("@DennieSeth");
+    expect(recordedActorFromHeaders(h("Alice"), { BOARD_HUMAN_ACTOR: "@@--" })).toBe("Alice");
+  });
+  it("keeps the mark within 100 characters on a long name", () => {
+    const out = recordedActorFromHeaders(h(`@DennieSeth${"y".repeat(200)}`));
+    expect(out.length).toBeLessThanOrEqual(100);
+    expect(out.endsWith(" (self-reported)")).toBe(true);
+    // the need for the mark is decided on the full name, even when the cut loses the operator
+    const late = recordedActorFromHeaders(h(`${"y".repeat(150)}DennieSeth`));
+    expect(late.length).toBeLessThanOrEqual(100);
+    expect(late.endsWith(" (self-reported)")).toBe(true);
+  });
 });
 
 describe("sender name reaches card_events over HTTP", () => {
