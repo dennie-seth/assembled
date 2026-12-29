@@ -92,20 +92,6 @@ function groupAlive(pgid) {
 }
 
 /**
- * Whether a process with id `pid` exists right now, as its /proc start time (null when none).
- * A process group id can only be reused after its group is empty, so a live process with our
- * leader's id after our leader ended is somebody else's.
- */
-function readProcStart(pid) {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Default probe: is `systemd-run` on PATH and is there a user session to talk to? Pure file
  * checks, no process is spawned.
  */
@@ -175,7 +161,7 @@ export class ClaudeCliRunner extends AgentRunner {
     hostEnv = process.env,
     systemdRunCommand = "systemd-run",
     scopeAvailable,
-    procStartFn = readProcStart,
+    groupGraceMs = DEFAULT_KILL_ESCALATION_MS,
     logger = console
   } = {}) {
     super();
@@ -188,10 +174,11 @@ export class ClaudeCliRunner extends AgentRunner {
     this.systemdRunCommand = systemdRunCommand;
     this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
     this.logger = logger;
-    this.procStartFn = procStartFn;
+    this.groupGraceMs = groupGraceMs;
     this.activeChildren = new Set();
-    // Process groups whose leader exited but may still hold a grandchild (own scope: nothing else ends it).
-    this.lingeringGroups = new Set();
+    // pgid -> promise, for groups whose leader exited while members lived on (own scope: nothing
+    // else ends them). An entry exists only while that group is being ended and is dropped once gone.
+    this.endingGroups = new Map();
     this.closing = false;
     this._memoryPlan = null;
   }
@@ -379,10 +366,9 @@ export class ClaudeCliRunner extends AgentRunner {
       this.activeChildren.add(child);
       child.once("exit", () => {
         this.activeChildren.delete(child);
-        if (typeof child.pid === "number") {
-          for (const pgid of this.lingeringGroups) if (!groupAlive(pgid)) this.lingeringGroups.delete(pgid);
-          if (groupAlive(child.pid)) this.lingeringGroups.add(child.pid);
-        }
+        // The leader just exited: while members of its group live, the number cannot have been
+        // reused, so a live group here is ours. End it right away.
+        if (typeof child.pid === "number" && groupAlive(child.pid)) this._endGroup(child.pid);
       });
       // A child that failed to start emits 'error' and 'close' but never 'exit'.
       child.once("close", () => this.activeChildren.delete(child));
@@ -462,6 +448,40 @@ export class ClaudeCliRunner extends AgentRunner {
   }
 
   /**
+   * Ends a group that outlived its leader: SIGTERM, the grace period, a fresh check that the group
+   * still exists, then SIGKILL; the entry is dropped once the group is gone. Started once per group.
+   */
+  _endGroup(pgid) {
+    if (this.endingGroups.has(pgid)) return this.endingGroups.get(pgid);
+    const sleep = (ms) =>
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, ms);
+        if (typeof t.unref === "function") t.unref();
+      });
+    const send = (signal) => {
+      try {
+        process.kill(-pgid, signal);
+      } catch {
+        // gone already
+      }
+    };
+    const done = (async () => {
+      try {
+        send("SIGTERM");
+        await sleep(this.groupGraceMs);
+        if (!groupAlive(pgid)) return;
+        send("SIGKILL");
+        // SIGKILL cannot be ignored; wait briefly for the group to disappear, never indefinitely.
+        for (let i = 0; i < 20 && groupAlive(pgid); i += 1) await sleep(50);
+      } finally {
+        this.endingGroups.delete(pgid);
+      }
+    })();
+    this.endingGroups.set(pgid, done);
+    return done;
+  }
+
+  /**
    * T-0486: a child in its own scope no longer dies with the board's unit, so board shutdown
    * stops every active child itself. Resolves once all have exited or after `timeoutMs`.
    */
@@ -469,8 +489,7 @@ export class ClaudeCliRunner extends AgentRunner {
     // From this moment no new child can start (see start()).
     this.closing = true;
     const children = [...this.activeChildren];
-    const leftover = [...this.lingeringGroups].filter((pgid) => !children.some((c) => c.pid === pgid));
-    if (children.length === 0 && leftover.length === 0) return;
+    if (children.length === 0 && this.endingGroups.size === 0) return;
     // A child that failed to start emits 'error' and 'close' but never 'exit': either ends the wait.
     const exits = children.map(
       (child) =>
@@ -481,15 +500,11 @@ export class ClaudeCliRunner extends AgentRunner {
         })
     );
     for (const child of children) this.kill(child, { escalationMs });
-    // A leader that already exited may leave a grandchild behind: signal its group the same way.
-    for (const pgid of leftover) this.kill({ pid: pgid, kill() {} }, { escalationMs });
-    const pgids = [...children.map((c) => c.pid), ...leftover].filter((pid) => typeof pid === "number");
-    let finished = false;
-    // Only asked after the leader's exit was awaited: a live process with its id is then foreign.
-    const ours = (pgid) => groupAlive(pgid) && this.procStartFn(pgid) === null;
+    // Groups already being ended (leader gone earlier) keep their own timer: waited for, never restarted.
+    // A group whose leader exits now is ended by the exit handler; its promise is awaited after the exits.
     const gone = async () => {
       await Promise.all(exits);
-      while (!finished && pgids.some(ours)) await new Promise((resolve) => setTimeout(resolve, 50));
+      await Promise.all([...this.endingGroups.values()]);
     };
     let timer;
     await Promise.race([
@@ -499,9 +514,7 @@ export class ClaudeCliRunner extends AgentRunner {
         if (typeof timer.unref === "function") timer.unref();
       })
     ]);
-    finished = true;
     clearTimeout(timer);
-    for (const pgid of pgids) if (!ours(pgid)) this.lingeringGroups.delete(pgid);
   }
 
   observe(run) {
@@ -529,20 +542,19 @@ export class ClaudeCliRunner extends AgentRunner {
     const sendSignal = (signal) => {
       if (dropped) return;
       if (pid !== null) {
-        const leaderEnded = child.exitCode != null || child.signalCode != null || this.lingeringGroups.has(pid);
+        const leaderEnded = child.exitCode != null || child.signalCode != null;
         if (leaderEnded) {
-          // Only grandchildren can be left. A group that is gone is dropped and never signalled
-          // again; a live process with the leader's id is another program's (the number was
-          // reused) and must not get our signal.
-          if (this.procStartFn(pid) !== null || !groupAlive(pid)) {
+          // Only grandchildren can be left, and only a group we are ending is known to be ours.
+          // Anything else (never had members, or already gone) is never signalled: its number may
+          // belong to another program by now.
+          if (!this.endingGroups.has(pid) || !groupAlive(pid)) {
             dropped = true;
-            this.lingeringGroups.delete(pid);
             return;
           }
           try {
             process.kill(-pid, signal);
           } catch {
-            this.lingeringGroups.delete(pid);
+            dropped = true;
           }
           return;
         }
