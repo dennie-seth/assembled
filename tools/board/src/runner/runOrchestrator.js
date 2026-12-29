@@ -1118,8 +1118,8 @@ export class RunOrchestrator {
    * no-delete guardrails `plannerDiffGuard.js` enforces via git diff in fs mode, just applied to
    * two in-memory snapshots instead) and deletes the scratch directory before returning -- the
    * implementer phase that follows must never see it. In fs mode this whole block is a no-op:
-   * the planner edits the real tasks/*.md file and commits it as part of the card's own branch,
-   * unchanged from before this refactor.
+   * the planner edits the real tasks/*.md file in the card's worktree. The planner has no git, so
+   * it does not commit; the file is left as the planner saved it.
    */
   async _planUnassignedCard(taskId, task, worktreeDir, runLog) {
     this.hub.broadcast({

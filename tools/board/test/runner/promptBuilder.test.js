@@ -334,7 +334,7 @@ describe("buildPlannerPrompt — card-expansion prompt for unassigned cards", ()
     expect(prompt).not.toContain("Write the failing test cases first");
   });
 
-  it("instructs the planner to expand the spec and commit, not to implement the work", () => {
+  it("instructs the planner to expand the spec, not to implement the work", () => {
     const prompt = buildPlannerPrompt({ task: UNASSIGNED_TASK, agentDef: PLANNER_AGENT_DEF });
     // Must say something about expanding/planning, and explicitly say not to implement
     expect(prompt.toLowerCase()).toMatch(/expand|spec|acceptance criteria/);
