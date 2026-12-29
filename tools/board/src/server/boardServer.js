@@ -89,7 +89,9 @@ export async function startBoardServer({
   // Injectable for tests only (a hung/rejecting drain, a short bound); production always gets the
   // real drainPendingUsageWrites and a bound comfortably inside systemd's 90s final-SIGTERM timeout.
   drainPendingUsageWritesFn = drainPendingUsageWrites,
-  usageDrainTimeoutMs = Number(process.env.BOARD_USAGE_DRAIN_TIMEOUT_MS) || 3000
+  usageDrainTimeoutMs = Number(process.env.BOARD_USAGE_DRAIN_TIMEOUT_MS) || 3000,
+  // Injectable for tests only: lets a test own the runner whose active runs close() must stop.
+  runner = new ClaudeCliRunner()
 }) {
   if (host !== "127.0.0.1") {
     throw new Error("Board server must bind to 127.0.0.1 only");
@@ -108,11 +110,12 @@ export async function startBoardServer({
   const restartCoordinator = createRestartCoordinator();
   // T-0485: read BOARD_QUIET_HOURS once; the runner and the auto-launch poller share this value.
   const quietHours = quietHoursFromEnv();
+  // T-0486: children run in their own memory-limited scopes, so close() stops them itself.
   const orchestrator = new RunOrchestrator({
     quietHours,
     store,
     hub,
-    runner: new ClaudeCliRunner(),
+    runner,
     repoRoot: REPO_ROOT,
     worktreesDir: path.join(REPO_ROOT, "worktrees"),
     runsDir: path.join(tasksDir, ".runs"),
@@ -324,6 +327,11 @@ export async function startBoardServer({
       autoPullPoller.stop();
       selfImprovementLoop.stop();
       orphanReaper.stop();
+      try {
+        await runner.stopAll();
+      } catch (err) {
+        console.error("[board] error while stopping active runs:", err);
+      }
       hub.close();
       ptyBridge.close();
       if (watcher) await watcher.close();

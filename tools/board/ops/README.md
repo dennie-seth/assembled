@@ -599,6 +599,38 @@ unit changes.
 - **The Run button is exempt.** A person pressed it, so a manual run is neither
   refused nor stopped; it logs that it is running in quiet hours.
 
+## Per-run memory limit (T-0486)
+
+On 2026-12-27 a test in a T-0480 run used all 32 GB of WSL memory; the kernel
+killed a process in the board's cgroup and systemd stopped the whole unit
+(`OOMPolicy=stop`). Now each agent child starts in its own scope:
+`systemd-run --user --scope --quiet --collect --property=MemoryMax=20G
+--property=OOMPolicy=continue env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS
+claude ...`. The scope and `env` each exec the next command in place, so the
+recorded pid, process-group kill and orphan reaper behave as before. Only
+`systemd-run` gets `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; `env -u`
+removes them, so the agent and its tools are not handed the user session. This is
+no hard barrier: a process of the same Linux user can still find the session
+(for example through `/run/user/<uid>/bus`).
+
+- **The limit** is `BOARD_RUN_MEMORY_MAX` in the board service's environment
+  (the systemd drop-in): default `20G`; any systemd size (`512M`, `8G`, `50%`).
+  `off` starts children exactly as before. A malformed value (including zero in
+  any unit, and a percentage above 100) logs one warning and uses `20G`. Restart the board service after changing it.
+- **Without `systemd-run` or a user session** (CI, no `XDG_RUNTIME_DIR`), children
+  start unscoped and the board logs once: `agent runs have no memory limit`.
+- **Stopping the board** stops every active child itself (they no longer share
+  the unit's cgroup). From the first moment of shutdown no new child starts,
+  then the board waits (up to 10 s) until every child and its process group
+  are gone, with SIGKILL to the group after the grace period.
+- **Recognise a run that hit the limit:** the reliable sign is the scope's
+  out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
+  `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
+  Usually a tool process is killed and `claude` goes on, so the run may not end
+  at all. When `claude` itself is killed, the board reports the run as ended by
+  `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
+  scopes as `run-u<N>.scope`.
+
 ## Scheduled approval-ledger export (T-0434)
 
 ### The incident
