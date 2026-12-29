@@ -156,11 +156,16 @@ describe("the read check can fail", () => {
       const triggers = { pull_request: ["tools/board/**"], push: ["tools/board/**"] };
       const records = readRecordLog(log);
       // Only LICENSE: temp folders, node_modules, a missing file and an existence check are not.
-      expect(evaluateCoverage({ records, repoRoot, triggers, fullRun: false })).toEqual([
+      expect(evaluateCoverage({ records, repoRoot, triggers, fullRun: false }).sort()).toEqual([
+        "test/fixtures/ciBoardTriggerPaths/readsOutside.fixture.js > (module import) reads " +
+          "assets/final/palette/home_palette.json, which ci-board.yml `paths` does not cover",
         "test/fixtures/ciBoardTriggerPaths/readsOutside.fixture.js > fixture > reads LICENSE reads " +
           "LICENSE, which ci-board.yml `paths` does not cover"
       ]);
-      const covered = { pull_request: [...triggers.pull_request, "LICENSE"], push: [] };
+      const covered = {
+        pull_request: [...triggers.pull_request, "LICENSE", "assets/final/palette/**"],
+        push: []
+      };
       covered.push = covered.pull_request;
       expect(evaluateCoverage({ records, repoRoot, triggers: covered, fullRun: false })).toEqual([]);
     } finally {

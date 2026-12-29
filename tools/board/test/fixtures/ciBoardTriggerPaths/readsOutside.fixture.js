@@ -12,6 +12,11 @@ describe("fixture", () => {
     expect(fs.readFileSync(path.join(repoRoot, "LICENSE"), "utf8").length).toBeGreaterThan(0);
   });
 
+  it("imports a repo file outside tools/board", async () => {
+    const mod = await import("../../../../../assets/final/palette/home_palette.json");
+    expect(mod.default).toBeTruthy();
+  });
+
   it("reads only ignorable or covered things", () => {
     fs.readFileSync(path.join(process.cwd(), "package.json"), "utf8");
     fs.readdirSync(path.join(process.cwd(), "node_modules"));
