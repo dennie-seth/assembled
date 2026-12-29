@@ -936,8 +936,23 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 | **Ledger too old** | the ledger on `origin/develop` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
 | **Missed runs** | the last run in `history.log` is more than 9h ago (two missed runs), or the log is missing and the board has been up over 9h | the timer or script has stopped |
 
+- Each check is **good, bad or unknown**. One bad result raises the alert; the card is retired only
+  when both are good. So a board restart while the job is stopped keeps an open alert open and makes
+  no second one. Unknown covers the first hour after the board starts, a missing log before 9h of
+  uptime, and a job log that cannot be read (logged; the card then says the job's result was
+  unavailable). An old ledger still raises the alert whatever the log does.
 - The missed-runs check starts an hour after the board starts, so a run the timer catches up after
-  the PC was off can finish first.
+  the PC was off can finish first. The same hour is waited again after sleep, when more than two
+  hours lie between two checks; the ledger's age is still checked then, and an open alert stays. A
+  missing log still counts from the board's start, not from the wake-up.
+- A last run dated in the future is no proof of a run: the latest earlier entry counts, and with
+  none the log counts as missing. A ledger dated in the future is called invalid on the card, which
+  then gives no CI deadline.
+- Only the board process that owns the database checks (the same ownership the reaper uses), so a
+  second board process makes no second alert. The card is recognised by its marker as the first
+  line, its own title and agent `dispatch`; another card that quotes the marker is left alone.
+- The `git fetch` uses `--no-write-fetch-head`, so the live checkout's `FETCH_HEAD` is untouched. A
+  failed fetch is logged at every check and the card says the last known copy was used.
 - **One failed refresh is not an alert.** While the ledger is under 18h old and the job is still
   running, a failed run makes no card; it stays visible as a failed service and in the log. If a card
   is made, it quotes the job's last result.
