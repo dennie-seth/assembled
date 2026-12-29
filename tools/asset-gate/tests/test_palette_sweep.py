@@ -605,7 +605,8 @@ def test_sweep_says_it_cannot_see_whether_the_locker_is_occupied():
 def test_success_message_names_palette_or_recorded_exception(root):
     put_green(root, green_ex(use=LOCKER, allowed_by="DL-36"))
     text = " ".join(r.reason for r in sweep(root) if "lamp.png" in r.reason)
-    assert "each visible colour is in its registered palette or allowed by a recorded exception" in text
+    want = "each visible colour is in its registered palette or allowed by a recorded exception"
+    assert want in text
 
 
 # ------------------------------------------------------- indexed / slot rules
