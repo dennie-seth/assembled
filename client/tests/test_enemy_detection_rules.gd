@@ -40,7 +40,7 @@ func _run() -> void:
 	await _test_watcher_detection_signal()
 	await _test_watcher_patrol()
 	if _failures.is_empty():
-		print("enemy detection rules PASS")
+		print("T-0469 PASS: enemy detection rules")
 		quit(0)
 	else:
 		for failure: String in _failures:
