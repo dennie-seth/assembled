@@ -258,3 +258,123 @@ describe("kill and shutdown with a real process tree", () => {
     await expect(runner().stopAll()).resolves.toBeUndefined();
   });
 });
+
+// ---- Second round: systemd-run fails to create the scope (start failure vs agent crash) ----
+
+const SCOPE_FAIL = "Failed to start transient scope unit: Access denied";
+
+function writeScript(dir, name, body) {
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, "#!/bin/bash\n" + body + "\n", { mode: 0o755 });
+  return file;
+}
+
+async function runPhaseWith(sysrunBody, opts = {}) {
+  const { writeDelayMs = 0, streamEndWaitMs } = opts;
+  const { RunOrchestrator } = await import("../../src/runner/runOrchestrator.js");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0486b-"));
+  tmpDirs.push(dir);
+  const sysrun = writeScript(dir, "systemd-run", sysrunBody);
+  const r = new ClaudeCliRunner({
+    spawnFn: nodeSpawn,
+    command: "claude",
+    systemdRunCommand: sysrun,
+    hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
+    logger: { warn() {} },
+    scopeAvailable: () => true
+  });
+  const o = new RunOrchestrator({
+    store: {},
+    hub: { broadcast: vi.fn() },
+    runner: r,
+    git: {},
+    github: {},
+    repoRoot: "/repo",
+    worktreesDir: "/repo/worktrees",
+    runsDir: "/repo/tasks/.runs",
+    writeRunStateFn: async () => {
+      if (writeDelayMs) await new Promise((res) => setTimeout(res, writeDelayMs));
+    },
+    ...(streamEndWaitMs !== undefined ? { streamEndWaitMs } : {})
+  });
+  const appended = [];
+  const t0 = Date.now();
+  const result = await o._runPhase({
+    taskId: "T-0099",
+    task: TASK,
+    phase: "implementer",
+    agent: "infra",
+    prompt: "do it",
+    allowedTools: ["Read"],
+    worktreeDir: dir,
+    runLog: { runId: "run-1", path: path.join(dir, "run.jsonl"), append: async (e) => appended.push(e) }
+  });
+  return { o, result, appended, elapsed: Date.now() - t0, dir };
+}
+
+describe("systemd-run cannot create the scope", () => {
+  it("runner keeps only the last 8 KB of stderr and records the exit without a caller listener", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0486c-"));
+    tmpDirs.push(dir);
+    const sysrun = writeScript(dir, "systemd-run", 'head -c 20000 /dev/zero | tr "\\0" x >&2; echo END >&2; exit 1');
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      systemdRunCommand: sysrun,
+      hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
+      logger: { warn() {} },
+      scopeAvailable: () => true
+    });
+    const run = await r.start({ ...BASE, worktreeDir: dir });
+    expect(run.scoped).toBe(true);
+    run.child.stdout.resume();
+    await Promise.race([run.closed, new Promise((res) => setTimeout(res, 3000))]);
+    expect(run.exitInfo).toEqual({ code: 1, signal: null });
+    expect(run.stderrTail().length).toBe(8192);
+    expect(run.stderrTail().endsWith("END\n")).toBe(true);
+  });
+
+  it("reports '<phase> failed to start: <line>' even when writing run state is slow", async () => {
+    const { o, result, elapsed } = await runPhaseWith('echo "' + SCOPE_FAIL + '" >&2\nexit 1', { writeDelayMs: 300 });
+    expect(result.spawnError?.message).toBe(SCOPE_FAIL);
+    expect(o._crashReason("implementer", result)).toBe("implementer failed to start: " + SCOPE_FAIL);
+    expect(elapsed).toBeLessThan(2500);
+  });
+
+  it("an agent that sent an event and then exits 1 stays an exit with code 1", async () => {
+    const event = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "hi" }] } });
+    const { o, result, appended } = await runPhaseWith(
+      "echo '" + event + "'\necho \"" + SCOPE_FAIL + "\" >&2\nexit 1",
+      { writeDelayMs: 300 }
+    );
+    expect(result.spawnError).toBeFalsy();
+    expect(appended).toHaveLength(1);
+    expect(o._crashReason("implementer", result)).toBe("implementer process exited with code 1");
+  });
+
+  it("a plain exit 1 without the scope message stays an exit with code 1", async () => {
+    const { o, result } = await runPhaseWith('echo "some other error" >&2\nexit 1');
+    expect(o._crashReason("implementer", result)).toBe("implementer process exited with code 1");
+  });
+
+  it("a surviving grandchild holding the streams open does not hold the run up", async () => {
+    const dir0 = fs.mkdtempSync(path.join(os.tmpdir(), "t0486d-"));
+    tmpDirs.push(dir0);
+    const pidFile = path.join(dir0, "sleep.pid");
+    const { result, elapsed } = await runPhaseWith(
+      "sleep 30 &\necho $! > " + JSON.stringify(pidFile) + "\necho \"" + SCOPE_FAIL + "\" >&2\nexit 1",
+      { streamEndWaitMs: 300 }
+    );
+    try {
+      expect(result.spawnError?.message).toBe(SCOPE_FAIL);
+      expect(elapsed).toBeLessThan(3000);
+    } finally {
+      if (fs.existsSync(pidFile)) {
+        try {
+          process.kill(Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    }
+  });
+});
