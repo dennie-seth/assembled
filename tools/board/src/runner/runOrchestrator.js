@@ -48,7 +48,7 @@ import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from ".
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
 import { TRANSITIONS } from "./lifecycle.js";
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
-import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
+import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, editorSourceOf, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 
 /**
@@ -1770,6 +1770,7 @@ export class RunOrchestrator {
           type: "acceptance-edit",
           seenAt: this.now().toISOString(),
           editor,
+          editorSource: editorSourceOf(editor),
           editedAt: edit?.at ?? null,
           text: live,
           hash: live === "" ? null : acceptanceHashOf(live)
@@ -1781,11 +1782,12 @@ export class RunOrchestrator {
         return { stop: true };
       }
       freeze.editor = editor;
+      freeze.editorSource = editorSourceOf(editor);
       freeze.lastSeen = live;
     }
     freeze.differed = live !== freeze.section;
     const promptTask = freeze.differed
-      ? { ...task, body: substituteAcceptance(task.body, freeze, { editor: freeze.editor }) }
+      ? { ...task, body: substituteAcceptance(task.body, freeze, { editor: freeze.editor, editorSource: freeze.editorSource }) }
       : task;
     return { promptTask, frozenSection: freeze.section };
   }

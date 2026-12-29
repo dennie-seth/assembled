@@ -486,8 +486,13 @@ provenance notice update) stay `system`. Old rows are not changed. T-0449 reads 
 Acceptance edit from these rows.
 
 **The name is self-reported.** Anyone who can reach the board can send any name, so it proves
-nothing, is no evidence of an approval, and is not used for any decision. The approval gate, the
-rescope rule, `approved_by`, comment authors and `uploaded_by` do not read it.
+nothing, is no evidence of an approval, and is not used for any decision. The approval gate reads
+`X-Board-Actor` independently through `actorFromHeaders`. The recorded `card_events.actor` value
+is self-reported and is never used as evidence of identity or approval. A sent name that contains
+the configured operator's name (letters and digits only, any case) is stored with
+` (self-reported)` after it, once, within the 100 characters. Agents' prompts show the name as
+short plain text, labelled self-reported and not verified; the run log's `editorSource` says
+`self-reported`, `board` or `none`.
 
 ---
 

@@ -253,18 +253,32 @@ const BOARD_OWN_ACTOR_NAMES = Object.freeze(new Set(["system", "importer"]));
  *
  * One usable name, trimmed and otherwise as sent, cut to 100 characters. A missing or blank
  * header, `unknown`, several names, and the board's own `system`/`importer` (any case) are all
- * recorded as `unknown`: a request must not pass for the board itself.
+ * recorded as `unknown`: a request must not pass for the board itself. The check runs on the
+ * stored (cut, trimmed) name. A name containing the configured operator's (letters and digits,
+ * any case) is stored with " (self-reported)" after it, once; that is decided on the full sent
+ * name, and the cut leaves room for the mark. Never read by the approval gate.
  */
-export function recordedActorFromHeaders(headers = {}) {
+export function recordedActorFromHeaders(headers = {}, env = process.env) {
   const raw = headers[ACTOR_HEADER];
   const joined = Array.isArray(raw) ? raw.join(",") : raw;
   if (typeof joined !== "string") return UNKNOWN_ACTOR;
   const parts = joined.split(",").map((part) => part.trim());
   if (parts.length !== 1) return UNKNOWN_ACTOR;
-  const [name] = parts;
+  const [full] = parts;
+  const operator = alnumFold(humanActorFromEnv(env));
+  const marked = operator.length > 0 && alnumFold(full).includes(operator) && !full.endsWith(SELF_REPORTED_MARK);
+  const room = marked ? RECORDED_ACTOR_MAX_LENGTH - SELF_REPORTED_MARK.length : RECORDED_ACTOR_MAX_LENGTH;
+  const name = full.slice(0, room).trim();
   const lower = name.toLowerCase();
   if (name.length === 0 || lower === UNKNOWN_ACTOR || BOARD_OWN_ACTOR_NAMES.has(lower)) return UNKNOWN_ACTOR;
-  return name.slice(0, RECORDED_ACTOR_MAX_LENGTH);
+  return marked ? name + SELF_REPORTED_MARK : name;
+}
+
+const SELF_REPORTED_MARK = " (self-reported)";
+
+/** Letters and digits only, case folded. */
+function alnumFold(text) {
+  return String(text).replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
 
 /**
