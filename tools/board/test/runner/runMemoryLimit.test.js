@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ClaudeCliRunner, DEFAULT_ENV_ALLOWLIST } from "../../src/runner/claudeCliRunner.js";
+import { startBoardServer } from "../../src/server/boardServer.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
 // T-0486: each agent child runs in its own memory-limited systemd scope. No test here allocates
@@ -249,6 +250,21 @@ describe("kill and shutdown with a real process tree", () => {
     const gpidFile = path.join(s.dir, "grandchild.pid");
     const gpid = Number(await waitFor(() => fs.existsSync(gpidFile) && fs.readFileSync(gpidFile, "utf8").trim()));
     await r.stopAll({ timeoutMs: 3000 });
+    expect(isAlive(run.child.pid)).toBe(false);
+    await waitFor(() => !isAlive(gpid));
+    expect(r.activeCount()).toBe(0);
+  });
+
+  it("closing the board server stops the active runs through its runner", async () => {
+    const s = standIn();
+    const r = realRunner(s);
+    const tasksDir = fs.mkdtempSync(path.join(os.tmpdir(), "t0486-tasks-"));
+    tmpDirs.push(tasksDir);
+    const board = await startBoardServer({ tasksDir, taskStoreKind: "fs", runner: r });
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
+    const gpidFile = path.join(s.dir, "grandchild.pid");
+    const gpid = Number(await waitFor(() => fs.existsSync(gpidFile) && fs.readFileSync(gpidFile, "utf8").trim()));
+    await board.close();
     expect(isAlive(run.child.pid)).toBe(false);
     await waitFor(() => !isAlive(gpid));
     expect(r.activeCount()).toBe(0);
