@@ -14,6 +14,7 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -86,6 +87,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => false),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
@@ -150,6 +152,7 @@ describe("RunOrchestrator — empty-diff guard: no commits on branch", () => {
     const store = makeStore([baseTask()]);
     const git = makeGit({
       diffNames: vi.fn(async () => []),
+      ...ORDINARY_BRANCH_GIT,
       commitAll: vi.fn(async () => false) // capture safety net finds nothing to commit
     });
     const runner = makeRunner();

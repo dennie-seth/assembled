@@ -20,6 +20,7 @@ import pytest
 from PIL import Image
 
 from asset_gate import cli
+from asset_gate import palette_register as pr
 from asset_gate import palette_sweep as ps
 from asset_gate.palette import load_palette
 from asset_gate.palette_register import REGISTER
@@ -161,9 +162,20 @@ def test_home_palette_is_unchanged():
     assert sha(REPO / HOME_FILE) == next(e for e in REGISTER if e.file == HOME_FILE).file_sha256
 
 
-def test_green_is_not_registered_anywhere():
-    for e in REGISTER:
-        assert all(x["colour"].lower() != GREEN for x in e.exceptions)
+def test_green_is_registered_only_on_the_home_entry():
+    hero, home = REGISTER
+    assert all(x["colour"].lower() != GREEN for x in hero.exceptions)
+    greens = [x for x in home.exceptions if x["colour"].lower() == GREEN]
+    assert len(greens) == 1
+    g = greens[0]
+    assert g["index"] is None
+    assert g["status"] == "decided"
+    assert g["allowed_by"] == "DL-35"
+    assert tuple(g["uses"]) == ("lamps", "tear", "resonance key")
+    assert "undecided" not in " ".join(
+        (ps.__doc__ or "", pr.__doc__ or "")
+    )
+    assert not hasattr(ps, "UNDECIDED_GREEN")
 
 
 # --------------------------------------------------------------- hero sheets
@@ -293,6 +305,193 @@ def test_home_sheet_cannot_use_an_exception(root):
         [HOME_PAL.rgb_by_index[i] for i in range(16)], [1, 2, 3], transparent0=False
     ), record("home", palette_exception=GOGGLE))
     assert failed(sweep(root))
+
+
+# ------------------------------------------------- the green #7ff0b0 (T-0484, DL-35)
+
+LAMP_REL = "props/blender/lamp.png"
+
+
+def green_ex(**over) -> dict:
+    return {
+        "colour": GREEN,
+        "index": None,
+        "use": "lamps",
+        "status": "decided",
+        "allowed_by": "DL-35",
+        **over,
+    }
+
+
+def home_rgba(extra=None, alpha=255):
+    """Unindexed home-palette picture; ``extra`` is one more (r, g, b) pixel."""
+    arr = np.zeros((3, 4, 4), dtype=np.uint8)
+    arr[..., :3] = HOME_PAL.rgb_by_index[3]
+    arr[..., 3] = 255
+    if extra is not None:
+        arr[0, 0] = (*extra, alpha)
+    return Image.fromarray(arr)
+
+
+GREEN_RGB = (0x7F, 0xF0, 0xB0)
+
+
+def put_green(root, ex, im=None, rel=LAMP_REL, **rec_over):
+    put(root, rel, im if im is not None else home_rgba(GREEN_RGB),
+        record("home", palette_exception=ex, **rec_over))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "lamps",
+        "tear",
+        "resonance key",
+        "lamps,tear",
+        "lamps, tear, resonance key",
+        "Resonance Key,TEAR , lamps",
+        "  LAMPS  ",
+    ],
+)
+def test_green_passes_unindexed_with_one_or_more_listed_uses(root, use):
+    put_green(root, green_ex(use=use))
+    results = sweep(root)
+    assert not failed(results), [r.reason for r in results]
+
+
+@pytest.mark.parametrize(
+    "ex",
+    [
+        None,
+        green_ex(use="coat"),
+        green_ex(use="lamps, coat"),
+        green_ex(use="coat, lamps"),
+        green_ex(use="lamps, tear, resonance key, coat"),
+        green_ex(use="lamps, lamps"),
+        green_ex(use="lamps, LAMPS"),
+        green_ex(use="lamps,"),
+        green_ex(use=",lamps"),
+        green_ex(use="lamps,,tear"),
+        green_ex(use="lamps, ,tear"),
+        green_ex(use=""),
+        green_ex(use="   "),
+        green_ex(use=None),
+        green_ex(use=["lamps"]),
+        green_ex(status="proposed"),
+        green_ex(status="undecided", allowed_by=None),
+        green_ex(allowed_by="DL-34"),
+        green_ex(allowed_by="DL-1"),
+        green_ex(allowed_by=None),
+        green_ex(index=0),
+        green_ex(index=15),
+        green_ex(index=False),
+        green_ex(colour="#00b004"),
+        green_ex(colour="#7ff0b1"),
+    ],
+)
+def test_green_fails_with_a_bad_exception(root, ex):
+    put_green(root, ex)
+    assert failed(sweep(root))
+
+
+def test_failure_names_the_reason(root):
+    put_green(root, None)
+    assert any("palette_exception is null" in r.reason for r in failed(sweep(root)))
+    put_green(root, green_ex(use="lamps, coat"))
+    assert any("coat" in r.reason for r in failed(sweep(root)))
+    put_green(root, green_ex(use="tear, TEAR"))
+    assert any("more than once" in r.reason for r in failed(sweep(root)))
+    put_green(root, green_ex(use="tear,"))
+    assert any("empty" in r.reason for r in failed(sweep(root)))
+
+
+def test_indexed_home_picture_showing_green_fails_whatever_the_record_says(root):
+    table = [HOME_PAL.rgb_by_index[i] for i in range(15)] + [GREEN_RGB]
+    im = indexed(table, [1, 2, 15], transparent0=False)
+    for ex in (None, green_ex(), green_ex(index=15), green_ex(index=None, use="tear")):
+        put_green(root, ex, im)
+        assert failed(sweep(root))
+
+
+def test_green_fails_on_a_hero_sheet(root):
+    table = hero_table()
+    table[15] = GREEN_RGB
+    for ex in (None, green_ex(), green_ex(index=15), {**GOGGLE, "colour": GREEN}):
+        put(root, HERO_REL, indexed(table, list(range(1, 16))), record(palette_exception=ex))
+        assert failed(sweep(root))
+
+
+def test_green_fails_unindexed_in_a_hero_path(root):
+    put(root, HERO_REL, home_rgba(GREEN_RGB), record(palette_exception=green_ex()))
+    assert failed(sweep(root))
+
+
+def test_green_fails_in_another_world(root):
+    rec = record("home", palette_exception=green_ex())
+    rec["palette_source"]["world"] = "Elsewhere"
+    put(root, LAMP_REL, home_rgba(GREEN_RGB), rec)
+    assert failed(sweep(root))
+
+
+def test_lens_green_still_fails_on_home_art(root):
+    for ex in (None, {**GOGGLE, "index": None}, green_ex(colour="#00b004")):
+        put(root, LAMP_REL, home_rgba((0, 0xB0, 4)), record("home", palette_exception=ex))
+        assert failed(sweep(root))
+
+
+def test_exception_does_not_open_other_colours(root):
+    im = home_rgba(GREEN_RGB)
+    arr = np.array(im)
+    arr[1, 1, :3] = (1, 2, 3)
+    put_green(root, green_ex(), Image.fromarray(arr))
+    res = failed(sweep(root))
+    assert res and "#010203" in res[0].reason
+
+
+def test_green_one_step_away_fails_even_with_the_exception(root):
+    for near in ((0x7F, 0xF0, 0xB1), (0x7E, 0xF0, 0xB0), (0x7F, 0xF1, 0xB0)):
+        put_green(root, green_ex(), home_rgba(near))
+        assert failed(sweep(root))
+
+
+def test_green_next_to_its_neighbour_fails_even_when_green_is_present(root):
+    im = home_rgba(GREEN_RGB)
+    arr = np.array(im)
+    arr[2, 3, :3] = (0x7F, 0xF0, 0xB1)
+    put_green(root, green_ex(), Image.fromarray(arr))
+    assert failed(sweep(root))
+
+
+def test_record_naming_green_the_picture_does_not_show_fails(root):
+    put_green(root, green_ex(), home_rgba())
+    assert any("does not show" in r.reason for r in failed(sweep(root)))
+
+
+def test_fully_transparent_green_needs_no_exception_and_cannot_justify_one(root):
+    im = home_rgba(GREEN_RGB, alpha=0)
+    put_green(root, None, im)
+    assert not failed(sweep(root))
+    put_green(root, green_ex(), im)
+    assert failed(sweep(root))
+
+
+def test_partly_transparent_green_counts_as_shown(root):
+    im = home_rgba(GREEN_RGB, alpha=1)
+    put_green(root, None, im)
+    assert failed(sweep(root))
+    put_green(root, green_ex(), im)
+    assert not failed(sweep(root))
+
+
+def test_green_exception_needs_the_rest_of_the_record_to_match(root):
+    put_green(root, green_ex(), palette_status={"status": "alternative", "decided_by": "x"})
+    assert failed(sweep(root))
+
+
+def test_sweep_trusts_the_record_on_what_uses_the_green():
+    text = (Path(ps.__file__)).read_text()
+    assert "cannot see" in text and "trusts the record" in text
+    assert "undecided" not in text.lower()
 
 
 # ------------------------------------------------------- indexed / slot rules

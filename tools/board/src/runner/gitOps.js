@@ -337,7 +337,12 @@ export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
 export class PushRefusedError extends Error {
   constructor({ kind, branch, remoteSha, localSha, worktreeDir, gitOutput }) {
     const where = `The local branch ${branch} (at ${localSha ?? "unknown"}) and its worktree ${worktreeDir} are untouched, so no work is lost.`;
-    const policy = "The board does not force-push; nothing was pushed and origin is unchanged.";
+    // Certain only when origin answered and refused. After a network failure the push may or may
+    // not have arrived, so that note says so instead of claiming an outcome (T-0499).
+    const policy =
+      kind === "network"
+        ? "The board does not force-push. It is unknown whether the push arrived."
+        : "The board does not force-push; nothing was pushed and origin is unchanged.";
     let lead;
     if (kind === "rewritten") {
       lead =
@@ -348,7 +353,7 @@ export class PushRefusedError extends Error {
         `push of ${branch} refused: origin has commits the run does not have. origin/${branch} is at ${remoteSha}, ` +
         `local ${branch} is at ${localSha}.`;
     } else {
-      lead = `push of ${branch} failed: origin could not be reached (network failure).`;
+      lead = `push of ${branch} failed: origin could not be reached (network failure), so the current state of origin is not known.`;
     }
     super(`${lead} ${policy} ${where}\n${gitOutput ?? ""}`.trimEnd());
     this.name = "PushRefusedError";
@@ -384,14 +389,20 @@ async function explainPushFailure({ worktreeDir, branch, rawMessage }) {
   }
   if (!remoteSha) return new Error(rawMessage);
 
-  // Local is behind origin: someone else pushed (or an earlier push landed) -- origin moved on.
-  let localIsBehind = false;
-  try {
-    await git(["merge-base", "--is-ancestor", localSha, remoteSha], worktreeDir);
-    localIsBehind = true;
-  } catch {
-    localIsBehind = false;
-  }
+  // Remote head is an ancestor of (or equal to) local: history is fine, so something else
+  // refused the push (protected branch, server hook). Pass git's own message through.
+  const isAncestor = async (x, y) => {
+    try {
+      await git(["merge-base", "--is-ancestor", x, y], worktreeDir);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (await isAncestor(remoteSha, localSha)) return new Error(rawMessage);
+
+  // Local is strictly behind origin: someone else pushed -- origin moved on.
+  const localIsBehind = await isAncestor(localSha, remoteSha);
   if (!localIsBehind) {
     // Diverged. If origin's head was once a tip of our own branch, we rewrote it; otherwise
     // origin has commits we never had.
@@ -420,6 +431,71 @@ export async function push({ worktreeDir, branch }) {
     const rawMessage = `git push -u origin ${branch} failed: ${err.stderr || err.message}`;
     throw await explainPushFailure({ worktreeDir, branch, rawMessage });
   }
+}
+
+/**
+ * Pushes the worktree's `localRef` (default HEAD) to a *different* branch name on origin, plain
+ * and unforced, without touching the local branch's upstream (T-0504: the recovery branch).
+ * Rejects with git's own error, so a caller can tell the push did not land.
+ */
+export async function pushRef({ worktreeDir, localRef = "HEAD", remoteBranch }) {
+  await git(["push", "origin", `${localRef}:refs/heads/${remoteBranch}`], worktreeDir);
+}
+
+/** SHA of the best common ancestor of HEAD and `ref` (T-0504: the merge base with origin/develop). Rejects when there is none. */
+export async function mergeBaseWith({ worktreeDir, ref }) {
+  const { stdout } = await git(["merge-base", "HEAD", ref], worktreeDir);
+  const sha = stdout.trim();
+  if (!sha) throw new Error(`git merge-base HEAD ${ref} returned nothing`);
+  return sha;
+}
+
+/** `filePath` as it is at `ref`, or null when the file does not exist there. Other failures reject. */
+export async function readFileAtRef({ worktreeDir, ref, filePath }) {
+  const { stdout: listing } = await git(["ls-tree", ref, "--", filePath], worktreeDir);
+  if (!listing.trim()) return null;
+  const { stdout } = await execFileAsync("git", ["show", `${ref}:${filePath}`], { cwd: worktreeDir, maxBuffer: 256 * 1024 * 1024 }).catch((err) => {
+    throw new Error(`git show ${ref}:${filePath} failed: ${err.stderr || err.message}`);
+  });
+  return stdout;
+}
+
+/**
+ * Whether `filePath` in the worktree (staged, unstaged or untracked changes included) differs
+ * from its content at `ref`. A file missing on one side only counts as different (T-0504).
+ */
+export async function fileDiffersFromRef({ worktreeDir, ref, filePath }) {
+  // Git's own content ids: `hash-object --path` applies the same line-ending and filter rules as
+  // `add`, so a checkout with other line endings is no change, and an untracked file is seen.
+  // A path missing at the ref (or in the worktree) is normal; every other git error rejects.
+  const { stdout: listing } = await git(["ls-tree", ref, "--", filePath], worktreeDir);
+  const idAtRef = listing.trim() ? (await git(["rev-parse", `${ref}:${filePath}`], worktreeDir)).stdout.trim() : null;
+  let idNow = null;
+  try {
+    await fs.lstat(path.join(worktreeDir, filePath));
+    idNow = (await git(["hash-object", `--path=${filePath}`, "--", filePath], worktreeDir)).stdout.trim();
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
+  return idAtRef !== idNow;
+}
+
+/**
+ * Puts `filePath` back to its content at `ref` in the worktree and index, or removes it when it
+ * does not exist there. Leaves the change uncommitted for `commitAll` -- which makes no commit
+ * when the result equals HEAD (T-0504).
+ */
+export async function restoreFileToRef({ worktreeDir, ref, filePath }) {
+  const atRef = await readFileAtRef({ worktreeDir, ref, filePath });
+  if (atRef === null) {
+    // Index back to HEAD for this path, then drop the file; `commitAll`'s `add -A` stages any deletion.
+    await git(["reset", "-q", "--", filePath], worktreeDir).catch(() => {});
+    await fs.rm(path.join(worktreeDir, filePath), { recursive: false, maxRetries: 0 }).catch((err) => {
+      if (err.code !== "ENOENT") throw err;
+    });
+    return;
+  }
+  await git(["checkout", ref, "--", filePath], worktreeDir);
 }
 
 /** Full SHA of the worktree's current HEAD, for persisting review metadata on a card. */

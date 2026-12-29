@@ -6,12 +6,15 @@ import { buildApprovalLedger, readApprovalLedger } from "../lib/approvalLedger.j
  * Regenerates the committed approval ledger inside a card's own worktree, right before
  * `_handlePass` (runOrchestrator.js) commits and pushes it (T-0313).
  *
- * Every card's branch gets this, not just ones that touch `ASSET_PROVENANCE.md` -- a per-card
- * allowlist needs updating every time a new surface starts reading the ledger (`checkApproval.js`
- * already does, independent of provenance), while "every branch" is self-healing by construction.
- * The cost is paid only when the content actually changes: `commitAll`'s existing `add -A` +
- * no-op-when-nothing-staged guard means an unrelated PR whose regenerated ledger matches the
- * committed one carries no trace of this step in its diff at all.
+ * Only a *provenance* branch gets this (T-0504): one whose `ASSET_PROVENANCE.md` differs between
+ * its merge base with `origin/develop` and the work about to be committed. Every other branch is
+ * *ordinary*: the board adds no refresh and puts the ledger back to its merge-base version, so
+ * git sees no change on the branch and takes develop's copy on merge. Two open PRs that each
+ * refreshed the ledger used to conflict in that file whatever they were about (PRs 456, 455, 452,
+ * 450, and 479 against 480, 2026-12-27). Develop's copy stays current through the 4-hourly export
+ * timer and through merged provenance PRs, so it can be some hours old -- which is why a provenance
+ * branch whose refresh fails (or whose store returns no cards) is never pushed.
+ * The exact branch `LEDGER_REFRESH_BRANCH` is exempt: it exists to change the ledger.
  *
  * Comparison is scoped to the two ledgers' `cards` arrays, never their full JSON -- `generated_at`
  * always differs run to run, so comparing the whole object would "change" the file on every PASS
@@ -29,6 +32,32 @@ import { buildApprovalLedger, readApprovalLedger } from "../lib/approvalLedger.j
  * `checkApprovalProvenanceDrift.js` is what catches a ledger that stops getting refreshed.
  */
 export const APPROVAL_LEDGER_RELATIVE_PATH = path.join("tools", "board", "approval-ledger.json");
+
+/** The one branch that is never restored: the ledger-only branch the export job refreshes. */
+export const LEDGER_REFRESH_BRANCH = "board/ledger-refresh";
+
+/** The file whose change makes a branch a provenance branch. */
+export const PROVENANCE_RELATIVE_PATH = "ASSET_PROVENANCE.md";
+
+/**
+ * Works out which kind of branch a PASS is for: `"exempt"` (exactly `LEDGER_REFRESH_BRANCH`),
+ * `"provenance"` or `"ordinary"`. Rejects when it cannot be worked out. Also returns the merge
+ * base, which `restoreLedgerToMergeBase` needs.
+ *
+ * @param {object} args
+ * @param {object} args.git - the orchestrator's git ops (`mergeBaseWith`, `fileDiffersFromRef`)
+ */
+export async function classifyBranchForLedger({ git, worktreeDir, branch, baseRef }) {
+  if (branch === LEDGER_REFRESH_BRANCH) return { kind: "exempt", mergeBase: null };
+  const mergeBase = await git.mergeBaseWith({ worktreeDir, ref: baseRef });
+  const differs = await git.fileDiffersFromRef({ worktreeDir, ref: mergeBase, filePath: PROVENANCE_RELATIVE_PATH });
+  return { kind: differs ? "provenance" : "ordinary", mergeBase };
+}
+
+/** Puts the ledger back to its merge-base version (or removes it if the base has none). Uncommitted. */
+export async function restoreLedgerToMergeBase({ git, worktreeDir, mergeBase }) {
+  await git.restoreFileToRef({ worktreeDir, ref: mergeBase, filePath: APPROVAL_LEDGER_RELATIVE_PATH.split(path.sep).join("/") });
+}
 
 /**
  * @param {object} args

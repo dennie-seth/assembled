@@ -9,8 +9,10 @@ entry that allows each one.
 Order matters: the first entry whose world and paths fit a sheet is used, so
 the hero's narrow path comes before the home palette's wide one.
 
-``#7ff0b0`` (the lamps and tear green) is undecided in DL-33 and DL-34. It is
-deliberately in no entry, so it is refused everywhere.
+``#7ff0b0`` (DL-35) is an exception of the home entry only: unindexed
+(``index`` null), for the lamps, the tear and the resonance key. An exception
+with several uses lists them under ``uses``; one with a single use has ``use``.
+The hero entry does not have it, so a hero sheet may not show it.
 """
 
 from __future__ import annotations
@@ -63,5 +65,14 @@ REGISTER: tuple[PaletteEntry, ...] = (
         reference_sha256="9660a2c64d5695cb8657c76cd4e29fb0fc4c992435140047f8b0dca910036460",
         world="Signal Tower",
         allowed_paths=("*/blender/*.png",),
+        exceptions=(
+            {
+                "colour": "#7ff0b0",
+                "index": None,
+                "uses": ("lamps", "tear", "resonance key"),
+                "status": "decided",
+                "allowed_by": "DL-35",
+            },
+        ),
     ),
 )

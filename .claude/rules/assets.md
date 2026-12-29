@@ -84,7 +84,7 @@ paths: ["assets/**"]
   node tools/board/scripts/referenceFetch.js fetch <sourceId> <assetId> [quarantineDir]
   ```
   `fetch` never takes a raw URL — only a source-native asset id resolved from a
-  prior `search`, which is what makes \"never follow outbound links\" true at the
+  prior `search`, which is what makes "never follow outbound links" true at the
   CLI surface. Both print a single JSON object: structured data only. It
   only reaches allowlisted open-licence sources, verifies a licence per asset
   (an unestablishable licence is rejected, not accepted with a note), and
@@ -95,10 +95,11 @@ paths: ["assets/**"]
   **Fetched files land in `assets/src/reference/quarantine/` only.** They are
   not eligible for `ASSET_PROVENANCE.md` and must never be committed into a real
   `assets/src/` location by the fetching card — a human-reviewed promotion step,
-  owned by the consuming card (e.g. [T-0273](T-0273)), moves them. Nothing
+  owned by the consuming card (e.g. T-0273), moves them. Nothing
   fetched is ever executed.
-- Image Git LFS patterns are deferred to the art-direction decision — do
-  not commit image binaries until `.gitattributes` is updated accordingly.
+- Images use plain git, not LFS (settled 2026-08-01, `docs/PLAN.md`). Audio
+  finals, LoRA weights and checkpoints under `assets/final/` use LFS;
+  `.gitattributes` has the exact patterns.
 
 ## Blender renders (DL-33 to DL-35)
 

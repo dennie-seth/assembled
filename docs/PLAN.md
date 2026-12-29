@@ -25,7 +25,7 @@
 
 **Licensing**
 - Code: MIT (permissive, matches deps).
-- Generated assets: only Apache-2.0 / OpenRAIL / CC0-derived models. **No CC-BY-NC weights** (MusicGen, AudioGen) — repo is public, NC would poison forks.
+- Generated assets: only from the model licences listed in `.claude/rules/assets.md`, under the conditions there. **No CC-BY-NC weights** (MusicGen, AudioGen) — repo is public, NC would poison forks.
 - `ASSET_PROVENANCE.md`: every generated asset logs `model + license + prompt + seed`. Written by the asset agent, non-optional.
 
 ---
@@ -53,7 +53,7 @@
 |     |- 03-net-protocol.md
 |     |- 04-data-model.md
 |     |- 05-art-direction.md
-|     \- 06-audio.md
+|     \- 13-asset-pipeline.md # art and audio
 |- tasks/                    # Kanban source of truth — one .md per task
 |- tools/
 |  \- board/                 # Node: Kanban + agent console
@@ -102,12 +102,12 @@ Worktrees are what make parallel agents safe — two agents never share a checko
 3. `art/*` branches are **strictly additive** — new files only. Two branches must never touch the same binary. Binary merge conflicts have no resolution short of picking a side.
 4. One `art/*` branch = one coherent asset set (a tileset, an icon pack), merged whole.
 
-**Git LFS: decide with art direction (open question 3).**
-- Pixel art -> sprites are single-digit KB. **Plain git is fine**; LFS is pure overhead.
-- Painted/high-res 2D -> MB per asset. **LFS required.**
+**Git LFS: settled with art direction, 2026-08-01.**
+- Images -> pixel art, sprites are single-digit KB. **Plain git**; LFS is pure overhead.
 - Audio -> MB regardless. **LFS from day one** for `assets/final/audio/**`.
+- LoRA weights and checkpoints under `assets/final/` -> over GitHub's per-file limit. **LFS.**
 
-Setting up LFS *after* binaries land requires a history rewrite. Configure `.gitattributes` in T-0001 with audio covered, and add image patterns once art direction is settled.
+`.gitattributes` holds the exact patterns. Moving a file type to LFS *after* its binaries land requires a history rewrite.
 
 Note GitHub's free LFS allowance (1 GB storage / 1 GB monthly bandwidth per account) applies to public repos too. If the project outgrows it, the fallback is to ship large assets as release attachments rather than repo contents.
 

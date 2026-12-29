@@ -9,7 +9,10 @@
  * Only two things are possible -- nothing else is exposed by this CLI:
  *
  *   node tools/board/scripts/referenceFetch.js search <sourceId> <query> [limit]
- *   node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir]
+ *   node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir] [--purpose <p>]
+ *
+ * `--purpose` is `blender-direct` or `blender-training` (DL-33); omitted means the 2D rules.
+ * Unknown or empty is an error (exit 2), never the default rules.
  *
  * `sourceId` must be one of the sources hard-coded in `src/lib/referenceSourcePolicy.js`.
  * `fetch` never takes a raw URL -- only a source-native asset id (a Wikimedia Commons file
@@ -30,65 +33,95 @@ import { searchReferences, fetchReference } from "../src/lib/referenceSourcing.j
 import { createRateLimiter, DEFAULT_MIN_INTERVAL_MS } from "../src/lib/referenceRateLimit.js";
 import { listSourceIds } from "../src/lib/referenceSourcePolicy.js";
 import { ReferenceRejectedError } from "../src/lib/referenceQuarantine.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const DEFAULT_QUARANTINE_DIR = "assets/src/reference/quarantine";
 
 const USAGE = [
   "usage: node tools/board/scripts/referenceFetch.js search <sourceId> <query> [limit]",
-  "       node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir]",
+  "       node tools/board/scripts/referenceFetch.js fetch  <sourceId> <assetId> [quarantineDir] [--purpose[=| ]blender-direct|blender-training]",
   `sources: ${listSourceIds().join(", ")}`
 ].join("\n");
 
-function fail(code, message) {
-  console.error(message);
-  process.exitCode = code;
+/**
+ * Splits argv into positionals and the one optional `--purpose` (`--purpose <v>` or
+ * `--purpose=<v>`). Any other `--` argument, or `--purpose` twice (even with the same value),
+ * is a usage error. An empty value is kept as "" so the licence layer rejects it (exit 2).
+ */
+function extractPurpose(argv) {
+  const args = [];
+  let purpose;
+  let seen = false;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === "--purpose" || a.startsWith("--purpose=")) {
+      if (seen) return { args, usageError: "--purpose given more than once" };
+      seen = true;
+      if (a === "--purpose") {
+        if (i + 1 >= argv.length || argv[i + 1].startsWith("--")) return { args, usageError: "--purpose needs a value" };
+        i += 1;
+        purpose = argv[i];
+      } else {
+        purpose = a.slice("--purpose=".length);
+      }
+    } else if (a.startsWith("--")) {
+      return { args, usageError: `unknown option ${a}` };
+    } else {
+      args.push(a);
+    }
+  }
+  return { args, purpose, seen };
 }
 
-async function main() {
-  const [command, ...rest] = process.argv.slice(2);
+/** Runs the CLI and returns the exit code. Dependencies are injectable so tests can run offline. */
+export async function runCli(argv, { transport, log = (s) => console.log(s), err = (s) => console.error(s) } = {}) {
+  const fail = (code, message) => {
+    err(message);
+    return code;
+  };
+  const { args, purpose, seen, usageError } = extractPurpose(argv);
+  if (usageError) return fail(64, `referenceFetch: ${usageError}\n${USAGE}`);
+  const [command, ...rest] = args;
   const rateLimiter = createRateLimiter({
     minIntervalMs: Number(process.env.REFERENCE_MIN_INTERVAL_MS) || DEFAULT_MIN_INTERVAL_MS
   });
+  const extra = transport ? { transport } : {};
 
-  if (command === "search") {
-    const [sourceId, query, limit] = rest;
-    if (!sourceId || !query) {
-      fail(64, `referenceFetch: missing arguments\n${USAGE}`);
-      return;
+  try {
+    if (command === "search") {
+      if (seen) return fail(64, `referenceFetch: search takes no --purpose\n${USAGE}`);
+      if (rest.length > 3) return fail(64, `referenceFetch: too many arguments\n${USAGE}`);
+      const [sourceId, query, limit] = rest;
+      if (!sourceId || !query) return fail(64, `referenceFetch: missing arguments\n${USAGE}`);
+      const result = await searchReferences({ sourceId, query, limit: limit ? Number(limit) : undefined, rateLimiter, ...extra });
+      log(JSON.stringify(result));
+      return 0;
     }
-    const result = await searchReferences({
-      sourceId,
-      query,
-      limit: limit ? Number(limit) : undefined,
-      rateLimiter
-    });
-    console.log(JSON.stringify(result));
-    return;
-  }
 
-  if (command === "fetch") {
-    const [sourceId, assetId, quarantineDir] = rest;
-    if (!sourceId || !assetId) {
-      fail(64, `referenceFetch: missing arguments\n${USAGE}`);
-      return;
+    if (command === "fetch") {
+      if (rest.length > 3) return fail(64, `referenceFetch: too many arguments\n${USAGE}`);
+      const [sourceId, assetId, quarantineDir] = rest;
+      if (!sourceId || !assetId) return fail(64, `referenceFetch: missing arguments\n${USAGE}`);
+      const result = await fetchReference({
+        sourceId,
+        assetId,
+        quarantineDir: quarantineDir || DEFAULT_QUARANTINE_DIR,
+        rateLimiter,
+        purpose,
+        ...extra
+      });
+      log(JSON.stringify(result));
+      return 0;
     }
-    const result = await fetchReference({
-      sourceId,
-      assetId,
-      quarantineDir: quarantineDir || DEFAULT_QUARANTINE_DIR,
-      rateLimiter
-    });
-    console.log(JSON.stringify(result));
-    return;
-  }
 
-  fail(64, `referenceFetch: unknown command "${command ?? ""}"\n${USAGE}`);
+    return fail(64, `referenceFetch: unknown command "${command ?? ""}"\n${USAGE}`);
+  } catch (e) {
+    if (e instanceof ReferenceRejectedError) return fail(2, `referenceFetch: rejected -- ${e.message}`);
+    return fail(1, `referenceFetch: unexpected error -- ${e.message}`);
+  }
 }
 
-main().catch((err) => {
-  if (err instanceof ReferenceRejectedError) {
-    fail(2, `referenceFetch: rejected -- ${err.message}`);
-    return;
-  }
-  fail(1, `referenceFetch: unexpected error -- ${err.message}`);
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  process.exitCode = await runCli(process.argv.slice(2));
+}
