@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPT_ERROR = re.compile(r"SCRIPT ERROR|Parse Error|Compile Error|Failed to load script")
-PASS_LINE = re.compile(r"\bPASS\b")
+PASS_LINE = re.compile(r"^(?:T-\d{4}(?:-[A-Za-z0-9_-]+)?|SMOKE TEST) PASS: ", re.MULTILINE)
 ANSI = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
@@ -77,9 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=120.0)
     args = parser.parse_args(argv)
 
-    scripts = sorted((args.project / "tests").glob("*_test.gd")) + sorted(
-        (args.project / "tests").glob("test_*.gd")
-    )
+    tests_dir = args.project / "tests"
+    scripts = sorted(set(tests_dir.glob("*_test.gd")) | set(tests_dir.glob("test_*.gd")))
     if args.patterns:
         scripts = [s for s in scripts if any(p in s.stem for p in args.patterns)]
     if not scripts:

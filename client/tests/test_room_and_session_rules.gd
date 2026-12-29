@@ -20,7 +20,7 @@ func _init() -> void:
 	_test_first_run_reachability()
 	_test_chroma_explanation_timing()
 	if _failures.is_empty():
-		print("room and session rules PASS")
+		print("T-0474 PASS: room and session rules")
 		quit(0)
 	else:
 		for failure: String in _failures:

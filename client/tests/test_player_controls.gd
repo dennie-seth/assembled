@@ -24,7 +24,7 @@ func _run() -> void:
 	_test_side_on_noise()
 	_test_side_on_gap_reach()
 	if _failures.is_empty():
-		print("player controls PASS")
+		print("T-0470 PASS: player controls")
 		quit(0)
 	else:
 		for failure: String in _failures:
