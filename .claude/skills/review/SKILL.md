@@ -21,7 +21,8 @@ with notes, in the format your prompt gives.
 2. **Load the applicable rules.** `.claude/rules/conduct.md` always, plus
    whichever of `cpp.md` / `js.md` / `godot.md` / `sql.md` / `assets.md` /
    `planner.md` match the changed paths.
-3. **Audit the diff** (`git diff develop...HEAD`) against those rules:
+3. **Audit the diff** (`git diff origin/develop...HEAD`, or the base your
+   prompt names) against those rules:
    - TDD evidence: was the test file committed before/alongside the
      implementation, and does it actually exercise the acceptance criteria
      — not just a happy-path smoke test? (Not applicable to a `planner`
