@@ -20,6 +20,7 @@ import { createRunAwareTaskStore } from "../lib/runAwareTaskStore.js";
 import { createSelfImprovementLoop } from "../runner/selfImprovementTrigger.js";
 import { createAutoPullPoller } from "../runner/autoPullPoller.js";
 import { createMergeReconciler } from "../runner/mergeReconciler.js";
+import { createApprovalLedgerWatch } from "../runner/approvalLedgerWatch.js";
 import { createAutoLaunchPoller } from "../runner/autoLaunchPoller.js";
 import { quietHoursFromEnv } from "../runner/quietHours.js";
 import { createDrainWaitTracker, loadPersistedDrainWaitState } from "../runner/drainMode.js";
@@ -207,6 +208,18 @@ export async function startBoardServer({
     orchestrator,
     restartCoordinator
   });
+  // T-0505: independent watch on develop's approval ledger and the export job's log -- see
+  // approvalLedgerWatch.js. Deliberately shares nothing with the export timer, service or script.
+  const approvalLedgerWatch = createApprovalLedgerWatch({
+    store: guardedStore,
+    idAllocator,
+    repoRoot: REPO_ROOT,
+    tasksDir,
+    taskStoreKind,
+    hub,
+    // Only the process that owns the database checks, so a second board makes no second alert.
+    owned: ownership.owned
+  });
   // T-0458: notices a card's linked PR being merged (including merges missed while this
   // process was down) and moves it to `done` -- see docs/design/auto-done-on-merge.md. Reads
   // via `guardedStore` for the same cross-run-ownership reason orphanReaper/autoLaunchPoller do:
@@ -300,6 +313,7 @@ export async function startBoardServer({
     }
   }
   selfImprovementLoop.start();
+  approvalLedgerWatch.start();
   autoPullPoller.start();
   autoLaunchPoller.start();
   // Fire-and-forget, deliberately not awaited: a long outage can leave many `review` cards to
@@ -333,8 +347,10 @@ export async function startBoardServer({
     autoPullPoller,
     autoLaunchPoller,
     mergeReconciler,
+    approvalLedgerWatch,
     async close() {
       mergeReconciler.stop();
+      approvalLedgerWatch.stop();
       autoLaunchPoller.stop();
       autoPullPoller.stop();
       selfImprovementLoop.stop();
