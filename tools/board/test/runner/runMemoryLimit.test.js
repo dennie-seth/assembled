@@ -30,10 +30,11 @@ function runner(opts = {}) {
   });
 }
 
+// No pid by default, as with a real ENOENT. A test that gives it a number must replace process.kill.
 function fakeChild() {
   const c = new EventEmitter();
   Object.assign(c, {
-    pid: 4242,
+    pid: undefined,
     stdout: {},
     stderr: {},
     stdin: { write: vi.fn(), end: vi.fn(), on: vi.fn() },
@@ -592,50 +593,70 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
     });
   }
 
-  it("a vanished group is dropped at once and never signalled again", async () => {
+  it("real processes: claude exits normally and leaves a SIGTERM-ignoring process; it dies without stopAll()", async () => {
+    const s = stubbornStandIn();
+    fs.writeFileSync(
+      s.fake,
+      "#!/bin/bash\n(trap '' TERM; exec sleep 300) &\necho $! > " +
+        JSON.stringify(path.join(s.dir, "grandchild.pid")) +
+        "\nsleep 0.3\nexit 0\n",
+      { mode: 0o755 }
+    );
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      command: s.fake,
+      systemdRunCommand: s.sysrun,
+      hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
+      logger: { warn() {} },
+      scopeAvailable: () => true,
+      groupGraceMs: 300
+    });
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
+    run.child.stdout.resume();
+    const gpid = await grandchildPid(s);
+    await exitOf(run.child);
+    await waitFor(() => !isAlive(gpid), 4000);
+    await waitFor(() => r.endingGroups.size === 0, 4000);
+  }, 15000);
+
+  it("a group that vanished during the grace period gets no SIGKILL and its entry is dropped", async () => {
     vi.useFakeTimers();
     let alive = true;
     const spy = killSpyFor(7001, { alive: () => alive });
     try {
       const child = fakeChild();
       child.pid = 7001;
-      const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => "100" });
+      const r = runner({ spawnFn: vi.fn(() => child), groupGraceMs: 1000 });
       await r.start(BASE);
       child.emit("exit", 0, null);
-      expect(r.lingeringGroups.has(7001)).toBe(true);
-      r.kill({ child }, { escalationMs: 1000 });
+      expect(spy).toHaveBeenCalledWith(-7001, "SIGTERM");
+      expect(r.endingGroups.has(7001)).toBe(true);
       alive = false;
-      spy.mockClear();
-      vi.advanceTimersByTime(1500);
+      await vi.advanceTimersByTimeAsync(1500);
       expect(spy.mock.calls.filter(([, sig]) => sig === "SIGKILL")).toHaveLength(0);
-      expect(r.lingeringGroups.has(7001)).toBe(false);
+      expect(r.endingGroups.has(7001)).toBe(false);
     } finally {
       spy.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  it("a number another program has taken is not signalled; our own group still is", async () => {
-    for (const [procStart, expectKill] of [["999", false], [null, true]]) {
-      vi.useFakeTimers();
-      const spy = killSpyFor(7002, { alive: () => true });
-      try {
-        let current = "100";
-        const child = fakeChild();
-        child.pid = 7002;
-        const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => current });
-        await r.start(BASE);
-        child.emit("exit", 0, null);
-        current = procStart;
-        r.kill({ child }, { escalationMs: 1000 });
-        spy.mockClear();
-        vi.advanceTimersByTime(1500);
-        const killed = spy.mock.calls.some(([, sig]) => sig === "SIGKILL");
-        expect(killed).toBe(expectKill);
-      } finally {
-        spy.mockRestore();
-        vi.useRealTimers();
-      }
+  it("a group that is already gone when claude exits is never signalled", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+      if (sig === 0) throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      return true;
+    });
+    try {
+      const child = fakeChild();
+      child.pid = 7002;
+      const r = runner({ spawnFn: vi.fn(() => child), groupGraceMs: 10 });
+      await r.start(BASE);
+      child.emit("exit", 0, null);
+      await new Promise((res) => setTimeout(res, 50));
+      expect(spy.mock.calls.filter(([, sig]) => sig !== 0)).toHaveLength(0);
+      expect(r.endingGroups.size).toBe(0);
+    } finally {
+      spy.mockRestore();
     }
   });
 });
@@ -646,7 +667,7 @@ describe("stopAll() ends cleanly (T-0486 round 4)", () => {
     try {
       const child = fakeChild();
       child.pid = 7003;
-      const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => null });
+      const r = runner({ spawnFn: vi.fn(() => child) });
       await r.start(BASE);
       setTimeout(() => child.emit("exit", 0, null), 20); // claude is gone, the group never is
       await r.stopAll({ timeoutMs: 120, escalationMs: 30 });
@@ -660,9 +681,8 @@ describe("stopAll() ends cleanly (T-0486 round 4)", () => {
   });
 
   it("a start that fails ('error' then 'close', no 'exit') after stopAll began does not use up the limit", async () => {
-    const child = fakeChild();
-    child.pid = 7004;
-    const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => null });
+    const child = fakeChild(); // no pid, as with a real ENOENT: nothing to signal
+    const r = runner({ spawnFn: vi.fn(() => child) });
     await r.start(BASE);
     const t0 = Date.now();
     const stopping = r.stopAll({ timeoutMs: 5000 });
