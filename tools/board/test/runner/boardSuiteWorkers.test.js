@@ -39,6 +39,19 @@ describe("board-suite worker limit (T-0509)", () => {
     expect(p).toMatch(/not repeat the full run with other settings/i);
   });
 
+  it("the explanation names the limit apart from the command, from the constant", () => {
+    const p = prompt(["tools/board/src/a.js"]);
+    const withoutCommand = p.split(BOARD_COMMAND).join("");
+    expect(withoutCommand).toContain(`\`--maxWorkers=${BOARD_SUITE_MAX_WORKERS}\``);
+  });
+
+  it("the prompt says the limited run satisfies acceptance items naming plain npx vitest run", () => {
+    const sentence =
+      "This worker-limited full-suite run also satisfies acceptance items that specify plain `npx vitest run`.";
+    expect(prompt(["tools/board/src/a.js"])).toContain(sentence);
+    expect(prompt(["docs/x.md"])).not.toContain(sentence);
+  });
+
   it("the prompt asks for a ten-minute limit on the command", () => {
     expect(prompt(["tools/board/src/a.js"])).toMatch(/ten minutes[^.]*600000/);
   });
