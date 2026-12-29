@@ -114,7 +114,23 @@ function windowsAround(ms, config) {
       endMs: zonedInstant(day + (crossesMidnight ? DAY_MS : 0), config.endMinutes, "end")
     });
   }
-  return out;
+  return mergePeriods(out);
+}
+
+/**
+ * Drops windows that are empty at a clock change (end <= start, e.g. 02:10-02:50 on the March day
+ * whose 02:xx is skipped), then joins windows that overlap or touch into one period, so a reported
+ * end is a moment at which work may really resume (RUN-6).
+ */
+function mergePeriods(windows) {
+  const sorted = windows.filter((w) => w.endMs > w.startMs).sort((a, b) => a.startMs - b.startMs);
+  const merged = [];
+  for (const w of sorted) {
+    const last = merged[merged.length - 1];
+    if (last && w.startMs <= last.endMs) last.endMs = Math.max(last.endMs, w.endMs);
+    else merged.push({ ...w });
+  }
+  return merged;
 }
 
 /**
