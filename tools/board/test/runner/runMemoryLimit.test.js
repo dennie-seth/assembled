@@ -619,6 +619,33 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
     await waitFor(() => r.endingGroups.size === 0, 4000);
   }, 15000);
 
+  it("real processes: stopAll() with its default limit finishes soon when the group ends a moment after claude", async () => {
+    const s = stubbornStandIn();
+    fs.writeFileSync(
+      s.fake,
+      "#!/bin/bash\n(trap 'sleep 0.3; exit 0' TERM; sleep 300 & wait) &\necho $! > " +
+        JSON.stringify(path.join(s.dir, "grandchild.pid")) +
+        "\nsleep 300\n",
+      { mode: 0o755 }
+    );
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      command: s.fake,
+      systemdRunCommand: s.sysrun,
+      hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
+      logger: { warn() {} },
+      scopeAvailable: () => true
+    });
+    const run = await r.start({ ...BASE, worktreeDir: s.dir });
+    run.child.stdout.resume();
+    const gpid = await grandchildPid(s);
+    const t0 = Date.now();
+    await r.stopAll();
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(isAlive(gpid)).toBe(false);
+    expect(r.endingGroups.size).toBe(0);
+  }, 20000);
+
   it("a group that vanished during the grace period gets no SIGKILL and its entry is dropped", async () => {
     vi.useFakeTimers();
     let alive = true;
