@@ -494,6 +494,16 @@ the configured operator's name (letters and digits only, any case) is stored wit
 short plain text, labelled self-reported and not verified; the run log's `editorSource` says
 `self-reported`, `board` or `none`.
 
+Nothing else reads the recorded name; these give the same results as before and their existing
+tests pass unchanged:
+
+- approval gate: `approvalGate.test.js`, `httpApi.approval.test.js`,
+  `httpApi.namelessApproval.test.js`, `runOrchestrator.approval.test.js`
+- rescope rule: the acceptance-freeze and rescope suites (`test/runner/acceptance*.test.js`)
+- `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
+- comment authors: `httpApi.comments.test.js`
+- `uploaded_by`: `httpApi.attachments.test.js`
+
 ---
 
 ## Summary

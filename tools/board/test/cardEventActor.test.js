@@ -198,6 +198,30 @@ describe("sender name reaches card_events over HTTP", () => {
     expect(events(task.id).slice(before)).toEqual([{ action: "update", actor: "board-ui" }]);
   });
 
+  it("approving works as before when the sender uses the operator's name; the row carries the mark", async () => {
+    for (const [env, sent, author] of [
+      [undefined, "@DennieSeth", "DennieSeth"],
+      ["@Ops Person", "ops person", "Ops Person"]
+    ]) {
+      if (env) process.env.BOARD_HUMAN_ACTOR = env;
+      const task = await create("board-ui", { requires_approval: true, status: "review" });
+      const before = events(task.id).length;
+      const res = await fetch(`${baseUrl}/api/tasks/${task.id}/comments`, {
+        method: "POST",
+        headers: hdr(sent),
+        body: JSON.stringify({ author, text: "APPROVED" })
+      });
+      expect(res.status).toBe(201);
+      const updated = await res.json();
+      expect(updated.status).toBe("done");
+      expect(typeof updated.approved_at).toBe("string");
+      expect(typeof updated.approved_by).toBe("string");
+      expect(updated.approved_by).not.toContain("self-reported");
+      expect(events(task.id).slice(before)).toEqual([{ action: "update", actor: `${sent} (self-reported)` }]);
+      delete process.env.BOARD_HUMAN_ACTOR;
+    }
+  });
+
   it("a refused request writes no row", async () => {
     const task = await create("Alice", { status: "in-progress" });
     const before = events(task.id).length;
