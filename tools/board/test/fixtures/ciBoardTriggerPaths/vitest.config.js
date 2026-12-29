@@ -3,11 +3,13 @@
 import { defineConfig } from "vite";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordModuleImports } from "../../support/recordModuleImports.js";
 
 const boardDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export default defineConfig({
   root: boardDir,
+  plugins: [recordModuleImports()],
   test: {
     environment: "node",
     include: ["test/fixtures/ciBoardTriggerPaths/*.fixture.js"],

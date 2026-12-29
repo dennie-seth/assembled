@@ -1,8 +1,11 @@
 import { defineConfig } from "vite";
+import { recordModuleImports } from "./test/support/recordModuleImports.js";
 
 const BACKEND_URL = `http://127.0.0.1:${Number(process.env.BOARD_PORT) || 4173}`;
 
 export default defineConfig({
+  // T-0517: logs imports of repo files outside tools/board for the ci-board.yml paths check.
+  plugins: [recordModuleImports()],
   build: {
     outDir: "dist"
   },

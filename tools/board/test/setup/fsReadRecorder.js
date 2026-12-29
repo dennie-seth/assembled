@@ -4,8 +4,9 @@
 //
 // Counted (only when the call succeeds): readFile, readFileSync, fs.promises.readFile,
 // createReadStream, and listing a folder (readdir, readdirSync, opendirSync, fs.promises.readdir).
-// Module imports of files outside tools/board go through vite and are not seen here. Existence
-// and stat checks, and child processes, are not seen either. See docs/ci-notes.md.
+// Module imports of files outside tools/board go through vite and are recorded by the plugin
+// test/support/recordModuleImports.js into the same log. Existence and stat checks, and child
+// processes, are not seen. See docs/ci-notes.md.
 import fs from "node:fs";
 import path from "node:path";
 import { syncBuiltinESMExports } from "node:module";

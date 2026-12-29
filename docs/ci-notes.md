@@ -343,7 +343,7 @@ Counted, when the call succeeds, in the test or in board code the test runs:
 | `existsSync`, `stat`, `access` (existence checks) | **no**: a test that expects a file to be missing, or only checks it exists, adds no entry |
 | failed reads (ENOENT etc.) | no |
 | child processes (`git`, `node`, `bash`) | **no**: their reads happen in another process |
-| `import` / `require` of a file outside `tools/board` | **no**: loaded through vite, not fs. No board test imports such a file today; add an entry by hand if one starts to |
+| `import` / `import()` / `require` of a file outside `tools/board` | yes, when vite resolves it: the plugin `test/support/recordModuleImports.js` (in `vite.config.js`) logs it, attributed to the importing file as `(module import)`. No board test imports such a file today |
 | `fs.promises.open` / file handles | no |
 
 Never reported: paths under the OS temp folder, under `node_modules` or `.git`, and anything outside
