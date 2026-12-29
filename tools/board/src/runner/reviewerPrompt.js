@@ -1,5 +1,5 @@
 import { TASK_BODY_START, TASK_BODY_END, escapeTaskBody } from "./promptBuilder.js";
-import { resolveVerifyRoutes, resolveDeliverableRoute } from "./verifyRouter.js";
+import { resolveVerifyRoutes, resolveDeliverableRoute, BOARD_SUITE_MAX_WORKERS } from "./verifyRouter.js";
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { PRE_REGISTRATION_HEADING, FINDING_HEADING } from "../lib/preRegisteredFinding.js";
 import { DELIVERABLE_HEADING } from "../lib/deliverableCheck.js";
@@ -65,7 +65,7 @@ function buildRequiredVerificationSection(changedPaths, baseBranch, task) {
 
   let enforcement = `Actually execute every command above yourself with Bash -- do not read the diff and infer whether tests would pass. A check you did not run is a FAIL, not an unverified pass.`;
   if (hasBoardRoute) {
-    enforcement += ` Run the board suite command exactly as given: \`--maxWorkers=4\` keeps a busy PC from overloading the suite's time-sensitive tests, and it is still the whole suite. Give this command a limit of ten minutes (Bash \`timeout\` of 600000 ms), because the usual two minutes can be too short for the suite plus lint on a busy PC. A test that fails in this run is a failure: name it in your verdict. Do not repeat the full run with other settings (more workers, a filter, a retry, a longer test timeout) until it is green.`;
+    enforcement += ` Run the board suite command exactly as given: \`--maxWorkers=${BOARD_SUITE_MAX_WORKERS}\` keeps a busy PC from overloading the suite's time-sensitive tests, and it is still the whole suite. This worker-limited full-suite run also satisfies acceptance items that specify plain \`npx vitest run\`. Give this command a limit of ten minutes (Bash \`timeout\` of 600000 ms), because the usual two minutes can be too short for the suite plus lint on a busy PC. A test that fails in this run is a failure: name it in your verdict. Do not repeat the full run with other settings (more workers, a filter, a retry, a longer test timeout) until it is green.`;
   }
   if (hasPythonRoute) {
     enforcement += ` A python-verify step you did not run is a FAIL ("tests unverified, no venv" is not a passing verdict), not an unverified pass; report the real \`pytest\`/\`ruff\` output, including any failures, in your notes.`;
