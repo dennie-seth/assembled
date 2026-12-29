@@ -374,10 +374,10 @@ export class ClaudeCliRunner extends AgentRunner {
       };
     };
     run.closed = new Promise((resolve) => {
-      child.once("close", () => resolve());
-      child.once("error", () => resolve());
+      child.on("close", () => resolve());
+      child.on("error", () => resolve());
     });
-    child.once("exit", (code, signal) => {
+    child.on("exit", (code, signal) => {
       run.exitInfo = { code, signal };
     });
     if (child.stdin) {
