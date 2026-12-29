@@ -124,7 +124,9 @@ describe("every file the board suite reads is covered by the trigger", () => {
     const { pull_request: paths, push } = parseWorkflowPaths(fs.readFileSync(workflowPath, "utf8"));
     expect(push).toEqual(paths);
 
-    const outside = readsOutsidePaths(reads, repoRoot, paths);
+    const outside = readsOutsidePaths(reads, repoRoot, paths).map(
+      (r) => `${r.testFile} > ${r.test} reads ${r.file}`
+    );
     expect(outside, "board tests read repo files that ci-board.yml `paths` does not cover").toEqual(
       []
     );
