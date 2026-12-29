@@ -372,6 +372,14 @@ jobs:
           echo "::error::NoteRenderer test did not print T-0064 PASS (godot exit $status)"
           exit 1
 
+      # An unknown rendering_method is not a load error: Godot logs one line and
+      # falls back to Forward+, so only an explicit check catches a typo.
+      - name: Rendering method is a value Godot recognises
+        working-directory: ${{ env.CLIENT_DIR }}
+        run: |
+          godot --headless --script tests/test_rendering_config.gd 2>&1 | tee rendering_config.log
+          grep -qF 'RENDERING CONFIG PASS' rendering_config.log
+
       - name: Export Linux
         working-directory: ${{ env.CLIENT_DIR }}
         run: |
