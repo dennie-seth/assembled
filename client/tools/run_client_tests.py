@@ -125,6 +125,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'PASS' if r.ok else 'FAIL'}  {r.name}  ({r.reason})")
     failed = [r for r in results if not r.ok]
     print(f"{len(results) - len(failed)} passed, {len(failed)} failed")
+    for r in failed:
+        print(f"\n===== {r.name} ({r.reason}) =====")
+        print(r.output.rstrip())
+        print(f"===== end {r.name} =====")
     return 1 if failed else 0
 
 
