@@ -176,7 +176,9 @@ export async function getPrBody({ worktreeDir, prUrl }) {
 
 /**
  * Replaces a PR description over the REST API. `gh pr edit` fails on this repository, so this is
- * `gh api --method PATCH` (T-0501). Touches the description only.
+ * `gh api --method PATCH` (T-0501). Touches the description only. The text is passed as one
+ * argument; above about 128 KiB the call fails on Linux, the failure is logged by the caller,
+ * and the old description stays.
  */
 export async function updatePrBody({ worktreeDir, prUrl, body }) {
   try {
