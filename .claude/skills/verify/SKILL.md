@@ -11,8 +11,9 @@ that wastes time and produces a verdict about code nobody changed.
 
 ## Steps
 
-1. Determine touched paths from the worktree's diff against `develop`
-   (`git diff develop...HEAD --name-only`).
+1. Determine touched paths from the worktree's diff against `origin/develop`
+   (`git diff origin/develop...HEAD --name-only`), or against the base your
+   prompt names.
 2. Run the matching command(s):
 
    | Paths | Command |

@@ -474,6 +474,54 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 
 ---
 
+## 14. Reviewer board-suite worker limit (T-0509)
+
+The reviewer's full run of the board suite is `cd tools/board && npx vitest run --maxWorkers=4 && npx eslint .`
+(`BOARD_SUITE_MAX_WORKERS` in `verifyRouter.js`).
+
+**Why.** Vitest starts one worker fewer than there are threads (19 on the dev PC). When another
+program needs the processor, tests that wait or have a time limit fail, a different set each time and
+in files the card did not touch. Measured from run logs, 24-28 December 2026:
+
+| PC | Workers | Full runs | Time | Result |
+|---|---|---|---|---|
+| Quiet | 19 | 50 | 15-20 s | 46 passed; the other four failed while cards were being worked on |
+| Busy, 28 Dec 14:00-14:36 | 19 | 7 | 36-50 s | none passed, 1-7 failed tests each |
+| Busy, same minutes | 4 | 1 | 77 s | all 4,907 passed |
+
+Four is the only limited value measured under load, so it is the start value. A higher one may replace
+it only with new measurements.
+
+**Cost.** About 77 s instead of about 40 s under load; slower than 15-20 s on a quiet PC (see the
+measurements below). Once per review. A wrong FAIL costs a whole attempt. The reviewer is told to give
+the command a ten-minute limit.
+
+**Not a way to hide failures.** The limit must not be used to hide a test that fails for another reason.
+It is the whole suite: no filter, no excluded test, no retry, no changed time limit. A test that fails
+in the limited run is named in the verdict, and the run is not repeated with other settings until green.
+The cross-check still accepts any `npx vitest` form as the suite and still turns a PASS into a FAIL
+when the run did not succeed. CI keeps its own command and worker count and is the last word on the
+final head.
+
+### Measurements (this card)
+
+Six full runs of `npx vitest run` in `tools/board`, one after the other, nothing else started
+(2026-12-28, 22:11-22:15, quiet PC, 242 files, 5,062 tests). Durations are Vitest's own.
+
+| Run | Workers | Time | Result |
+|---|---|---|---|
+| 1 | 4 | 40.64 s | 5,062 passed |
+| 2 | default (19) | 17.64 s | 5,062 passed |
+| 3 | 4 | 40.99 s | 5,062 passed |
+| 4 | default (19) | 18.30 s | 5,062 passed |
+| 5 | 4 | 42.34 s | 5,062 passed |
+| 6 | default (19) | 19.18 s | 5,062 passed |
+
+All three runs with four workers passed. On a quiet PC four workers cost about 41 s against about 18 s
+(roughly 2.3 times as long).
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |

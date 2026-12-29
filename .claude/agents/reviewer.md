@@ -35,8 +35,10 @@ the one narrower case where `blocked` is still correct.
 
 ## Path scope
 
-Not fixed — determined per run from `git diff develop...HEAD` in the card's
-worktree. Loads whichever of `.claude/rules/{cpp,js,godot,sql,assets,python}.md`
+Not fixed — determined per run from `git diff origin/develop...HEAD` in the
+card's worktree. If your prompt names another base, use that one. Otherwise don't
+use the local `develop`: it can be older, and develop's own changes would then
+look like the card's. Loads whichever of `.claude/rules/{cpp,js,godot,sql,assets,python}.md`
 match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
 
 ## Conventions
