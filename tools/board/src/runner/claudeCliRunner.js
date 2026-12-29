@@ -92,6 +92,20 @@ function groupAlive(pgid) {
 }
 
 /**
+ * Whether a process with id `pid` exists right now, as its /proc start time (null when none).
+ * A process group id can only be reused after its group is empty, so a live process with our
+ * leader's id after our leader ended is somebody else's.
+ */
+function readProcStart(pid) {
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? "";
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Default probe: is `systemd-run` on PATH and is there a user session to talk to? Pure file
  * checks, no process is spawned.
  */
@@ -161,6 +175,7 @@ export class ClaudeCliRunner extends AgentRunner {
     hostEnv = process.env,
     systemdRunCommand = "systemd-run",
     scopeAvailable,
+    procStartFn = readProcStart,
     logger = console
   } = {}) {
     super();
@@ -173,6 +188,7 @@ export class ClaudeCliRunner extends AgentRunner {
     this.systemdRunCommand = systemdRunCommand;
     this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
     this.logger = logger;
+    this.procStartFn = procStartFn;
     this.activeChildren = new Set();
     // Process groups whose leader exited but may still hold a grandchild (own scope: nothing else ends it).
     this.lingeringGroups = new Set();
@@ -455,20 +471,25 @@ export class ClaudeCliRunner extends AgentRunner {
     const children = [...this.activeChildren];
     const leftover = [...this.lingeringGroups].filter((pgid) => !children.some((c) => c.pid === pgid));
     if (children.length === 0 && leftover.length === 0) return;
+    // A child that failed to start emits 'error' and 'close' but never 'exit': either ends the wait.
     const exits = children.map(
       (child) =>
         new Promise((resolve) => {
-          if (child.exitCode !== null && child.exitCode !== undefined) return resolve();
+          if (child.exitCode != null || child.signalCode != null) return resolve();
           child.once("exit", () => resolve());
+          child.once("close", () => resolve());
         })
     );
     for (const child of children) this.kill(child, { escalationMs });
     // A leader that already exited may leave a grandchild behind: signal its group the same way.
     for (const pgid of leftover) this.kill({ pid: pgid, kill() {} }, { escalationMs });
     const pgids = [...children.map((c) => c.pid), ...leftover].filter((pid) => typeof pid === "number");
+    let finished = false;
+    // Only asked after the leader's exit was awaited: a live process with its id is then foreign.
+    const ours = (pgid) => groupAlive(pgid) && this.procStartFn(pgid) === null;
     const gone = async () => {
       await Promise.all(exits);
-      while (pgids.some(groupAlive)) await new Promise((resolve) => setTimeout(resolve, 50));
+      while (!finished && pgids.some(ours)) await new Promise((resolve) => setTimeout(resolve, 50));
     };
     let timer;
     await Promise.race([
@@ -478,8 +499,9 @@ export class ClaudeCliRunner extends AgentRunner {
         if (typeof timer.unref === "function") timer.unref();
       })
     ]);
+    finished = true;
     clearTimeout(timer);
-    for (const pgid of pgids) if (!groupAlive(pgid)) this.lingeringGroups.delete(pgid);
+    for (const pgid of pgids) if (!ours(pgid)) this.lingeringGroups.delete(pgid);
   }
 
   observe(run) {
@@ -491,8 +513,9 @@ export class ClaudeCliRunner extends AgentRunner {
    * Bash tool -- e.g. a hung `godot --headless` test -- dies too, not just the `claude` process
    * itself), then escalates to SIGKILL after `escalationMs` if the child is still alive by then.
    * The escalation matters: a subprocess that traps/ignores SIGTERM (or is stuck in an
-   * uninterruptible read) would otherwise wedge forever even after a "kill". Cancelled
-   * automatically if the child's own `exit` event fires first.
+   * uninterruptible read) would otherwise wedge forever even after a "kill". Not cancelled
+   * when `claude` exits first: a grandchild may outlive it, so the group still gets SIGKILL
+   * after the grace period unless it is gone by then or its number is no longer ours.
    */
   kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS, setTimeoutFn = setTimeout } = {}) {
     const child = run && run.child ? run.child : run;
@@ -501,8 +524,28 @@ export class ClaudeCliRunner extends AgentRunner {
     }
 
     const pid = typeof child.pid === "number" ? child.pid : null;
+    // Once the group turned out to be gone or foreign, no later signal of this kill() goes to it.
+    let dropped = false;
     const sendSignal = (signal) => {
+      if (dropped) return;
       if (pid !== null) {
+        const leaderEnded = child.exitCode != null || child.signalCode != null || this.lingeringGroups.has(pid);
+        if (leaderEnded) {
+          // Only grandchildren can be left. A group that is gone is dropped and never signalled
+          // again; a live process with the leader's id is another program's (the number was
+          // reused) and must not get our signal.
+          if (this.procStartFn(pid) !== null || !groupAlive(pid)) {
+            dropped = true;
+            this.lingeringGroups.delete(pid);
+            return;
+          }
+          try {
+            process.kill(-pid, signal);
+          } catch {
+            this.lingeringGroups.delete(pid);
+          }
+          return;
+        }
         try {
           process.kill(-pid, signal);
           return;

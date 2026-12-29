@@ -2294,7 +2294,8 @@ describe("RunOrchestrator.cancelRun", () => {
       child.signalCode = "SIGKILL";
       child.kill = vi.fn(); // the exit event already fired; it never comes again
       runner.spawnedChildren.push(child);
-      return { runId: "run", child, exitInfo: { code: null, signal: "SIGKILL" } };
+      // `closed` never settles: a surviving grandchild keeps the streams open.
+      return { runId: "run", child, exitInfo: { code: null, signal: "SIGKILL" }, closed: new Promise(() => {}) };
     });
     runner.kill = vi.fn();
     const orchestrator = makeOrchestrator({ store, git, runner });

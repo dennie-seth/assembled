@@ -1730,7 +1730,9 @@ export class RunOrchestrator {
     const child = entry.run.child;
 
     const exited = new Promise((resolve) => {
-      if (child.exitCode !== null && child.exitCode !== undefined) {
+      // A claude that a signal ended has exitCode null: the recorded exit (or signalCode) says the
+      // 'exit' event already fired and will not come again.
+      if ((child.exitCode !== null && child.exitCode !== undefined) || entry.run.exitInfo || child.signalCode) {
         resolve();
         return;
       }

@@ -685,7 +685,7 @@ describe("ClaudeCliRunner.kill process-group behavior (no orphans)", () => {
     }
   });
 
-  it("cancels the SIGKILL escalation once the child actually exits (from the initial SIGTERM)", () => {
+  it("still sends the SIGKILL to the group after the child exits (a grandchild may survive)", () => {
     vi.useFakeTimers();
     try {
       const child = new EventEmitter();

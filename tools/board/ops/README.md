@@ -609,7 +609,9 @@ killed a process in the board's cgroup and systemd stopped the whole unit
 claude ...`. The scope and `env` each exec the next command in place, so the
 recorded pid, process-group kill and orphan reaper behave as before. Only
 `systemd-run` gets `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; `env -u`
-removes them, so the agent and its tools cannot reach the user's services.
+removes them, so the agent and its tools are not handed the user session. This is
+no hard barrier: a process of the same Linux user can still find the session
+(for example through `/run/user/<uid>/bus`).
 
 - **The limit** is `BOARD_RUN_MEMORY_MAX` in the board service's environment
   (the systemd drop-in): default `20G`; any systemd size (`512M`, `8G`, `50%`).
