@@ -1,5 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { EventEmitter } from "node:events";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { startBoardServer } from "../../src/server/boardServer.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { createAutoLaunchPoller } from "../../src/runner/autoLaunchPoller.js";
 import { parseQuietHours, quietHoursFromEnv, quietState } from "../../src/runner/quietHours.js";
@@ -64,8 +68,15 @@ describe("boardServer builds the runner and the launcher from one BOARD_QUIET_HO
 
 // ------------------------------------------------------------ merge conflict in quiet hours
 
-function fakeChild() {
+function fakeChild(onWatched = () => {}) {
   const child = new EventEmitter();
+  // Signals once the orchestrator is waiting on this child's exit (that is when it has started the phase).
+  const once = child.once.bind(child);
+  child.once = (event, fn) => {
+    const r = once(event, fn);
+    if (event === "exit") onWatched();
+    return r;
+  };
   child.stdout = new EventEmitter();
   child.pid = 4242;
   child.kill = vi.fn(() => queueMicrotask(() => child.emit("exit", null, "SIGTERM")));
@@ -77,8 +88,23 @@ const passEvent = {
   message: { content: [{ type: "text", text: `\`\`\`verdict\n${JSON.stringify({ verdict: "PASS", notes: "ok" })}\n\`\`\`` }] }
 };
 
+// Each `runner.start` resolves the promise for its ordinal, so the tests wait on the start itself.
+function startSignals() {
+  const waiters = [];
+  const deferred = () => {
+    const d = {};
+    d.promise = new Promise((resolve) => (d.resolve = resolve));
+    return d;
+  };
+  const signal = (n) => (waiters[n] ??= deferred());
+  return { signal, started: (n) => signal(n).resolve() };
+}
+
 describe("a merge conflict found in quiet hours starts no agent", () => {
-  it("PASS, then a conflict whose resolution phase would not end before the quiet start: merge aborted, 'sync failed' path", async () => {
+  it.each([
+    ["before the quiet start: 23:30 local, a 40-minute phase would pass midnight", "2026-12-28T22:30:00Z"],
+    ["after midnight: 00:30 local, inside the window", "2026-12-28T23:30:00Z"]
+  ])("PASS, then a conflict %s: merge aborted, 'sync failed' path", async (_label, conflictAt) => {
     const task = {
       id: "T-0001",
       title: "x",
@@ -103,9 +129,11 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
     };
     const clock = { ms: iso("2026-12-28T20:00:00Z") }; // 21:00 local
     const children = [];
+    const { signal, started } = startSignals();
     const runner = {
       start: vi.fn(async () => {
-        const child = fakeChild();
+        const n = children.length + 1;
+        const child = fakeChild(() => started(n));
         children.push(child);
         return { runId: "r", child };
       }),
@@ -165,13 +193,13 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
 
     const run = orchestrator.runCard("T-0001");
     const child = async (n) => {
-      await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 45000 });
+      await signal(n).promise;
       return children[n - 1];
     };
     (await child(1)).emit("exit", 0, null);
     const reviewer = await child(2);
     reviewer.stdout.emit("data", ndjson(passEvent));
-    clock.ms = iso("2026-12-28T22:30:00Z"); // 23:30 local: a 40-minute phase would pass midnight
+    clock.ms = iso(conflictAt);
     reviewer.emit("exit", 0, null);
     await run;
 
@@ -181,5 +209,26 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
     const final = await store.get("T-0001");
     expect(final.status).toBe("blocked");
     expect(final.body).toMatch(/develop sync: quiet hours: the merge-conflict resolution phase was not started/);
-  }, 120000);
+  }, 120000); // last-resort limit only: the test waits on runner.start, not on the clock
+});
+
+// ------------------------------------------------------------ the real start-up
+
+describe("startBoardServer itself hands one BOARD_QUIET_HOURS value to the runner and the launcher", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("both hold the same object, and it is the custom window", async () => {
+    vi.stubEnv("BOARD_QUIET_HOURS", "01:00-09:00");
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "board-quiet-wiring-"));
+    const board = await startBoardServer({ tasksDir: dir, port: 0 });
+    try {
+      expect(board.orchestrator.quietHours.raw).toBe("01:00-09:00");
+      expect(board.autoLaunchPoller.quietHours).toBe(board.orchestrator.quietHours);
+      // Same object, not merely equal: each class re-reads the env itself if it gets none, and the
+      // poller also falls back to its runner's value, so a lost `...shared` yields a distinct object.
+    } finally {
+      await board.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
