@@ -2,7 +2,7 @@
 ##
 ## A tear is a declared anchor tag, structurally identical to a note/item anchor
 ## (12-tears.md §1). Two types exist per run:
-##   CHAIN  (archetypes 1-2): unique-keyed first-cross; tear stays open thereafter.
+##   CHAIN  (archetypes 1-2): rare-tier-keyed first-cross (DL-13); tear stays open thereafter.
 ##   POCKET (archetype 3):    free to cross; foreign-palette content; stable pool.
 ##
 ## Bind a TearNode to its anchor tag (archetype_id, tear_tag) via the same
@@ -18,13 +18,13 @@ extends RefCounted
 
 ## Crossing succeeded — player may proceed through the tear.
 const CROSS_OK: int = 0
-## Chain tear crossing rejected: player does not hold the required unique item.
+## Chain tear crossing rejected: player does not hold the required rare-tier item.
 const CROSS_REJECTED_NO_KEY: int = 1
 
 ## Tear variant.
 ##
 ## CHAIN  — connects archetypes in the run's sequence (archetypes 1-2).
-##          Unique-keyed on first crossing; tear stays open for the rest of
+##          Rare-tier-keyed on first crossing (DL-13); tear stays open for the rest of
 ##          the run — does not re-lock per crossing (12-tears.md §3a).
 ## POCKET — terminal archetype's free foreign-reward room (archetype 3).
 ##          No item cost; content pool seeded on first crossing and stable
@@ -38,7 +38,7 @@ var archetype_id: int
 var tear_tag: String
 ## Whether this is a CHAIN or POCKET tear.
 var tear_type: TearType
-## (CHAIN only) Name of the unique item that must be held to cross on first use.
+## (CHAIN only) Name of the rare-tier item that must be held to cross on first use.
 var _required_unique: String
 ## (CHAIN only) True once the tear has been crossed for the first time.
 var _is_open: bool = false
@@ -49,7 +49,7 @@ var _pocket_pool: Array = []
 ## @param a_id       Archetype id (1-3).
 ## @param tag        Declared anchor tag string.
 ## @param t_type     TearType.CHAIN or TearType.POCKET.
-## @param req_unique (CHAIN only) Required unique item name; pass "" for POCKET.
+## @param req_unique (CHAIN only) Required rare-tier item name; pass "" for POCKET.
 func _init(a_id: int, tag: String, t_type: TearType, req_unique: String = "") -> void:
 	archetype_id = a_id
 	tear_tag = tag
@@ -61,9 +61,9 @@ func _init(a_id: int, tag: String, t_type: TearType, req_unique: String = "") ->
 ## For a CHAIN tear (12-tears.md §3a):
 ##   - If already open (previously crossed), returns CROSS_OK immediately —
 ##     the tear does not re-lock per crossing.
-##   - Otherwise checks @a inventory for the required unique. If absent,
+##   - Otherwise checks @a inventory for the required key. If absent,
 ##     returns CROSS_REJECTED_NO_KEY without modifying @a inventory.
-##   - If present, erases the unique from @a inventory (same semantics as an
+##   - If present, erases the key from @a inventory (same semantics as an
 ##     item-locked door — the key is forwarded on) and returns CROSS_OK.
 ##     The tear is now permanently open for the rest of the run.
 ##
@@ -92,7 +92,7 @@ func cross(inventory: Array, available_pool: Array = []) -> int:
 	return CROSS_OK
 
 ## Returns true if this CHAIN tear has been crossed at least once and therefore
-## does not require the unique item for subsequent crossings. Always returns true
+## does not require the rare-tier item for subsequent crossings. Always returns true
 ## for POCKET tears, which are never locked (12-tears.md §3 "Re-crossable").
 func is_open() -> bool:
 	if tear_type == TearType.POCKET:

@@ -20,7 +20,7 @@
 |---|---|---|
 | `hospital.ward_north` | **Ward North** | Entry (from Signal Tower's tear). Calm, no entity. Item: **Sedative Vial** (red). |
 | `hospital.stairwell` | **Stairwell** | **The Watcher.** Trap/lock demo (C) — a fire gate the player can drop on the Watcher to delay it (`11` §3). Item: **Antiseptic Vial** (blue). |
-| `hospital.nurses_station` | **Nurses' Station** | **Climax + Gate** (item-placement puzzle) — insert both vials to unlock. Grants **Release Order** (unique). |
+| `hospital.nurses_station` | **Nurses' Station** | **Climax + Gate** (item-placement puzzle) — insert both vials to unlock. Grants **Release Order** (rare-tier chain-tear key, DL-13). |
 | `hospital.operating_theatre` | **Operating Theatre** | **The Sound.** Cluttered surgical equipment, echoey. |
 | `hospital.morgue` | **Morgue** | **Chain tear** — leads to Long Descent (`20`), `12` §3a. |
 
@@ -53,7 +53,7 @@ Only two Hazard rooms this time (vs. Signal Tower's three) — `16` §2's budget
 
 **Gate:** Session-tier unlock (`10` §3), same as any puzzle gate.
 
-**Reward — Release Order (unique).** Same climax semantics as Signal Tower's Resonance Key (`14` §5): guaranteed *if* a unique is currently hosted, else rare, else empty. Opens Morgue's chain tear; using it sends it onward (`10` §3, `07` §3).
+**Reward — Release Order (rare-tier key, DL-13).** Same climax semantics as Signal Tower's Resonance Key (`14` §5): guaranteed *if* a unique is currently hosted, else rare, else empty. Opens Morgue's chain tear; using it sends it onward (`10` §3, `07` §3).
 
 ---
 
@@ -63,7 +63,7 @@ Only two Hazard rooms this time (vs. Signal Tower's three) — `16` §2's budget
 |---|---|
 | Anchor tag | `hospital.tear` |
 | Type | Chain (`12` §3a) — Hospital is archetype 2 of the sequence |
-| Cost | A held **Release Order** |
+| Cost | A held rare-tier item, the **Release Order** (DL-13) |
 | Trip type | Round trip; unlock persists after first use |
 | Foreignness | None — leads to Long Descent's own entry room, home palette |
 
@@ -73,7 +73,7 @@ Only two Hazard rooms this time (vs. Signal Tower's three) — `16` §2's budget
 
 | Item | Tier | Source | Notes |
 |---|---|---|---|
-| **Release Order** | Unique | Puzzle/Climax reward, Nurses' Station | Opens Morgue's chain tear. |
+| **Release Order** | Rare | Puzzle/Climax reward, Nurses' Station | Opens Morgue's chain tear. |
 | **Sedative Vial** | Common | Spawn pool, Ward North | Puzzle component. |
 | **Antiseptic Vial** | Common | Spawn pool, Stairwell | Puzzle component. |
 
@@ -136,3 +136,4 @@ Linear — no branches. All connectors are ladders/doors per `11` §5.
 | Date | Change | Author |
 |---|---|---|
 | 2026-08-03 | Initial — Hospital as archetype 2 of the vertical-slice chain: 5 rooms, trap/lock demo, item-placement puzzle, chain tear to Long Descent | Claude, rev. @DennieSeth |
+| 2026-12-28 | **T-0493: Release Order is a rare-tier chain-tear key** (DL-13), not unique, in the room table, §5 reward, §6 cost and §7 item table. Climax room unchanged (DL-17) | Claude, rev. pending |

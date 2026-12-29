@@ -42,9 +42,9 @@ const WORD_THE_DROP: int = 9
 const WORD_WAIT: int = 21
 
 ## Local port for the vocabulary-flow mock HTTP server. Distinct from
-## test_note_client.gd's MOCK_PORT (19994) so the two test files never race
+## every other test's port (test_unique_ports.py checks) so test files never race
 ## for the same port if ever run concurrently.
-const VOCAB_MOCK_PORT: int = 19992
+const VOCAB_MOCK_PORT: int = 19966
 
 
 func _init() -> void:

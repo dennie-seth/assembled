@@ -15,9 +15,9 @@ extends SceneTree
 const OfflineModeController = preload("res://offline_mode.gd")
 
 ## Port with nothing listening — triggers connect/transfer timeout.
-const DEAD_PORT: int = 19991
+const DEAD_PORT: int = 19964
 ## In-process mock HTTP server port for online tests.
-const MOCK_PORT: int = 19992
+const MOCK_PORT: int = 19965
 ## Short timeout so the offline tests complete quickly.
 const SHORT_TIMEOUT_MS: int = 200
 

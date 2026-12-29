@@ -2464,9 +2464,53 @@ remain unchanged.
 
 ### Not decided here
 
-- The same green for anything else, such as the glow in the locker slots that shows where the
-  hero is hiding.
+- The same green for anything else. The slot of an occupied locker is decided in DL-36; every
+  other use beyond the four (lamps, tear, resonance key, occupied locker slot) stays undecided.
 - Which colours the palettes of other levels and worlds have.
 
 **Touched docs:** DL-33 and DL-34 (their open points on this green now point here) and
 `.claude/rules/assets.md`. The matching gate change follows on its own card.
+
+---
+
+## DL-36 — The slot of an occupied locker may show the green `#7ff0b0`
+
+**Date:** 2026-12-28
+**Raised by:** DL-35, which left the glow in the locker slots open.
+**Decided by:** Claude and Codex together, 2026-12-28, under Dennie's general instruction of the
+same day: "the main thing for me is that Assembled Lead and Codex work together and come to me
+only with critical questions such as access, subscriptions and so on" (translated from Russian).
+That instruction is general. Dennie did not answer the locker question itself, and Dennie can
+reverse this decision.
+**Status:** DECIDED. Takes effect once merged to develop.
+**Applies to:** Signal Tower Blender art under DL-33.
+
+### Decision
+
+- In Signal Tower Blender art, `#7ff0b0` may also show in the slot of a locker while the hero
+  hides in it, and nowhere else on a locker. The slot of an empty locker does not show it.
+- DL-36 incorporates the three permissions of DL-35 unchanged (the lamps, the tear with its
+  emitted light and reflections, and the resonance key) and adds `occupied locker slot`. The
+  register accepts exactly those four uses.
+- The record rules of DL-35 stand: the colour must be in the picture's palette or allowed by a
+  recorded exception, `index` is `null`, status is `decided`, and indexed pictures and other
+  worlds are not covered. A record naming only the original three uses cites `DL-35`. A record
+  naming `occupied locker slot`, alone or with any original use, cites `DL-36`.
+- `locker`, `locker slot` and `empty locker slot` are not uses. The new use is not allowed on a
+  hero sheet, in an indexed picture or in another world, and it opens no other colour.
+- The gate cannot see whether the locker is occupied. It trusts the record, and whoever reviews
+  the picture checks it.
+
+### Effect on the "foreign" colour signal
+
+`docs/design/05-art-direction.md` §3 and DL-1 use strong colour to mark objects from other
+universes. The locker slot is the fourth accepted exception to that signal, after the lamps, the
+tear and the resonance key of DL-35.
+
+### Not decided here
+
+- The green for any other use.
+- Whether the hero's palette satisfies P-4, and the palettes of other levels and worlds.
+
+**Touched docs:** DL-35 (a pointer to this entry). The matching gate change is in
+`tools/asset-gate`.

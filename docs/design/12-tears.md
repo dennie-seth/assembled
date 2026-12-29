@@ -19,7 +19,7 @@ No new placement system. A tear is structurally identical to a note/item anchor;
 | Property | Answer |
 |---|---|
 | **Danger** | What's beyond the tear — a hostile room/pocket, or the next archetype. Not a hazard in the crossing act itself. |
-| **Cost** | **Pocket tears:** none mechanical, risk of death is the cost (`11` §4). **Chain tears:** a held unique, same semantics as an item-locked door (`10` §3) — see §3a. |
+| **Cost** | **Pocket tears:** none mechanical, risk of death is the cost (`11` §4). **Chain tears:** a held rare-tier item (DL-13), same semantics as an item-locked door (`10` §3) — see §3a. |
 | **Trip type** | **Round trip** — player returns through the same tear after recovering something. |
 | **Reuse** | **Re-crossable.** Not consumed after first use — a player may cross the same tear multiple times within a run. |
 | **Room budget** | The room beyond **counts toward** the run's up-to-18-room total — specifically, as one of the archetype's own authored 5–8 rooms (`01` §7), never an addition on top. |
@@ -31,7 +31,7 @@ A run's 3 archetypes have an implicit **sequence** — tears are what connect th
 
 | Type | Where | Cost | Leads to |
 |---|---|---|---|
-| **Chain** | Archetypes 1 and 2 in the run's sequence | A held unique — same unlock semantics as an item-locked door (`10` §3) | The **next archetype's** own entry room — rendered in **home palette**, not foreign. It's still your own dying universe, just further in |
+| **Chain** | Archetypes 1 and 2 in the run's sequence | A held rare-tier item (DL-13) — same unlock semantics as an item-locked door (`10` §3) | The **next archetype's** own entry room — rendered in **home palette**, not foreign. It's still your own dying universe, just further in |
 | **Pocket** | Archetype 3 (terminal) only | Free — risk of death is the only cost | A self-contained **foreign** pocket — authored dressing, foreign `origin_palette`, genuinely from elsewhere. There's nowhere further to chain to |
 
 **Chain-tear key semantics match an item-locked door exactly** (`10` §3): using the key sends it onward to another player, and the tear then **stays open for the rest of the run** — it does not re-lock per crossing. Placement budget lives in `16` §2.
@@ -68,3 +68,4 @@ None — TR-1 through TR-4 resolved. A-II is closed for the vertical slice.
 | 2026-08-02 | ~15-room reference updated to up-to-18-room budget (`01` §7) | Claude, rev. @DennieSeth |
 | 2026-08-03 | Clarified: the pocket counts as one of the archetype's own 5–8 rooms, not on top — guards against the Signal Tower overflow bug | Claude, rev. @DennieSeth |
 | 2026-08-03 | v2: **§3a added — Chain vs. Pocket tears.** A run's 3 archetypes have a sequence; chain tears (archetypes 1–2) connect onward via a unique-keyed unlock, the terminal archetype's tear stays a free pocket. Foreignness reserved for pocket content only — chroma stays a single-purpose collapse signal. Raised against `14`'s Records Room redesign | Claude, rev. @DennieSeth |
+| 2026-12-28 | **T-0493: chain-tear cost (§2 table, §3a table) is a held rare-tier item**, per DL-13 (standing per DL-14 and DL-17); it said unique | Claude, rev. pending |

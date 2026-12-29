@@ -140,7 +140,8 @@ def _use_problems(use: Any, reg: dict) -> list[str]:
     """Problems with the ``use`` of an exception.
 
     The sweep trusts the record on what uses the colour: it cannot see that.
-    It only checks the words against the register. A register entry with
+    It only checks the words against the register. In particular it trusts the
+    record on whether a locker is occupied (DL-36): it cannot see that. A register entry with
     ``uses`` takes one or more of them, separated by commas (letter case and
     spaces around each use do not matter); one with ``use`` takes exactly that.
     """
@@ -169,6 +170,21 @@ def _use_problems(use: Any, reg: dict) -> list[str]:
     return out
 
 
+def _allowed_by(use: Any, reg: dict) -> str:
+    """The entry a record must cite for this ``use``.
+
+    With ``allowed_by_use``, the entry is the one for the use that names a
+    later decision (DL-36's occupied locker slot), else ``allowed_by``. A bad
+    ``use`` is reported by ``_use_problems``; here it falls back to ``allowed_by``.
+    """
+    by_use = reg.get("allowed_by_use")
+    if not by_use or not isinstance(use, str):
+        return reg["allowed_by"]
+    named = {x.strip().casefold() for x in use.split(",")}
+    cited = {by_use[u] for u in by_use if u.casefold() in named}
+    return max(cited) if cited else reg["allowed_by"]
+
+
 def _exception_problems(
     ex: Any, entry: PaletteEntry, shown: set[Rgb], is_indexed: bool
 ) -> tuple[list[str], str | None]:
@@ -192,10 +208,11 @@ def _exception_problems(
     out = _use_problems(ex.get("use"), reg)
     if ex.get("status") != reg["status"]:
         out.append(f"palette_exception status is {ex.get('status')!r}, must be {reg['status']!r}")
-    if ex.get("allowed_by") != reg["allowed_by"]:
+    want_by = _allowed_by(ex.get("use"), reg)
+    if ex.get("allowed_by") != want_by:
         out.append(
             f"palette_exception allowed_by is {ex.get('allowed_by')!r}, "
-            f"the register names {reg['allowed_by']!r}"
+            f"the register names {want_by!r}"
         )
     want_index = reg["index"] if is_indexed else None
     idx = ex.get("index")
@@ -232,7 +249,8 @@ def check_blender_palette(
         return CheckResult(
             check=CHECK_NAME,
             passed=True,
-            reason=f"{rel}: every visible colour is in its registered palette{extra}; "
+            reason=f"{rel}: each visible colour is in its registered palette or allowed by "
+            f"a recorded exception{extra}; "
             f"{NOT_CLAIMED}",
             details={"path": rel, "problems": []},
         )

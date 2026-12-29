@@ -10,7 +10,8 @@ Order matters: the first entry whose world and paths fit a sheet is used, so
 the hero's narrow path comes before the home palette's wide one.
 
 ``#7ff0b0`` (DL-35) is an exception of the home entry only: unindexed
-(``index`` null), for the lamps, the tear and the resonance key. An exception
+(``index`` null), for the lamps, the tear and the resonance key, and (DL-36) the slot of an
+occupied locker. An exception
 with several uses lists them under ``uses``; one with a single use has ``use``.
 The hero entry does not have it, so a hero sheet may not show it.
 """
@@ -69,7 +70,16 @@ REGISTER: tuple[PaletteEntry, ...] = (
             {
                 "colour": "#7ff0b0",
                 "index": None,
-                "uses": ("lamps", "tear", "resonance key"),
+                "uses": ("lamps", "tear", "resonance key", "occupied locker slot"),
+                # DL-36 incorporates DL-35's three uses unchanged and adds the fourth.
+                # A record citing only the original three cites DL-35; one naming
+                # the locker slot cites DL-36.
+                "allowed_by_use": {
+                    "lamps": "DL-35",
+                    "tear": "DL-35",
+                    "resonance key": "DL-35",
+                    "occupied locker slot": "DL-36",
+                },
                 "status": "decided",
                 "allowed_by": "DL-35",
             },
