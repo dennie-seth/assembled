@@ -97,6 +97,20 @@ shipped file would miss exactly the bug this exists to catch.
 | DC offset | `check_dc_offset` | Mean sample value is approximately zero. |
 | Determinism | `check_determinism` | Same recipe + seed -> byte-identical output (T-0101 one-shots especially). Thin wrapper over `asset_gate.determinism.check_reproducible` — the same harness `art.check_atlas_determinism` uses, since it's the identical predicate applied to a different producer. |
 
+### Blender renders (DL-33 to DL-36)
+
+Blender renders are a second permitted origin of shipped 2D art beside diffusion
+samples (DL-33, `docs/decision-log.md`; `docs/design/13-asset-pipeline.md` §3.8).
+The gate checks them with `palette-sweep` (record, named files, credits, ancestry,
+workflow contents, palette) and `character-gate` (character sheets). Both run in CI.
+It cannot run Blender, so a clean rebuild, the lens material, the `ASSET_PROVENANCE.md`
+row and human approval are left to people; `13` §3.8 has the full table.
+The hero's palette and goggle green are for hero sheets only (DL-34); `home_palette.json`
+stays at 16 slots. `#7ff0b0` is allowed for the lamps, tear, resonance key (DL-35) and
+the slot of an occupied locker (DL-36). Whether the hero's palette satisfies P-4 is open.
+A script drawing directly into a sprite is still forbidden, and the Blender licence
+rules do not extend to the 2D pipeline.
+
 ## Open placeholders
 
 Two config files ship **documented placeholders** for values the design

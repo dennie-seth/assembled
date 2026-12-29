@@ -41,6 +41,11 @@ P-1 is the demanding one. It relocates all quality burden onto the validation ga
 > exactly what the descent chain (§3.1) and the multi-frame character derivation (§3.5,
 > DL-25) already do. What is forbidden is a script *inventing* pixels no sampler produced —
 > the failure mode the T-0239 incident (`docs/board-invariants.md`) caught.
+>
+> **Second permitted origin (DL-33).** A sprite rendered by Blender from a committed,
+> reproducible generator may also ship. That is the second permitted origin of shipped 2D art,
+> beside the diffusion sample above, and it is described in §3.8. DL-30 otherwise stands
+> unchanged, and a script drawing directly into a sprite is still forbidden on both routes.
 
 ---
 
@@ -61,6 +66,8 @@ Since nothing is fixed by hand, acceptance must be machine-checkable. These are 
 | **Indexed preservation** | Packed atlas is still PIL mode `P` with the expected palette. Pillow silently converts to RGB on several operations. |
 | **Background transparency** | Every sprite declares a transparent background: mode `P` + a tRNS chunk on the background index, or real alpha. An opaque sprite fails. See P-6. |
 
+Sheets rendered by Blender under DL-33 (§3.8) pass the same gate: palette, index meaning, transparency, cell fit, visibility and character checks. They also need a complete Blender provenance record, whose files, credits and palette the gate reads. §3.8 lists which DL-33 requirement is checked by which command.
+
 **Human review remains the terminal gate.** The agent takes a set to `review`; a person accepts or rejects. `done` stays human-only (`PLAN.md` Phase 2). The automated checks decide whether a set is *eligible* for review, not whether it is good.
 
 ---
@@ -75,6 +82,8 @@ The chroma mechanic (`01` §8) renders foreign objects by swapping the palette L
 
 Build-time check: every asset's index histogram falls inside the canonical slot set. Same class of check as INV-12, same place in CI.
 
+**Blender art (DL-33, DL-34).** In Signal Tower Blender art, the hero's palette is used by the hero's sheets only; all other Signal Tower Blender art uses `home_palette.json`. Whether the hero's palette satisfies P-4, how the hero's colours change in a swap, and the palettes of other levels and worlds are open. The gate checks that each slot has its registered colour; it says nothing about P-4 between palettes.
+
 **Consequence for storage:** assets are indexed PNGs. The palette is a separate 1D LUT texture, not baked into the image.
 
 ### 3.1 Descent chain
@@ -87,6 +96,8 @@ generate (SDXL + style LoRA, integer multiple of target)
   -> validate (§2)
   -> commit sprite to assets/final/
 ```
+
+This chain is the diffusion route (DL-30). Sheets rendered by Blender under DL-33 do not start from a diffusion sample: committed scripts build, animate, render and reduce them (§3.8), and they then pass the same gate (§2).
 
 **Downscale is box/area averaging.** Nearest-neighbour discards ~99% of pixels and aliases badly; Lanczos rings and its halos quantize into visible garbage. Box averaging preserves the most information for the quantizer to work with.
 
@@ -200,6 +211,45 @@ This moves **T-0074** from an authoring-time tool to a build step, and adds a de
 **Where it is enforced.** Not in each writer's own `save()` call — that is exactly how §24-e shipped. One save path per package: `comfy_client.transparency.save_indexed_sprite` (generation, descent) and `char_gen.sprite_io.save_sprite_sheet` (character/entity sheets), both transparent by default with an explicit `background_index=None` opt-out for tiles. `generate_cutout` (§6.15) mattes its RGBA output before writing, because SolidMask is a *constant* and cannot cut anything out. `asset_gate.transparency` is the single gate holding all of them to it, swept over `assets/final/` in CI.
 
 **A cutout, not an erasure.** Transparency and visibility are complementary bounds: a sprite must have transparent pixels *and* opaque ones. PR #231 failed the lower bound, §24-e failed the upper one. Both gates run.
+
+### 3.8 Blender route (DL-33 to DL-36)
+
+DL-33 (`docs/decision-log.md`) is the authority; this section summarises it and changes nothing in it. A sprite rendered by Blender from a committed, reproducible generator may ship. This is the second permitted origin of shipped 2D art, beside the diffusion sample of DL-30 (§1). The diffusion rules in §1 and §3.1 keep their meaning for the diffusion route.
+
+A script drawing a shape, silhouette or colour directly into a sprite is still forbidden, and so is manual modelling, posing or painting that the committed scripts do not reproduce. A `.blend` file alone is not a generator.
+
+**Two licence rules, stated apart.**
+
+- **MIT for pictures used directly.** An existing image, model, texture, rig or motion data used without the generation step must be MIT-licensed.
+- **MIT, CC0, CC-BY or CC-BY-SA with credits for LoRA training.** The LoRA behind a generated reference is trained on pictures under those licences only. Each CC-BY and CC-BY-SA picture is credited in `CREDITS.md`.
+
+These licence rules do not extend to the 2D pipeline. The diffusion route's model licences stay as `.claude/rules/assets.md` lists them.
+
+**Exceptions, as DL-33 has them. They are not general permissions.**
+
+- `signal_tower_material_sheet.png` was made with SDXL and without a LoRA. DL-33 accepts it by name, as the source of the colours of `home_palette.json`. It is not a precedent for any other picture.
+- Two extra model files are accepted as tools in a generated reference's workflow, each recorded with source, licence and hash: `ip-adapter-plus_sdxl_vit-h.safetensors` and `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors`. Any other model, such as ControlNet, needs its own decision.
+- Accepted project drawings (original drawings and layouts made for this project) are accepted when their author or script is recorded and everything they are based on is itself accepted. This does not allow a script to draw directly into a sprite.
+
+**Palettes.**
+
+- In Signal Tower Blender art, the hero's palette and the goggle green are for hero sheets only (DL-34), and within those sheets only the goggle lens may use the green. All other Signal Tower Blender art uses `home_palette.json`, and `home_palette.json` stays at 16 slots.
+- The green `#7ff0b0` is outside the 16 slots. It is allowed for the lamps, the tear and the resonance key (DL-35), and for the slot of an occupied locker (DL-36), and for nothing else. The picture's record names it in `palette_exception`.
+- Open: whether the hero's palette satisfies P-4, how the hero's colours change in a palette swap, the palettes of other levels and worlds, and whether foreign palettes may use the lens green.
+
+**Which DL-33 requirement is checked by what.** Each requirement is checked by a named command, or left to people or to a later card.
+
+| DL-33 requirement | Checked by | Left to |
+|---|---|---|
+| Clean rebuild gives identical pixels | No command. The gate reads records and files; it does not run Blender. | People (the reviewer rebuilds with the recorded version) |
+| Credits for CC-BY and CC-BY-SA training pictures | `asset-gate palette-sweep` (CI job "Blender palette sweep") reads the LoRA manifest against `CREDITS.md` | People, for pictures left out of the manifest |
+| Ancestry of every image fed into generation | `asset-gate palette-sweep` follows each record's input chain to a prompt, an accepted drawing or an accepted picture | People, for a reference left out of the record |
+| Workflow contents (models, inputs) | `asset-gate palette-sweep` reads each recorded workflow file | A later card, for models beyond what it recognises |
+| Character checks (CHR-1, frame delta, motion fidelity) | `asset-gate character-gate` | People, for whether the character is the game's |
+| Lens material (green only on the goggle lens, and `#7ff0b0` only on its allowed uses) | `asset-gate palette-sweep` checks colours against the register and the record | People: the gate cannot see what a green pixel shows or whether a locker is occupied |
+| P-4 for the hero's palette | No command. Slot meaning inside one palette is checked; P-4 across palettes is open (DL-34). | A later card, after a decision |
+| Human approval | No command. The board parks the card in `review`. | People (@DennieSeth) |
+| `ASSET_PROVENANCE.md` row | No command checks the row | People (the reviewer); the sidecar record is checked by `asset-gate palette-sweep` |
 
 ---
 
@@ -494,3 +544,4 @@ documented escalation path, not something v1 does.
 | 2026-08-08 | v5.1: §4.2 (AU-1) archetype-count corrected — a run assembles **exactly 3** archetypes (was “5–7”), matching `01` §7 and `12`; density-cap wording adjusted to “more than one” accordingly | Claude, rev. pending |
 | 2026-08-30 | v5.2: **§3.7 Transparency / P-6** — sprite output ships as mode `P` + tRNS on the background index, always; new **Background transparency** gate row in §2 and a CI sweep over `assets/final/`; enforcement moved out of individual `save()` calls into one save path per package; `generate_cutout` mattes its own output. Prompted by the §24-e sheet shipping cut-out but opaque | Claude, rev. pending |
 | 2026-09-09 | v5.3: **§1 cross-references DL-30** — P-1 ("ships as-is, no hand editing") clarified as targeting edits to already-sampled pixels, not the pipeline's own scripted steps; every shipped pixel must originate from a diffusion sample, but arrangement/transformation/cutout/descent/compositing by script are allowed | Claude, rev. pending |
+| 2026-12-29 | v5.4 (T-0482): **names the Blender route beside the diffusion route** — §1 points to DL-33 as the second permitted origin; §2, §3.0 and §3.1 say which parts are the diffusion route; new §3.8 states the two licence rules apart, the DL-33 exceptions, the Signal Tower palette rules (DL-34 to DL-36), the open P-4 points, and a table of which DL-33 requirement is checked by which command. No decision changed | Claude, rev. pending |
