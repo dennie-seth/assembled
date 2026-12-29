@@ -582,3 +582,95 @@ describe("late output from a surviving grandchild", () => {
     expect(appended).toHaveLength(0);
   });
 });
+
+describe("no foreign process is signalled (T-0486 round 4)", () => {
+  function killSpyFor(pgid, { alive }) {
+    return vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+      if (target !== -pgid) return true;
+      if (sig === 0 && !alive()) throw Object.assign(new Error("ESRCH"), { code: "ESRCH" });
+      return true;
+    });
+  }
+
+  it("a vanished group is dropped at once and never signalled again", async () => {
+    vi.useFakeTimers();
+    let alive = true;
+    const spy = killSpyFor(7001, { alive: () => alive });
+    try {
+      const child = fakeChild();
+      child.pid = 7001;
+      const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => "100" });
+      await r.start(BASE);
+      child.emit("exit", 0, null);
+      expect(r.lingeringGroups.has(7001)).toBe(true);
+      r.kill({ child }, { escalationMs: 1000 });
+      alive = false;
+      spy.mockClear();
+      vi.advanceTimersByTime(1500);
+      expect(spy.mock.calls.filter(([, sig]) => sig === "SIGKILL")).toHaveLength(0);
+      expect(r.lingeringGroups.has(7001)).toBe(false);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a number another program has taken is not signalled; our own group still is", async () => {
+    for (const [procStart, expectKill] of [["999", false], [null, true]]) {
+      vi.useFakeTimers();
+      const spy = killSpyFor(7002, { alive: () => true });
+      try {
+        let current = "100";
+        const child = fakeChild();
+        child.pid = 7002;
+        const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => current });
+        await r.start(BASE);
+        child.emit("exit", 0, null);
+        current = procStart;
+        r.kill({ child }, { escalationMs: 1000 });
+        spy.mockClear();
+        vi.advanceTimersByTime(1500);
+        const killed = spy.mock.calls.some(([, sig]) => sig === "SIGKILL");
+        expect(killed).toBe(expectKill);
+      } finally {
+        spy.mockRestore();
+        vi.useRealTimers();
+      }
+    }
+  });
+});
+
+describe("stopAll() ends cleanly (T-0486 round 4)", () => {
+  it("leaves no timer probing the group after the time limit", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild();
+      child.pid = 7003;
+      const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => null });
+      await r.start(BASE);
+      setTimeout(() => child.emit("exit", 0, null), 20); // claude is gone, the group never is
+      await r.stopAll({ timeoutMs: 120, escalationMs: 30 });
+      await new Promise((res) => setTimeout(res, 100));
+      spy.mockClear();
+      await new Promise((res) => setTimeout(res, 300));
+      expect(spy.mock.calls.filter(([t, sig]) => t === -7003 && sig === 0)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a start that fails ('error' then 'close', no 'exit') after stopAll began does not use up the limit", async () => {
+    const child = fakeChild();
+    child.pid = 7004;
+    const r = runner({ spawnFn: vi.fn(() => child), procStartFn: () => null });
+    await r.start(BASE);
+    const t0 = Date.now();
+    const stopping = r.stopAll({ timeoutMs: 5000 });
+    setTimeout(() => {
+      child.emit("error", new Error("spawn failed"));
+      child.emit("close");
+    }, 100);
+    await stopping;
+    expect(Date.now() - t0).toBeLessThan(2000);
+  });
+});

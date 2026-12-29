@@ -2285,6 +2285,32 @@ describe("RunOrchestrator.cancelRun", () => {
     expect(orchestrator.isRunning("T-0001")).toBe(false);
   });
 
+  it("a cancel while the board waits for the streams of a claude that a signal ended does not hang (T-0486)", async () => {
+    const store = makeStore([baseTask()]);
+    const git = makeGit();
+    const runner = makeRunner();
+    runner.start = vi.fn(async () => {
+      const child = fakeChildProcess();
+      child.signalCode = "SIGKILL";
+      child.kill = vi.fn(); // the exit event already fired; it never comes again
+      runner.spawnedChildren.push(child);
+      return { runId: "run", child, exitInfo: { code: null, signal: "SIGKILL" } };
+    });
+    runner.kill = vi.fn();
+    const orchestrator = makeOrchestrator({ store, git, runner });
+
+    const runPromise = orchestrator.runCard("T-0001");
+    await nthChild(runner, 1);
+    const outcome = await Promise.race([
+      orchestrator.cancelRun("T-0001").then(() => "done"),
+      new Promise((r) => setTimeout(() => r("hung"), 1500))
+    ]);
+    expect(outcome).toBe("done");
+    expect(git.removeWorktree).toHaveBeenCalled();
+    expect((await store.get("T-0001")).status).toBe("blocked");
+    await runPromise;
+  });
+
   it("leaves the card cancel-blocked even though runCard's own loop would otherwise have continued to the reviewer", async () => {
     const store = makeStore([baseTask()]);
     const git = makeGit();
