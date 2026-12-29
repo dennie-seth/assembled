@@ -82,6 +82,36 @@ describe("replaceBoardPart", () => {
   });
 });
 
+describe("replaceBoardPart with a quoted closing line", () => {
+  const CLOSE = "_Card T-0501 carries the full body, including its acceptance history._";
+  const prefix = "attribution one\r\nattribution two\n\n";
+  const suffix = "\n\nhand-written note\r\n";
+  it("keeps the whole description exact across two refreshes", () => {
+    const notes1 = `See ${CLOSE} in the text.\n${CLOSE}\nmore words`;
+    const notes2 = `Quote again: ${CLOSE} here.\n\n${CLOSE}\nend`;
+    const b1 = buildPrBody({ task: task("round one"), verdict: verdict(notes1) });
+    const b2 = buildPrBody({ task: task("round two"), verdict: verdict(notes2) });
+    const b3 = buildPrBody({ task: task("round three"), verdict: verdict("plain") });
+    const r1 = replaceBoardPart({ current: `${prefix}${b1}${suffix}`, next: b2, taskId: "T-0501" });
+    expect(r1.ok).toBe(true);
+    expect(r1.body).toBe(`${prefix}${b2}${suffix}`);
+    const r2 = replaceBoardPart({ current: r1.body, next: b3, taskId: "T-0501" });
+    expect(r2.body).toBe(`${prefix}${b3}${suffix}`);
+  });
+  it("treats a CRLF after the closing line as kept text", () => {
+    const b1 = buildPrBody({ task: task("a"), verdict: verdict("n") });
+    const b2 = buildPrBody({ task: task("b"), verdict: verdict("m") });
+    const r = replaceBoardPart({ current: `${b1}\r\ntail`, next: b2, taskId: "T-0501" });
+    expect(r.body).toBe(`${b2}\r\ntail`);
+  });
+  it("does not end the part at a closing line quoted inside a sentence", () => {
+    const b = buildPrBody({ task: task("a"), verdict: verdict(`quote ${CLOSE} inline`) });
+    const next = buildPrBody({ task: task("b"), verdict: verdict("m") });
+    const r = replaceBoardPart({ current: `pre\n${b}\nmine`, next, taskId: "T-0501" });
+    expect(r.body).toBe(`pre\n${next}\nmine`);
+  });
+});
+
 describe("_openPullRequest on a repeat round", () => {
   it("refreshes the description with only the second round's text", async () => {
     const h = harness({
@@ -98,6 +128,11 @@ describe("_openPullRequest on a repeat round", () => {
     expect(body.startsWith("attrib\n\n")).toBe(true);
     expect(body.endsWith("\n\nmine")).toBe(true);
     expect(h.calls.create).toBe(0);
+    expect(h.calls.update[0]).toEqual({
+      worktreeDir: "/w",
+      prUrl: URL,
+      body: `attrib\n\n${buildPrBody({ task: task("23:00 ok"), verdict: verdict("new notes") })}\n\nmine`
+    });
   });
 
   it("sends nothing when the description is unchanged", async () => {

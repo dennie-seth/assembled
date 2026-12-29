@@ -9,7 +9,8 @@ import {
   createPr,
   createPrRest,
   classifyGhError,
-  getPrState
+  getPrState,
+  updatePrBody
 } from "../../src/runner/githubOps.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
@@ -58,6 +59,11 @@ if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "POST" ]; then
     exit 0
   fi
   echo '{"html_url":"https://github.com/example/repo/pull/199"}'
+  exit 0
+fi
+if [ "$1" = "api" ] && [ "$2" = "--method" ] && [ "$3" = "PATCH" ]; then
+  printf '%s\\0' "$@" > "$STATE/last-patch-args"
+  echo '{}'
   exit 0
 fi
 if [ "$1" = "api" ]; then
@@ -344,6 +350,22 @@ describe("getPrState", () => {
     await expect(
       getPrState({ worktreeDir: tmpDir, prUrl: "https://github.com/example/repo/pull/444" })
     ).rejects.toMatchObject({ ghClassification: "transient" });
+  });
+});
+
+describe("updatePrBody (T-0501)", () => {
+  it("sends a PATCH to /pulls/<number> with exactly the given text", async () => {
+    const body = "line one\n\n@mention \"quoted\" and 'single'\r\nlast line\n";
+    await updatePrBody({ worktreeDir: tmpDir, prUrl: "https://github.com/example/repo/pull/476", body });
+    const raw = await fs.readFile(path.join(stateDir, "last-patch-args"), "utf8");
+    expect(raw.split("\0").slice(0, -1)).toEqual([
+      "api",
+      "--method",
+      "PATCH",
+      "repos/{owner}/{repo}/pulls/476",
+      "-f",
+      `body=${body}`
+    ]);
   });
 });
 
