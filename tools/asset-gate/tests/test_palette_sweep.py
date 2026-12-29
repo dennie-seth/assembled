@@ -171,7 +171,13 @@ def test_green_is_registered_only_on_the_home_entry():
     assert g["index"] is None
     assert g["status"] == "decided"
     assert g["allowed_by"] == "DL-35"
-    assert tuple(g["uses"]) == ("lamps", "tear", "resonance key")
+    assert tuple(g["uses"]) == ("lamps", "tear", "resonance key", "occupied locker slot")
+    assert g["allowed_by_use"] == {
+        "lamps": "DL-35",
+        "tear": "DL-35",
+        "resonance key": "DL-35",
+        "occupied locker slot": "DL-36",
+    }
     assert "undecided" not in " ".join(
         (ps.__doc__ or "", pr.__doc__ or "")
     )
@@ -492,6 +498,114 @@ def test_sweep_trusts_the_record_on_what_uses_the_green():
     text = (Path(ps.__file__)).read_text()
     assert "cannot see" in text and "trusts the record" in text
     assert "undecided" not in text.lower()
+
+
+# ------------------------------------------- occupied locker slot (T-0510, DL-36)
+
+LOCKER = "occupied locker slot"
+
+
+@pytest.mark.parametrize(
+    ("use", "cite"),
+    [
+        ("lamps", "DL-35"),
+        ("lamps, tear", "DL-35"),
+        ("Resonance Key,TEAR , lamps", "DL-35"),
+        (LOCKER, "DL-36"),
+        ("  OCCUPIED LOCKER SLOT ", "DL-36"),
+        (f"lamps, {LOCKER}", "DL-36"),
+        (f"{LOCKER}, tear", "DL-36"),
+        (f"lamps, tear, resonance key, {LOCKER}", "DL-36"),
+    ],
+)
+def test_use_passes_with_the_entry_that_allows_it(root, use, cite):
+    put_green(root, green_ex(use=use, allowed_by=cite))
+    results = sweep(root)
+    assert not failed(results), [r.reason for r in results]
+
+
+@pytest.mark.parametrize(
+    ("use", "cite"),
+    [
+        ("lamps", "DL-36"),
+        ("lamps, tear, resonance key", "DL-36"),
+        (LOCKER, "DL-35"),
+        (f"lamps, {LOCKER}", "DL-35"),
+        (LOCKER, None),
+        (LOCKER, ["DL-36"]),
+        (LOCKER, ["DL-35", "DL-36"]),
+        ("lamps", ["DL-35", "DL-36"]),
+        ("lamps", ["DL-35"]),
+        (LOCKER, "DL-34"),
+        (LOCKER, "dl-36"),
+    ],
+)
+def test_use_fails_with_the_wrong_entry(root, use, cite):
+    put_green(root, green_ex(use=use, allowed_by=cite))
+    assert failed(sweep(root))
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "locker",
+        "locker slot",
+        "empty locker slot",
+        "occupied locker",
+        f"{LOCKER}, {LOCKER}",
+        f"{LOCKER},",
+        f"empty locker slot, {LOCKER}",
+    ],
+)
+def test_other_locker_uses_fail(root, use):
+    put_green(root, green_ex(use=use, allowed_by="DL-36"))
+    assert failed(sweep(root))
+
+
+def test_locker_use_fails_on_a_hero_sheet(root):
+    table = hero_table()
+    table[15] = GREEN_RGB
+    ex = green_ex(use=LOCKER, allowed_by="DL-36")
+    for e in (ex, {**ex, "index": 15}):
+        put(root, HERO_REL, indexed(table, list(range(1, 16))), record(palette_exception=e))
+        assert failed(sweep(root))
+
+
+def test_locker_use_fails_in_an_indexed_picture(root):
+    table = [HOME_PAL.rgb_by_index[i] for i in range(15)] + [GREEN_RGB]
+    im = indexed(table, [1, 2, 15], transparent0=False)
+    for idx in (None, 15):
+        put_green(root, green_ex(use=LOCKER, allowed_by="DL-36", index=idx), im)
+        assert failed(sweep(root))
+
+
+def test_locker_use_fails_in_another_world(root):
+    rec = record("home", palette_exception=green_ex(use=LOCKER, allowed_by="DL-36"))
+    rec["palette_source"]["world"] = "Elsewhere"
+    put(root, LAMP_REL, home_rgba(GREEN_RGB), rec)
+    assert failed(sweep(root))
+
+
+def test_locker_use_opens_no_other_colour(root):
+    arr = np.array(home_rgba(GREEN_RGB))
+    arr[1, 1, :3] = (1, 2, 3)
+    put_green(root, green_ex(use=LOCKER, allowed_by="DL-36"), Image.fromarray(arr))
+    res = failed(sweep(root))
+    assert res and "#010203" in res[0].reason
+    for near in ((0x7F, 0xF0, 0xB1), (0, 0xB0, 4)):
+        put_green(root, green_ex(use=LOCKER, allowed_by="DL-36"), home_rgba(near))
+        assert failed(sweep(root))
+
+
+def test_sweep_says_it_cannot_see_whether_the_locker_is_occupied():
+    text = Path(ps.__file__).read_text()
+    assert "locker is occupied" in text and "cannot see" in text
+
+
+def test_success_message_names_palette_or_recorded_exception(root):
+    put_green(root, green_ex(use=LOCKER, allowed_by="DL-36"))
+    text = " ".join(r.reason for r in sweep(root) if "lamp.png" in r.reason)
+    assert "each visible colour is in its registered palette or allowed by a recorded exception" in text
 
 
 # ------------------------------------------------------- indexed / slot rules
