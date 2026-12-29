@@ -29,6 +29,27 @@ PASS_LINE = re.compile(r"^(?:T-\d{4}(?:-[A-Za-z0-9_-]+)?|SMOKE TEST) PASS: ", re
 ANSI = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 
 
+# *.gd files under tests/ that are deliberately not tests, as path relative to
+# tests/ (posix separators) -> reason. Keep it short; empty is fine.
+HELPER_FILES: dict[str, str] = {}
+
+
+def find_runnable(tests_dir: Path) -> list[Path]:
+    """The test scripts this runner starts: top-level `*_test.gd` and `test_*.gd`."""
+    return sorted(set(tests_dir.glob("*_test.gd")) | set(tests_dir.glob("test_*.gd")))
+
+
+def find_unaccounted_files(
+    tests_dir: Path, helpers: dict[str, str]
+) -> tuple[list[str], list[str]]:
+    """Return (gd files neither run nor listed as helpers, listed helpers that are gone)."""
+    run = {p.relative_to(tests_dir).as_posix() for p in find_runnable(tests_dir)}
+    every = {p.relative_to(tests_dir).as_posix() for p in tests_dir.rglob("*.gd")}
+    unrun = sorted(every - run - set(helpers))
+    stale = sorted(h for h in helpers if h not in every)
+    return unrun, stale
+
+
 @dataclass
 class Result:
     name: str
@@ -78,7 +99,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     tests_dir = args.project / "tests"
-    scripts = sorted(set(tests_dir.glob("*_test.gd")) | set(tests_dir.glob("test_*.gd")))
+    scripts = find_runnable(tests_dir)
+    unrun, stale = find_unaccounted_files(tests_dir, HELPER_FILES)
+    problems = [f"stale HELPER_FILES entry (file is gone): {h}" for h in stale]
+    if not args.patterns:
+        problems += [
+            f"test file not run: {u} (name it test_*.gd at the top of tests/, "
+            "or list it in HELPER_FILES with a reason)"
+            for u in unrun
+        ]
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        return 2
     if args.patterns:
         scripts = [s for s in scripts if any(p in s.stem for p in args.patterns)]
     if not scripts:
