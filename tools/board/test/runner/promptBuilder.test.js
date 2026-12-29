@@ -553,7 +553,7 @@ describe("buildPlannerPrompt -- doesn't rewrite Acceptance just to bolt on a blo
   it("instructs not rewriting ## Acceptance solely to add a block when it's otherwise untouched, and reporting that explicitly instead of silently skipping", () => {
     const prompt = buildPlannerPrompt({ task: UNASSIGNED_TASK, agentDef: PLANNER_AGENT_DEF });
     expect(prompt.toLowerCase()).toContain("do not rewrite it solely");
-    expect(prompt.toLowerCase()).toContain("commit summary");
+    expect(prompt.toLowerCase()).toContain("run summary");
   });
 });
 
