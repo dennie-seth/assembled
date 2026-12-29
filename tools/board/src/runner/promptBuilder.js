@@ -77,15 +77,11 @@ export function resolveRulesForTask(task, rules = []) {
 
 /** Converts a rule's glob pattern ("tools/**", "server/**") into a RegExp matching literal file paths. */
 function globToRegExp(pattern) {
-  const PLACEHOLDER = " DOUBLESTAR ";
+  // "**/" matches zero or more whole folders, so "a/**/b" also matches "a/b".
   const escaped = pattern
-    .split("**")
-    .join(PLACEHOLDER)
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .split("*")
-    .join("[^/]*")
-    .split(PLACEHOLDER)
-    .join(".*");
+    .split("**/")
+    .map((part) => part.split("**").map((seg) => seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").split("*").join("[^/]*")).join(".*"))
+    .join("(?:.*/)?");
   return new RegExp(`^${escaped}$`);
 }
 

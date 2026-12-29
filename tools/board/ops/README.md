@@ -208,6 +208,43 @@ access, so it implements every vetting rule for real:
    this corpus today), or skip-as-uncertain. See `src/lib/vetAndReady.js`'s
    `mergedWorkCheck` for the documented limit of what a mechanical check can
    safely claim beyond this.
+
+   Two refinements (T-0487), both in `mergedWorkCheck`:
+
+   - **A mention is not a match.** A develop commit counts as the card's own
+     work only if the whole card number is in its subject line
+     (`T-0480: ...`, `... (T-0480)`, `Merge pull request #470 from
+     dennie-seth/feature/T-0480`), or a body line says it closes, implements
+     or completes that card. In a body the verb stands directly before the
+     number, with only "card" or "#" between, and is not negated: "Closes
+     T-0480", "Closes card T-0480" count; "Implements T-0481 and references
+     T-0480" and "Does not implement T-0480" do not count for T-0480. A plan document or ledger update that only names
+     the number in its body is ignored. `T-0480` never matches `T-04801`; a
+     subject naming several cards counts for each. A revert commit naming the
+     card is not merged work, and the card is skipped as uncertain, even when
+     develop also has the card's own commit (commit plus revert is uncertain,
+     not "already satisfied"). The
+     path rule is unchanged: no acceptance path is still uncertain, and a
+     path with history on develop is still a skip.
+   - **Waiting work is caught.** Once per run, after `git fetch --prune
+     origin`, the job reads the whole list of branches on `origin`. Every
+     backtick-quoted name in the card's text, whatever its prefix (`qa/...`,
+     `feature/...`, none), plus the card's own `feature/<card id>`, is
+     compared with that list by its whole name (`qa/` or `feature` alone match
+     nothing). The base branch, `main` and `HEAD` are never taken. A branch
+     that exists there and is not merged into the base branch skips the card
+     with "finished work waits for review on `<branch>`". A branch gone from
+     `origin`, or already merged, is ignored. If git fails or a branch cannot
+     be checked, the card is skipped as uncertain.
+   - **The fetch cannot hang.** It has a 60 second limit and runs with
+     `GIT_TERMINAL_PROMPT=0`. After a timeout every card that reaches this
+     check is skipped as uncertain and the reason says the fetch timed out; no
+     card is readied.
+   - **A dry run is not read-only for git.** It changes no card, but the
+     fetch updates and prunes the remote-tracking refs of the checkout.
+   - **Known and accepted:** T-0466 and T-0467 are built on the board although
+     they name a `qa/` branch, as T-0472 was. This job skips such cards and
+     they are readied by hand. There is no marker or exception for them.
 3. The card's body carries none of a fixed set of superseding/held marker
    rules (`HELD`, `RE-SCOPED`/`RESCOPED`, `SUPERSEDED`, "This section
    governs", "stop and report"/"stop-and-report", a `## Finding` heading),
@@ -593,7 +630,10 @@ so the recorded pid, process-group kill and orphan reaper behave as before.
 `checkApprovalProvenanceDrift.js` falls back to in CI, where `tasks/*.md`
 stops at T-0365 and the live DB is unreachable. It was regenerated only by
 hand, or incidentally by `approvalLedgerRegen.js` inside `_handlePass` --
-and that regeneration runs only on a PASS, writes into THAT card's own
+and that regeneration runs only on a PASS of a provenance branch (T-0504: an
+ordinary PR gets its ledger restored to the merge-base version instead, so two
+PRs never conflict in the file; develop's copy is kept current only by this
+timer and by merged provenance PRs, so it can be some hours old), writes into THAT card's own
 worktree, and (correctly, for its own purpose) skips the write whenever the
 regenerated `cards` are byte-identical to what's committed, so an unrelated
 PR never carries a `generated_at`-only diff. A quiet stretch on `develop`

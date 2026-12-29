@@ -100,6 +100,40 @@ describe("checkPlannerDiffGuard", () => {
     expect(report.ok).toBe(true);
   });
 
+  // AP-7 (T-0495): removing the gate is the same act as approving through it.
+  it("catches a planner run turning requires_approval from true to false", () => {
+    const oldRaw = serializeTask(task({ id: "T-0001", requires_approval: true }));
+    const newRaw = serializeTask(task({ id: "T-0001", requires_approval: false }));
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "modified", oldRaw, newRaw }]);
+
+    expect(report.ok).toBe(false);
+    expect(report.violations.map((v) => v.message).join(" ")).toMatch(/requires_approval/);
+  });
+
+  it("catches a planner run deleting the requires_approval field from a gated card", () => {
+    const oldRaw = serializeTask(task({ id: "T-0001", requires_approval: true }));
+    const newRaw = oldRaw.replace(/^requires_approval:.*\n/m, "");
+    expect(newRaw).not.toMatch(/requires_approval/);
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "modified", oldRaw, newRaw }]);
+
+    expect(report.ok).toBe(false);
+  });
+
+  it("allows a planner run to edit other fields of a gated card and leave the flag alone", () => {
+    const oldRaw = serializeTask(task({ id: "T-0001", requires_approval: true }));
+    const newRaw = serializeTask(task({ id: "T-0001", requires_approval: true, title: "Reworded" }));
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "modified", oldRaw, newRaw }]);
+
+    expect(report.ok).toBe(true);
+  });
+
+  it("allows a planner run to add the gate on a brand-new card", () => {
+    const newRaw = serializeTask(task({ id: "T-0009", requires_approval: true }));
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0009.md", status: "added", newRaw }]);
+
+    expect(report.ok).toBe(true);
+  });
+
   it("catches a card file deletion", () => {
     const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "deleted" }]);
 

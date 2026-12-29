@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { ApprovalRequiredError, isApprovalMarker } from "../../src/lib/approvalGate.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 /**
  * The runner half of the human direction-approval gate (docs/board-invariants.md §10).
  *
@@ -90,6 +91,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["assets/src/concept/sheet.png"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),

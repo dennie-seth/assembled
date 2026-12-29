@@ -5,9 +5,10 @@ description: Commits the card's work with the required trailer, pushes the featu
 
 # open-review-pr
 
-Runs at the end of an implementer's turn, in the card's own worktree, after
-`verify` is green. This skill is the only way an implementer agent hands a
-card off — it stops at `review`, always.
+For interactive or manual work outside the Agent Runner, in the card's own
+worktree, after `verify` is green. An agent in a board run never uses it: there
+the orchestrator pushes, opens the PR and moves the card after a PASS verdict.
+Either way the card goes no further than `review`.
 
 ## Steps
 
