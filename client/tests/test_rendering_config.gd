@@ -31,5 +31,5 @@ func _initialize() -> void:
 			printerr("FAIL: %s is '%s'; expected one of %s" % [key, value, VALID_METHODS])
 			failures += 1
 	if failures == 0:
-		print("RENDERING CONFIG PASS")
+		print("T-0468 PASS: RENDERING CONFIG PASS")
 	quit(1 if failures > 0 else 0)
