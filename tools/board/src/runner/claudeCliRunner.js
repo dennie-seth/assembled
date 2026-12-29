@@ -179,6 +179,11 @@ export class ClaudeCliRunner extends AgentRunner {
     // pgid -> promise, for groups whose leader exited while members lived on (own scope: nothing
     // else ends them). An entry exists only while that group is being ended and is dropped once gone.
     this.endingGroups = new Map();
+    // Pending waits of _endGroup and SIGKILL timers of kill(): stopAll() cancels them at its limit.
+    this.sleepers = new Set();
+    this.escalationTimers = new Set();
+    // Set when stopAll() hit its time limit: nothing checks or signals after that.
+    this.halted = false;
     this.closing = false;
     this._memoryPlan = null;
   }
@@ -368,7 +373,7 @@ export class ClaudeCliRunner extends AgentRunner {
         this.activeChildren.delete(child);
         // The leader just exited: while members of its group live, the number cannot have been
         // reused, so a live group here is ours. End it right away.
-        if (typeof child.pid === "number" && groupAlive(child.pid)) this._endGroup(child.pid);
+        if (!this.halted && typeof child.pid === "number" && groupAlive(child.pid)) this._endGroup(child.pid);
       });
       // A child that failed to start emits 'error' and 'close' but never 'exit'.
       child.once("close", () => this.activeChildren.delete(child));
@@ -452,11 +457,19 @@ export class ClaudeCliRunner extends AgentRunner {
    * still exists, then SIGKILL; the entry is dropped once the group is gone. Started once per group.
    */
   _endGroup(pgid) {
+    if (this.halted) return Promise.resolve();
     if (this.endingGroups.has(pgid)) return this.endingGroups.get(pgid);
     const sleep = (ms) =>
       new Promise((resolve) => {
-        const t = setTimeout(resolve, ms);
-        if (typeof t.unref === "function") t.unref();
+        const entry = {
+          timer: setTimeout(() => {
+            this.sleepers.delete(entry);
+            resolve();
+          }, ms),
+          resolve
+        };
+        if (typeof entry.timer.unref === "function") entry.timer.unref();
+        this.sleepers.add(entry);
       });
     const send = (signal) => {
       try {
@@ -469,10 +482,10 @@ export class ClaudeCliRunner extends AgentRunner {
       try {
         send("SIGTERM");
         await sleep(this.groupGraceMs);
-        if (!groupAlive(pgid)) return;
+        if (this.halted || !groupAlive(pgid)) return;
         send("SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for the group to disappear, never indefinitely.
-        for (let i = 0; i < 20 && groupAlive(pgid); i += 1) await sleep(50);
+        for (let i = 0; i < 20 && !this.halted && groupAlive(pgid); i += 1) await sleep(50);
       } finally {
         this.endingGroups.delete(pgid);
       }
@@ -507,14 +520,50 @@ export class ClaudeCliRunner extends AgentRunner {
       await Promise.all([...this.endingGroups.values()]);
     };
     let timer;
+    let limitHit = false;
     await Promise.race([
       gone(),
       new Promise((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
+        timer = setTimeout(() => {
+          limitHit = true;
+          resolve();
+        }, timeoutMs);
         if (typeof timer.unref === "function") timer.unref();
       })
     ]);
     clearTimeout(timer);
+    if (limitHit) this._haltAtLimit(children);
+  }
+
+  /**
+   * The time limit of stopAll() won. One last check per remaining group, SIGKILL once if it still
+   * exists and is still the run's own, then every pending wait and timer is cancelled: nothing
+   * checks or signals after this.
+   */
+  _haltAtLimit(children) {
+    // Own groups: a leader that has not exited yet, or an entry of endingGroups that was never dropped.
+    const pgids = new Set(this.endingGroups.keys());
+    for (const child of children) {
+      const leaderEnded = child.exitCode != null || child.signalCode != null;
+      if (!leaderEnded && typeof child.pid === "number") pgids.add(child.pid);
+    }
+    for (const pgid of pgids) {
+      if (!groupAlive(pgid)) continue;
+      try {
+        process.kill(-pgid, "SIGKILL");
+      } catch {
+        // gone in between
+      }
+    }
+    this.halted = true;
+    for (const entry of this.sleepers) {
+      clearTimeout(entry.timer);
+      entry.resolve();
+    }
+    this.sleepers.clear();
+    for (const t of this.escalationTimers) clearTimeout(t);
+    this.escalationTimers.clear();
+    this.endingGroups.clear();
   }
 
   observe(run) {
@@ -577,7 +626,12 @@ export class ClaudeCliRunner extends AgentRunner {
     // Not cancelled when the leader exits: `claude` may exit on SIGTERM while a grandchild that
     // ignores it lives on, and in its own scope nothing else would end it. A group that no longer
     // exists is no error (sendSignal swallows ESRCH).
-    const escalationTimer = setTimeoutFn(() => sendSignal("SIGKILL"), escalationMs);
+    if (this.halted) return;
+    const escalationTimer = setTimeoutFn(() => {
+      this.escalationTimers.delete(escalationTimer);
+      if (!this.halted) sendSignal("SIGKILL");
+    }, escalationMs);
+    this.escalationTimers.add(escalationTimer);
     if (typeof escalationTimer.unref === "function") {
       escalationTimer.unref();
     }
