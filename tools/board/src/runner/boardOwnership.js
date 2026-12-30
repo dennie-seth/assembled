@@ -91,13 +91,14 @@ export async function acquireBoardOwnership({
   readFileFn = (p) => fsp.readFile(p, "utf8"),
   writeFileFn = (p, data) => fsp.writeFile(p, data, "utf8"),
   logger = console,
-  now = () => new Date()
+  now = () => new Date(),
+  guardFactory = takeGuard
 } = {}) {
-  const notOwner = (err, heldBy, what) => {
+  const notOwner = (err, heldBy, what, file = lockPath) => {
     // Fail safe: without a lock we cannot prove we are the owner, so we decline the capability
     // rather than assume it.
     logger.log(
-      `board-ownership: could not ${what} ${lockPath} (${err.message}) -- ` +
+      `board-ownership: could not ${what} ${file} (${err.message}) -- ` +
         `treating this process as NOT the owner; the orphan reaper stays disabled.`
     );
     return { owned: false, heldBy, reason: "lock-unwritable" };
@@ -105,14 +106,24 @@ export async function acquireBoardOwnership({
 
   let release;
   try {
-    release = await takeGuard(`${lockPath}.guard`);
+    release = await guardFactory(`${lockPath}.guard`);
   } catch (err) {
-    return notOwner(err, null, "take the claim guard for");
+    return notOwner(
+      err,
+      null,
+      "take the claim guard (a damaged guard file can be deleted while no board is running)",
+      `${lockPath}.guard`
+    );
   }
   try {
     return await claim();
   } finally {
-    release();
+    try {
+      await release();
+    } catch (err) {
+      // Never thrown: the claim's answer stays. An unreleased guard ends with the process.
+      logger.log(`board-ownership: could not release ${lockPath}.guard (${err.message}); it ends with this process.`);
+    }
   }
 
   async function claim() {
@@ -127,8 +138,7 @@ export async function acquireBoardOwnership({
       // No lock file (ENOENT) is the common, healthy case: first boot, or the previous owner
       // exited cleanly. Anything else unreadable falls through to the write, and a write failure
       // is what turns into "not owned" below.
-      existingRaw = null;
-      lockExists = err?.code !== "ENOENT" && err?.code !== "ENOTDIR";
+      if (err?.code !== "ENOENT") return notOwner(err, null, "read");
     }
 
     if (existingRaw !== null) {

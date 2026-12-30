@@ -363,14 +363,14 @@ export async function startBoardServer({
         console.error("[board] error while stopping active runs:", err);
       }
       // A write that has begun must end before the database closes. A running git fetch is not waited for.
-      let ledgerDrainTimer;
-      await Promise.race([
-        approvalLedgerWatch.drain({ timeoutMs: ledgerWatchDrainTimeoutMs }),
-        new Promise((resolve) => {
-          ledgerDrainTimer = setTimeout(resolve, ledgerWatchDrainTimeoutMs);
-        })
-      ]).catch(() => {});
-      clearTimeout(ledgerDrainTimer);
+      try {
+        const drained = await approvalLedgerWatch.drain({ timeoutMs: ledgerWatchDrainTimeoutMs });
+        if (drained === false) {
+          console.warn(`[board] approval-ledger watch: a write was still running after ${ledgerWatchDrainTimeoutMs}ms; closing anyway.`);
+        }
+      } catch (err) {
+        console.warn("[board] approval-ledger watch: waiting for its write failed; closing anyway:", err);
+      }
       hub.close();
       ptyBridge.close();
       if (watcher) await watcher.close();
