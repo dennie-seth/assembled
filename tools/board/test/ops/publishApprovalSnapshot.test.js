@@ -9,11 +9,12 @@ import {
   APPROVAL_DATA_BRANCH,
   MAX_REMOVED_WITHOUT_OVERRIDE,
   SNAPSHOT_CHECK_SCRIPT,
+  FIRST_PUBLICATION_COMMAND,
   renderWorkflow,
   publishApprovalSnapshot,
   runPublication
 } from "../../ops/publishApprovalSnapshot.js";
-import { runScheduledExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
+import { runScheduledExport, runLedgerExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
 import { serializeTask } from "../../src/lib/taskParser.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
@@ -117,7 +118,7 @@ function setup() {
       store: storeWith(),
       remoteUrl: remote,
       tmpRoot,
-      now: () => new Date("2026-12-30T12:00:00.000Z"),
+      firstPublication: branchHead(remote) === null,
       ...opts
     });
   return { remote, checkout, tmpRoot, publish };
@@ -476,7 +477,7 @@ describe("the real exporter, a fixture store and a real throwaway remote, nothin
       BOARD_TASKS_DIR: tasksDir
     };
     const execFileFn = execFileAsync;
-    const first = await runPublication({ env, execFileFn, repoRoot: checkout, tmpRoot: tmp("work") });
+    const first = await runPublication({ env, execFileFn, repoRoot: checkout, tmpRoot: tmp("work"), firstPublication: true });
     expect(first.ok).toBe(true);
     const snap = readSnapshot(remote);
     expect(snap.cards.map((c) => c.id)).toEqual(ids(4));
@@ -495,7 +496,7 @@ describe("the real exporter, a fixture store and a real throwaway remote, nothin
     const tasksDir = tmp("tasks");
     writeCards(tasksDir, ids(3));
     const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs", BOARD_TASKS_DIR: tasksDir };
-    expect((await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") })).ok).toBe(true);
+    expect((await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work"), firstPublication: true })).ok).toBe(true);
     const head = branchHead(remote);
     fs.rmSync(path.join(tasksDir, "T-0003.md"));
     fs.writeFileSync(path.join(tasksDir, "T-0003.md"), "garbage without frontmatter"); // get() throws on parse
@@ -638,6 +639,373 @@ describe("independent results", () => {
   it("exits 0 only when both succeed", async () => {
     const { result } = await run({ publishResult: okPublish, developResult: okDevelop });
     expect(result.exitCode).toBe(0);
+  });
+});
+
+/** Pushes a normal commit to the data branch as somebody else would. */
+function competitorPush(remote, files, { symlinks = {} } = {}) {
+  const clone = tmp("competitor");
+  git(clone, "clone", "-b", APPROVAL_DATA_BRANCH, remote, ".");
+  for (const [name, content] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(clone, name)), { recursive: true });
+    fs.writeFileSync(path.join(clone, name), content);
+  }
+  for (const [name, target] of Object.entries(symlinks)) {
+    fs.rmSync(path.join(clone, name), { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(path.join(clone, name)), { recursive: true });
+    fs.symlinkSync(target, path.join(clone, name));
+  }
+  git(clone, "add", "-A");
+  git(clone, "commit", "-m", "competitor", "--allow-empty");
+  git(clone, "push", "origin", APPROVAL_DATA_BRANCH);
+}
+
+describe("the old tree is never written to disk", () => {
+  const cases = [
+    { name: "README.md", symlinks: (outside) => ({ "README.md": path.join(outside, "victim.txt") }) },
+    {
+      name: "the workflow file",
+      symlinks: (outside) => ({ ".github/workflows/verify-approval-snapshot.yml": path.join(outside, "victim.txt") })
+    },
+    { name: ".github", symlinks: (outside) => ({ ".github": outside }) }
+  ];
+  for (const c of cases) {
+    it(`a symlink on the branch at ${c.name} is not followed`, async () => {
+      const { remote, publish } = setup();
+      await publish(ledgerOf(ids(3)));
+      const outside = tmp("outside");
+      fs.writeFileSync(path.join(outside, "victim.txt"), "untouched\n");
+      competitorPush(remote, {}, { symlinks: c.symlinks(outside) });
+      const before = fs.readdirSync(outside).sort();
+      const result = await publish(ledgerOf(ids(3), "2026-12-30T11:00:00.000Z"));
+      expect(result.ok, result.message).toBe(true);
+      expect(fs.readFileSync(path.join(outside, "victim.txt"), "utf8")).toBe("untouched\n");
+      expect(fs.readdirSync(outside).sort()).toEqual(before);
+      const head = branchHead(remote);
+      const entries = git(remote, "ls-tree", "-r", head).split("\n");
+      expect(entries).toHaveLength(3);
+      for (const e of entries) expect(e).toMatch(/^100644 blob /);
+    });
+  }
+
+  it("a symlinked snapshot file counts as unreadable", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(3)));
+    const outside = tmp("outside");
+    fs.writeFileSync(path.join(outside, "x.json"), JSON.stringify(ledgerOf(ids(3))));
+    competitorPush(remote, {}, { symlinks: { "approval-ledger.json": path.join(outside, "x.json") } });
+    const result = await publish(ledgerOf(ids(3)));
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("previous-snapshot-unreadable");
+  });
+});
+
+describe("each attempt exports anew, after its fetch", () => {
+  it("the second attempt keeps a newer approval and judges removed_ids against the new parent", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(4)));
+    let state = ledgerOf(ids(4));
+    const events = [];
+    const exportLedger = async () => {
+      events.push("export");
+      return structuredClone(state);
+    };
+    let raced = false;
+    const exec = async (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("fetch")) events.push("fetch");
+      if (cmd === "git" && args.includes("push") && !raced) {
+        raced = true;
+        const approved = card("T-0001", { requires_approval: true, approved_by: "DennieSeth", approved_at: "2026-12-30T10:59:00.000Z" });
+        const theirs = {
+          version: 1,
+          generated_at: "2026-12-30T11:00:00.000Z",
+          cards: [approved, card("T-0002"), card("T-0003")],
+          card_count: 3,
+          removed_ids: ["T-0004"]
+        };
+        competitorPush(remote, { "approval-ledger.json": JSON.stringify(theirs, null, 2) });
+        // after that publication T-0003 is deleted too
+        state = { version: 1, generated_at: "2026-12-30T11:05:00.000Z", cards: [approved, card("T-0002")] };
+      }
+      return execFileAsync(cmd, args, opts);
+    };
+    const result = await publish(undefined, { exportLedger, execFileFn: exec });
+    expect(result.ok, result.message).toBe(true);
+    expect(events).toEqual(["fetch", "export", "fetch", "export"]);
+    const snap = readSnapshot(remote);
+    expect(snap.cards.find((c) => c.id === "T-0001").approved_by).toBe("DennieSeth");
+    expect(snap.cards.map((c) => c.id)).toEqual(["T-0001", "T-0002"]);
+    expect(snap.removed_ids).toEqual(["T-0003"]);
+    expect(snap.card_count).toBe(2);
+  });
+
+  it("reports an export that throws", async () => {
+    const { publish } = setup();
+    const result = await publish(undefined, {
+      exportLedger: async () => {
+        throw Object.assign(new Error("x"), { stderr: "db is down" });
+      }
+    });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("export-failed");
+    expect(result.message).toContain("db is down");
+  });
+});
+
+describe("no secret in a message", () => {
+  const SECRET_URL = "https://alice:hunter2@git.example.invalid/org/repo.git";
+  const leaks = (value) => /hunter2|alice/.test(typeof value === "string" ? value : JSON.stringify(value));
+
+  /** git against the real remote, except that the URL the code sees holds credentials and `failOn` fails. */
+  function secretExec(remote, failOn) {
+    return async (cmd, args, opts) => {
+      if (cmd !== "git") return execFileAsync(cmd, args, opts);
+      if (args.includes("get-url")) return { stdout: `${SECRET_URL}\n`, stderr: "" };
+      if (failOn(args)) {
+        const text = `fatal: unable to access '${SECRET_URL}/': Could not resolve host`;
+        throw Object.assign(new Error(`Command failed: git ${args.join(" ")}\n${text}`), { stderr: text });
+      }
+      return execFileAsync(cmd, args.map((a) => (a === SECRET_URL ? remote : a)), opts);
+    };
+  }
+
+  for (const sub of ["ls-remote", "fetch", "push"]) {
+    it(`a failed ${sub} on the data branch shows neither name nor password`, async () => {
+      const { remote, publish } = setup();
+      await publish(ledgerOf(ids(3)));
+      const result = await publish(ledgerOf(ids(3)), {
+        remoteUrl: SECRET_URL,
+        execFileFn: secretExec(remote, (args) => args.includes(sub))
+      });
+      expect(result.ok).toBe(false);
+      expect(result.message.length).toBeGreaterThan(0);
+      expect(leaks(result)).toBe(false);
+    });
+  }
+
+  it("neither the console, the results nor history.log hold it, for a failed fetch and a failed push to develop", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(3)));
+    const repo = tmp("devrepo");
+    fs.mkdirSync(path.join(repo, "tools", "board"), { recursive: true });
+    const logDir = tmp("logs");
+    const env = { BOARD_REPO_ROOT: repo, BOARD_LEDGER_EXPORT_LOG_DIR: logDir };
+    const developExec = async (cmd, args) => {
+      if (cmd === "node") {
+        fs.writeFileSync(args[1], JSON.stringify(ledgerOf(ids(2))));
+        return { stdout: "", stderr: "" };
+      }
+      const sub = args.slice(2);
+      if (sub[0] === "rev-parse" && sub[1] === "--abbrev-ref") return { stdout: "develop\n" };
+      if (sub[0] === "rev-parse") return { stdout: "abc\n" };
+      if (sub[0] === "status") return { stdout: "" };
+      if (sub[0] === "show") throw new Error("no ledger at HEAD");
+      if (sub[0] === "push") {
+        throw Object.assign(new Error(`Command failed: git -C ${repo} push origin develop\nfatal: unable to access '${SECRET_URL}/'`), {
+          stderr: `fatal: unable to access '${SECRET_URL}/'`
+        });
+      }
+      return { stdout: "", stderr: "" };
+    };
+    const lines = [];
+    const result = await runScheduledExport({
+      env,
+      logFn: (l) => lines.push(l),
+      publishFn: () =>
+        publish(ledgerOf(ids(3)), { remoteUrl: SECRET_URL, execFileFn: secretExec(remote, (args) => args.includes("fetch")) }),
+      developFn: () => runLedgerExport({ env, execFileFn: developExec, logFn: (l) => lines.push(l) })
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(lines.join("\n")).toMatch(/push to develop FAILED/);
+    expect(lines.join("\n")).toMatch(/publication to board\/approval-data FAILED/);
+    expect(leaks(lines.join("\n"))).toBe(false);
+    expect(leaks(result)).toBe(false);
+    for (const f of fs.readdirSync(logDir)) expect(leaks(fs.readFileSync(path.join(logDir, f), "utf8")), f).toBe(false);
+    expect(fs.readFileSync(path.join(logDir, "history.log"), "utf8")).toMatch(/push to develop FAILED/);
+  });
+});
+
+describe("the first publication is made by hand", () => {
+  it("the timer's publication creates nothing and says WAITING, on every run, without calling it ok", async () => {
+    const { remote, publish } = setup();
+    const logDir = tmp("logs");
+    const lines = [];
+    for (let i = 0; i < 2; i += 1) {
+      const result = await runScheduledExport({
+        env: { BOARD_LEDGER_EXPORT_LOG_DIR: logDir },
+        logFn: (l) => lines.push(l),
+        publishFn: () => publish(ledgerOf(ids(3)), { firstPublication: false }),
+        developFn: async () => ({ exitCode: EXIT_CODE_OK, reason: "committed" })
+      });
+      expect(result.exitCode).toBe(EXIT_CODE_OK);
+    }
+    expect(branchHead(remote)).toBeNull();
+    const out = lines.join("\n");
+    expect(out.match(/WAITING/g)).toHaveLength(2);
+    expect(out).toContain(FIRST_PUBLICATION_COMMAND);
+    expect(out).toContain("--first-publication");
+    expect(out).not.toMatch(/publication to board\/approval-data ok/);
+    const history = fs.readFileSync(path.join(logDir, "history.log"), "utf8");
+    expect(history.match(/WAITING/g)).toHaveLength(2);
+    expect(history).toContain(FIRST_PUBLICATION_COMMAND);
+    expect(history).not.toMatch(/approval-data ok/);
+  });
+
+  it("the timer path (runPublication without the flag) publishes nothing when the branch is missing", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const tasksDir = tmp("tasks");
+    fs.mkdirSync(tasksDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(tasksDir, "T-0001.md"),
+      serializeTask({ id: "T-0001", title: "c", status: "backlog", priority: "P2", phase: 7, agent: "infra", depends_on: [], created: "2026-12-30", body: "b\n" })
+    );
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs", BOARD_TASKS_DIR: tasksDir };
+    const result = await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") });
+    expect(result.reason).toBe("waiting-for-first-publication");
+    expect(result.waiting).toBe(true);
+    expect(branchHead(remote)).toBeNull();
+  });
+
+  it("the scheduled module has no first-publication switch", () => {
+    const scheduled = fs.readFileSync(path.join(OPS_DIR, "exportApprovalLedgerScheduled.js"), "utf8");
+    expect(scheduled).not.toMatch(/firstPublication/);
+  });
+
+  it("creates the branch with the flag, with an empty removed_ids", async () => {
+    const { remote, publish } = setup();
+    const result = await publish(ledgerOf(ids(3)), { firstPublication: true });
+    expect(result.ok).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual([]);
+  });
+
+  it("publishes nothing with the flag once the branch exists", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(3)));
+    const head = branchHead(remote);
+    const result = await publish(ledgerOf(ids(3)), { firstPublication: true });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("branch-exists");
+    expect(branchHead(remote)).toBe(head);
+  });
+
+  it("of two first publications at the same time exactly one succeeds", async () => {
+    const { remote, publish } = setup();
+    const results = await Promise.all([
+      publish(ledgerOf(ids(3), "2026-12-30T11:00:00.000Z"), { firstPublication: true }),
+      publish(ledgerOf(ids(3), "2026-12-30T11:01:00.000Z"), { firstPublication: true })
+    ]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.find((r) => !r.ok).reason).toBe("branch-exists");
+    expect(git(remote, "rev-list", "--count", branchHead(remote))).toBe("1");
+  });
+
+  it("re-checks on the second attempt: a competitor who creates the branch in between wins", async () => {
+    const { remote, publish } = setup();
+    let raced = false;
+    const exec = async (cmd, args, opts) => {
+      if (cmd === "git" && args.includes("push") && !raced) {
+        raced = true;
+        const other = tmp("first");
+        git(other, "init", "-b", APPROVAL_DATA_BRANCH);
+        fs.writeFileSync(path.join(other, "approval-ledger.json"), JSON.stringify({ ...ledgerOf(ids(3)), card_count: 3, removed_ids: [] }));
+        git(other, "add", ".");
+        git(other, "commit", "-m", "first");
+        git(other, "push", remote, APPROVAL_DATA_BRANCH);
+      }
+      return execFileAsync(cmd, args, opts);
+    };
+    const result = await publish(ledgerOf(ids(3)), { firstPublication: true, execFileFn: exec });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("branch-exists");
+  });
+});
+
+describe("snapshots of more than 1 MB", () => {
+  const big = (n, at = "2026-12-30T10:00:00.000Z") => ledgerOf(ids(n), at);
+
+  it("are published, read back as the previous snapshot, and published again", async () => {
+    const { remote, publish } = setup();
+    expect((await publish(big(9000))).ok).toBe(true);
+    expect(Buffer.byteLength(git(remote, "show", `refs/heads/${APPROVAL_DATA_BRANCH}:approval-ledger.json`))).toBeGreaterThan(1024 * 1024);
+    const second = await publish(big(8998, "2026-12-30T11:00:00.000Z"));
+    expect(second.ok, second.message).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual(["T-8999", "T-9000"]);
+  });
+
+  it("are read by the workflow's check", () => {
+    const repo = tmp("bigverify");
+    git(repo, "init", "-b", "data");
+    const write = (snap) => fs.writeFileSync(path.join(repo, "approval-ledger.json"), JSON.stringify(snap, null, 2));
+    write({ ...big(9000), card_count: 9000, removed_ids: [] });
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "parent");
+    write({ ...big(8999), card_count: 8999, removed_ids: ["T-9000"] });
+    git(repo, "commit", "-am", "child");
+    const sha = git(repo, "rev-parse", "HEAD");
+    const out = execFileSync("node", ["--input-type=module", "-e", SNAPSHOT_CHECK_SCRIPT], {
+      cwd: repo,
+      env: { ...process.env, SNAPSHOT_SHA: sha },
+      encoding: "utf8"
+    });
+    expect(out).toContain("consistent");
+  });
+
+  it("use a fixed 64 MB buffer, in the publication and in the workflow's check", () => {
+    const source = fs.readFileSync(path.join(OPS_DIR, "publishApprovalSnapshot.js"), "utf8");
+    expect(source).toMatch(/64 \* 1024 \* 1024/);
+    expect(SNAPSHOT_CHECK_SCRIPT).toMatch(/maxBuffer: 64 \* 1024 \* 1024/);
+  });
+});
+
+describe("the check rejects a repeated id in removed_ids", () => {
+  it("fails and names the id", () => {
+    const repo = tmp("dup");
+    git(repo, "init", "-b", "data");
+    const write = (snap) => fs.writeFileSync(path.join(repo, "approval-ledger.json"), JSON.stringify(snap));
+    write({ ...ledgerOf(ids(4)), card_count: 4, removed_ids: [] });
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "parent");
+    write({ ...ledgerOf(ids(3)), card_count: 3, removed_ids: ["T-0004", "T-0004"] });
+    git(repo, "commit", "-am", "child");
+    const sha = git(repo, "rev-parse", "HEAD");
+    let output;
+    try {
+      execFileSync("node", ["--input-type=module", "-e", SNAPSHOT_CHECK_SCRIPT], { cwd: repo, env: { ...process.env, SNAPSHOT_SHA: sha }, stdio: "pipe", encoding: "utf8" });
+      output = "passed";
+    } catch (err) {
+      output = `${err.stdout}${err.stderr}`;
+    }
+    expect(output).not.toBe("passed");
+    expect(output).toMatch(/T-0004.*repeated/);
+  });
+});
+
+describe("the docs", () => {
+  const readme = fs.readFileSync(path.join(OPS_DIR, "README.md"), "utf8");
+  const section = readme.slice(readme.indexOf("(T-0520)"));
+
+  it("name the permission the first publication needs", () => {
+    expect(section).toMatch(/`workflow` scope/);
+    expect(section).toMatch(/fine-grained/i);
+    expect(section).toMatch(/SSH/);
+  });
+
+  it("describe the manual first publication and what is not covered", () => {
+    expect(section).toContain("--first-publication");
+    expect(section).toContain("WAITING");
+    expect(section).toMatch(/deleted between (the )?fetch and (the )?push/i);
+  });
+
+  it("describe recovery from an unreadable snapshot without rewriting history", () => {
+    expect(section).toMatch(/unreadable/i);
+    expect(section).toMatch(/new commit on top/i);
+    expect(section).toMatch(/parent is unreadable/i);
+  });
+
+  it("have the shell wrapper name the publication and exit code 3", () => {
+    const sh = fs.readFileSync(path.join(OPS_DIR, "board-ledger-export.sh"), "utf8");
+    expect(sh).toMatch(/board\/approval-data/);
+    expect(sh).toMatch(/3 \(EXIT_CODE_PUBLISH_FAILED\)/);
   });
 });
 
