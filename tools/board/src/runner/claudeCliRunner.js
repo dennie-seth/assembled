@@ -383,6 +383,7 @@ export class ClaudeCliRunner extends AgentRunner {
       runId: task.id,
       pgid: child && typeof child.pid === "number" ? child.pid : null,
       unit: invocation.scopeUnit ?? null,
+      child: child && typeof child === "object" ? child : null,
       gone: false,
       logged: false
     };
@@ -398,6 +399,7 @@ export class ClaudeCliRunner extends AgentRunner {
         // scope, while members of its group live the number cannot have been reused, so a live
         // group here is ours.
         if (target.unit || (target.pgid !== null && groupAlive(target.pgid))) this._endGroup(target);
+        else target.gone = true; // no leftovers: no later timer of this run may signal this number
       });
       // A child that failed to start emits 'error' and 'close' but never 'exit'.
       child.once("close", () => this.activeChildren.delete(child));
@@ -529,7 +531,7 @@ export class ClaudeCliRunner extends AgentRunner {
         if (!(await stillThere())) return;
         await this._signalTarget(target, "SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for it to disappear, never indefinitely.
-        for (let i = 0; i < 20 && !over(); i += 1) {
+        for (let i = 0, n = Math.ceil(1000 / step); i < n && !over(); i += 1) {
           await sleep(step);
           if (!(await stillThere())) return;
         }
@@ -544,16 +546,21 @@ export class ClaudeCliRunner extends AgentRunner {
   }
 
   /** One line per run naming it, for the first signal that failed for a reason other than "gone". */
-  _logSignalFailure(target, signal, error) {
-    if (target.logged) return;
+  _logSignalFailure(target, signal, error, { force = false } = {}) {
+    if (target.logged && !force) return;
     target.logged = true;
     const what = target.unit ? `scope ${target.unit}` : `process group ${target.pgid}`;
+    // Only a failed SIGTERM is followed by a SIGKILL after the grace period.
+    const tail = signal === "SIGTERM" ? "; will still try SIGKILL after the grace period" : "";
     this.logger.warn(
-      `ClaudeCliRunner: ${signal} to the ${what} of run ${target.runId} failed (${error?.code ?? error?.message ?? error}); will still try SIGKILL after the grace period`
+      `ClaudeCliRunner: ${signal} to the ${what} of run ${target.runId} failed (${error?.code ?? error?.message ?? error})${tail}`
     );
   }
 
-  /** Signals a process group. "gone" (ESRCH) sets the shared mark; any other error is logged once. */
+  /**
+   * Signals a process group. For a run without a scope "gone" (ESRCH) sets the shared mark; for a
+   * run with a scope it never does (the scope decides). Any other error is logged once.
+   */
   _signalGroup(target, signal) {
     if (target.gone) return "gone";
     try {
@@ -561,6 +568,7 @@ export class ClaudeCliRunner extends AgentRunner {
       return "sent";
     } catch (err) {
       if (err && err.code === "ESRCH") {
+        if (target.unit) return "absent";
         target.gone = true;
         return "gone";
       }
@@ -578,20 +586,31 @@ export class ClaudeCliRunner extends AgentRunner {
   async _signalTarget(target, signal, { child = null } = {}) {
     if (target.gone) return "gone";
     if (!target.unit) return this._signalGroup(target, signal);
-    const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
-    if (res.state === "gone") {
-      target.gone = true;
-      return "gone";
-    }
-    if (res.state === "failed") {
+    const leaderAlive = () => Boolean(child) && child.exitCode == null && child.signalCode == null;
+    // A "not loaded" answer means "gone" only if the question was asked after the leader ended
+    // (the leader is a member of its own scope). Asked earlier, the scope may just not exist yet.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const askedWhileAlive = leaderAlive();
+      const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
+      if (target.gone) return "gone";
+      if (res.state === "sent") return "sent";
+      if (res.state === "gone") {
+        if (!askedWhileAlive) {
+          target.gone = true;
+          return "gone";
+        }
+        if (!leaderAlive()) continue; // the leader ended meanwhile: the answer says nothing, ask again
+        // The live leader's own group is surely ours; the escalation goes on.
+        if (!this.halted && target.pgid !== null) this._signalGroup(target, signal);
+        return "sent";
+      }
       this._logSignalFailure(target, signal, res.error);
       // The call can have lasted seconds: look again now. Only a leader that is still alive after
       // the call proves the number is ours; a reaped one (or a halted runner) never gets it.
-      const alive = child && child.exitCode == null && child.signalCode == null;
-      if (alive && !this.halted && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
+      if (leaderAlive() && !this.halted && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
       return "failed";
     }
-    return "sent";
+    return "failed";
   }
 
   /**
@@ -653,7 +672,16 @@ export class ClaudeCliRunner extends AgentRunner {
       if (target.gone) continue;
       if (target.unit) {
         // Not awaited: the call has its own time limit, and nothing waits on it after the halt.
-        void this.stopScope({ unit: target.unit }, { signal: "SIGKILL", env: this.hostEnv });
+        void Promise.resolve(this.stopScope({ unit: target.unit }, { signal: "SIGKILL", env: this.hostEnv }))
+          .then((res) => {
+            if (res && res.state === "failed") this._logSignalFailure(target, "SIGKILL", res.error, { force: true });
+          })
+          .catch(() => {});
+        // A live leader's own group is surely ours, also while its scope does not exist yet.
+        const leader = target.child;
+        if (leader && leader.exitCode == null && leader.signalCode == null && target.pgid !== null) {
+          this._signalGroup(target, "SIGKILL");
+        }
         continue;
       }
       if (!groupAlive(target.pgid)) continue;

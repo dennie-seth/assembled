@@ -635,17 +635,29 @@ no hard barrier: a process of the same Linux user can still find the session
   is cut off after 3 s. Whatever part of the runner first sees a run is gone
   marks it, and none of `kill()`, the end-of-run cleanup or the limit of
   `stopAll()` signals it afterwards.
+- **A stop while the scope is still being made.** Right after the spawn systemd
+  does not know the unit yet. While the leader lives, "not loaded" therefore
+  means "not yet", never "gone": the live leader's own group gets the signal
+  and the escalation goes on. "Gone" counts only for a question asked after
+  the leader ended; an answer that was still on its way is asked again.
+  `ESRCH` from the group never marks a run with a scope as gone.
+- **When a scope is gone:** `systemctl --user show` of `LoadState`,
+  `ActiveState` and `ControlGroup` says so only for `not-found`, or `inactive`
+  / `failed` with an empty `ControlGroup`. `deactivating`, `failed` with a
+  control group and an unreadable answer all go on. A kill answer means "gone"
+  only if it says of exactly this unit that it is not loaded or not found
+  (`systemctl` runs with `LC_ALL=C`); exit code 5 alone does not.
 - **What is left, without a scope:** a run started without `systemd-run`
   (CI, no user session) is still stopped by process group number, with the
   shared "gone" mark. The one gap is a number that Linux gives to another group
   within a single look of 50 ms.
 - **Recognise a run that hit the limit:** the reliable sign is the scope's
   out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
-  `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
+  `assembled-run-<card>-<random>.scope: A process of this unit has been killed by the OOM killer`.
   Usually a tool process is killed and `claude` goes on, so the run may not end
   at all. When `claude` itself is killed, the board reports the run as ended by
   `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
-  scopes as `run-u<N>.scope`.
+  scopes as `assembled-run-<card>-<random>.scope`.
 
 ## Scheduled approval-ledger export (T-0434)
 

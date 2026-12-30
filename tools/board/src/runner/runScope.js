@@ -10,7 +10,12 @@ const execFileP = promisify(execFile);
 
 const DEFAULT_TIMEOUT_MS = 3000;
 const UNIT_RE = /^[A-Za-z0-9:_.-]+\.scope$/;
-const GONE_RE = /not loaded|not found|no such unit|could not be found/i;
+
+/** True only for a message that says of exactly this unit that it is not loaded or not found. */
+function saysUnitGone(unit, text) {
+  const u = unit.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^A-Za-z0-9:_.-])${u}\\s+(?:is\\s+)?(?:not loaded|not found|could not be found)`, "i").test(text);
+}
 
 /** A unit name no other run shares, not even a second run of the same card. */
 export function scopeUnitName(taskId = "run") {
@@ -23,7 +28,8 @@ function validUnit(record) {
 }
 
 function systemctlEnv(env) {
-  const out = { PATH: env?.PATH ?? process.env.PATH };
+  // LC_ALL=C: messages are matched as text, so they must not be translated.
+  const out = { PATH: env?.PATH ?? process.env.PATH, LC_ALL: "C" };
   for (const key of ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HOME"]) {
     if (env?.[key] !== undefined) out[key] = env[key];
   }
@@ -60,28 +66,39 @@ export async function stopRunScope(
     return { state: "sent" };
   } catch (error) {
     const text = `${error?.stderr ?? ""} ${error?.message ?? ""}`;
-    if (error?.code === 5 || GONE_RE.test(text)) return { state: "gone" };
+    if (saysUnitGone(record.unit, text)) return { state: "gone" };
     return { state: "failed", error };
   }
 }
 
-/** Whether the scope still exists and has processes: true, false, or null when that is unknown. */
+/**
+ * Whether the scope still has processes. false only when it is gone: not loaded, or inactive/failed
+ * with an empty ControlGroup. true for every other readable state; null when it cannot be read.
+ */
 export async function isScopeActive(
   record,
   { systemctl = "systemctl", execFileFn = execFileP, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}
 ) {
   if (!validUnit(record)) return null;
   try {
-    await withLimit(
-      execFileFn(systemctl, ["--user", "is-active", "--quiet", record.unit], {
-        env: systemctlEnv(env),
-        timeout: timeoutMs
-      }),
+    const res = await withLimit(
+      execFileFn(
+        systemctl,
+        ["--user", "show", "--property=LoadState", "--property=ActiveState", "--property=ControlGroup", record.unit],
+        { env: systemctlEnv(env), timeout: timeoutMs }
+      ),
       timeoutMs
     );
+    const props = {};
+    for (const line of String(res?.stdout ?? "").split("\n")) {
+      const at = line.indexOf("=");
+      if (at > 0) props[line.slice(0, at)] = line.slice(at + 1).trim();
+    }
+    if (props.LoadState === undefined || props.ActiveState === undefined || props.ControlGroup === undefined) return null;
+    if (props.LoadState === "not-found") return false;
+    if ((props.ActiveState === "inactive" || props.ActiveState === "failed") && props.ControlGroup === "") return false;
     return true;
-  } catch (error) {
-    // is-active exits 3 for inactive/unknown units; anything else says nothing about the scope.
-    return error?.code === 3 || error?.code === 4 ? false : null;
+  } catch {
+    return null;
   }
 }
