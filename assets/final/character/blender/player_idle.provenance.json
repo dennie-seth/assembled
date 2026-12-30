@@ -4,15 +4,15 @@
   "blender_build_hash": "6dba84d904e6",
   "blender_archive_sha256": "7545c1e6e505297e8ba63d2cd6939daeba6c90c91946a8f6b7ef741e334b8005",
   "generator": "assets/src/blender/hero.py",
-  "generator_hash": "0f2fcabf458eedc23a43c131fc8e83ab23daf7ef525378dd1c988ef77cc4230d",
+  "generator_hash": "650a4c2bdb32f7788c25b8b0b8c82931a9cad6f814856780ae6084058bc49a2b",
   "scripts": [
     {
       "path": "assets/src/blender/hero_materials.py",
-      "sha256": "dea0484f233462c3a7db1dc3efc7ac3118f664a00a0adb30f3ab5400d5177434"
+      "sha256": "5d32e3f0bb37d0596954f598b4a73c0a87e74b166734d2368aff10b1e97351f4"
     },
     {
       "path": "assets/src/blender/hero_measurements.json",
-      "sha256": "c34b7e4966833a3fe7a954ebe250e8d209c82069579a96152bf2d430219ee4f4"
+      "sha256": "2d7cae8a6f43b3e8600299d9a2b79a5c929089f3371ceee27586cd08916c199c"
     },
     {
       "path": "assets/src/blender/body.py",
@@ -28,28 +28,28 @@
     },
     {
       "path": "assets/src/blender/animate.py",
-      "sha256": "02a3124b1e802dca821e5a172266a8d0bc6c7d6cf388819d2c162e843309e2bf"
+      "sha256": "a0ca4a02b8688b2784e36117aa8d98c13faeb7b713ed2c800eee7fbd50dd18ba"
     },
     {
       "path": "assets/src/blender/pixelize.py",
-      "sha256": "e8289ef25d1bdb37536ba432261a022f4d95e11305426b4563854bf91c297316"
+      "sha256": "050ff411c9bcdbe32a7c4b54e5ed5e8cc3fa105e9e7abc592a2f052bd334b565"
     },
     {
       "path": "assets/src/blender/build_hero_idle.py",
-      "sha256": "3ee9399be918ab0cd27d9f2f7412c725e695af66978b0f5ed689d26b01ec9c38"
+      "sha256": "9af0acd8ceab423bd03c0e3b8c411043ffbdd3ee3e1d0b6746c2230482c84596"
     },
     {
       "path": "assets/src/blender/palette_from_picture.py",
-      "sha256": "a01e6e062e1eeaf2b6920330c6cac5ecb5ef47834ba91c6b058ca29286486340"
+      "sha256": "3821e44f9b899014fd021d2c1c15950da8bbcf7e54ea5a9547bb23c6555658ee"
     },
     {
       "path": "assets/src/blender/make_record.py",
-      "sha256": "7dc881ecef24cfbf26c7bb07613725cc4bc969795e9b03390de408b0bd60c661"
+      "sha256": "83f3f9549790e8d27e4d957f5ff13b547e5b7a154317539957a78cf81334f1b2"
     }
   ],
   "command": [
-    "blender -b --factory-startup -P assets/src/blender/hero.py -- assets/out/blender/hero.blend",
-    "blender -b --factory-startup assets/out/blender/hero.blend -P assets/src/blender/animate.py -- idle assets/out/blender/raw --yaw=20",
+    "blender -b --factory-startup --python-exit-code 1 -P assets/src/blender/hero.py -- assets/out/blender/hero.blend",
+    "blender -b --factory-startup assets/out/blender/hero.blend --python-exit-code 1 -P assets/src/blender/animate.py -- idle assets/out/blender/raw --yaw=20",
     "python assets/src/blender/pixelize.py assets/out/blender/raw/idle assets/out/blender/player_idle.png --view y20 --palette assets/final/palette/hero_signal_tower_palette.json"
   ],
   "python_packages": {
@@ -58,12 +58,69 @@
     "pillow": "12.2.0"
   },
   "seeds": [],
-  "direct_references": [],
+  "direct_references": [
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Person%20standing/Default/3D/person_standing_3d_default.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "1388e0f9fe7fcb37caf52198c603b7f554ee1b9ded985ff35a300ca685064df1",
+      "used_for": "layout of the trunk and arm joints"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Person%20walking/Default/3D/person_walking_3d_default.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "9e5dc4f30210bc45592f31bdccd602865f560e5a0a59b4a738a368b784f63364",
+      "used_for": "layout of the leg joints"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Coat/3D/coat_3d.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "36b2c4951a94dbe7a39b88bcceabcd925eec2b40ca65675f9897acc29980705b",
+      "used_for": "coat profile"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Hiking%20boot/3D/hiking_boot_3d.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "cdcf337be36e1430398611d610344134dc1a4ce8901b566729ad6f36683446a6",
+      "used_for": "boots: shaft, toe, laces and lugged sole"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Gloves/3D/gloves_3d.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "fe00785b8204bad28c84700d07cfec0f3946d9f9f12329519d8ca8308b06a368",
+      "used_for": "hands: thick fingers and ribbed cuff"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Ninja/Default/3D/ninja_3d_default.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "05d7d5f5a483de8d3dbc670e4dc647d2c69f45fb71c10586aa31bdbebfc7f76b",
+      "used_for": "head shape under the hood"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Goggles/3D/goggles_3d.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "c6c8e32ac46a45604745697d52f345ec5199b6a9f980c409aeebe3619e90f1ae",
+      "used_for": "one-piece goggles"
+    },
+    {
+      "source_url": "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Military%20helmet/3D/military_helmet_3d.png",
+      "license": "MIT",
+      "license_text_path": "assets/src/blender/reference/LICENSE-fluentui-emoji.txt",
+      "sha256": "25b7b0dfa4f20dc59131d1611c2d52c89bee81c5286da4473484cfa1f4d2d6f1",
+      "used_for": "helmet dome and brim"
+    }
+  ],
   "generated_references": [
     {
       "path": "assets/src/blender/reference/front_32.png",
       "sha256": "2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60",
-      "used_for": "shape, proportions and colours",
+      "used_for": "design, proportions and colours",
       "comfyui_version": "0.29.0",
       "workflow_path": "assets/src/blender/reference/front_32.workflow.json",
       "workflow_sha256": "d741ae4109c2e428653b067091a82fc7a0591916340b459ce7633f5e060cb374",
@@ -130,5 +187,5 @@
   "project_drawings": [],
   "output_sha256": "ef1ee5b0b061cc511bdadea91be9204ab573299dc6304bbea084e4731bbade30",
   "run_id": "blender-hero-idle-2026-12-30",
-  "note": "Paths are relative to the repo. No random numbers are used, so seeds is empty. The colours that hero.py gives to materials are labels for pixelize.py and do not reach the sheet. comfyui_version is the version installed when the picture was made: the installation was cloned on 2026-08-02 and not updated since. The picture file carries its own workflow, equal to workflow_path. The LoRA was used at strength 0.7. foot_length in hero_measurements.json is an estimate; its note gives a second reading. The head is 1.3 times the measured size, so that the goggles read at 40 pixels. Dennie chose green goggles, not a shade: #00b004 is measured from the picture."
+  "note": "Paths are relative to the repo. The hero is designed after the picture in generated_references. The parts named in direct_references were first modelled for an earlier test hero from MIT pictures by Microsoft, and are reused with the proportions of the hero picture; those pictures are not stored in the repo. The idle motion was written by hand for the first test character, which DL-33 allows. None of that character's shapes, proportions or colours are used. No random numbers are used, so seeds is empty. The colours that hero.py gives to materials are labels for pixelize.py and do not reach the sheet. comfyui_version is the version installed when the picture was made: the installation was cloned on 2026-08-02 and not updated since. The picture file carries its own workflow, equal to workflow_path. The LoRA was used at strength 0.7. foot_length in hero_measurements.json is an estimate; its note gives a second reading. The head is 1.3 times the measured size, so that the goggles read at 40 pixels. Dennie chose green goggles, not a shade: #00b004 is measured from the picture."
 }

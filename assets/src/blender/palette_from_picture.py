@@ -6,6 +6,7 @@ A slot is the median colour of the pixels near one brightness percentile inside 
 picture. The goggle lens is the median of the most vivid pixels in the goggle region.
 """
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -16,6 +17,26 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 PALETTE = HERE.parents[1] / "final" / "palette" / "hero_signal_tower_palette.json"
 PICTURE = HERE / "reference" / "front_32.png"
+APPROVED = "2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60"  # DL-34
+# Slot names by index, as DL-34 lists them.
+ORDER = [
+    "transparent",
+    "lines",
+    "boots-dark",
+    "dark-parts",
+    "trousers-dark",
+    "coat-dark",
+    "gloves",
+    "boots-light",
+    "helmet-dark",
+    "coat-mid",
+    "trousers-light",
+    "helmet-mid",
+    "coat-light",
+    "helmet-light",
+    "coat-lightest",
+    "goggle-lens",
+]
 
 # (left, top, right, bottom) in the picture: palette slot name -> brightness percentile
 REGIONS = {
@@ -55,17 +76,26 @@ def colours():
     return found
 
 
+def problems(slots, found):
+    """Differences between a palette's slots and the 16 expected ones, in file order."""
+    wrong = []
+    if len(slots) != len(ORDER):
+        wrong.append(f"{len(slots)} slots, expected {len(ORDER)}")
+    for i, (slot, name) in enumerate(zip(slots, ORDER)):
+        got = (slot["index"], slot["name"], slot["hex"])
+        if got != (i, name, found[name]):
+            wrong.append(f"slot {i}: {got}, expected {(i, name, found[name])}")
+    return wrong
+
+
 def main():
-    found = colours()
-    slots = json.loads(PALETTE.read_text(encoding="utf-8"))["slots"]
-    wrong = [
-        f"{s['name']}: {s['hex']}, picture {found.get(s['name'])}"
-        for s in slots
-        if s["hex"] != found.get(s["name"])
-    ]
-    print("\n".join(wrong) if wrong else f"PALETTE_OK {len(slots)} slots match the picture")
-    return bool(wrong)
+    if hashlib.sha256(PICTURE.read_bytes()).hexdigest() != APPROVED:
+        sys.exit(f"{PICTURE.name} is not the picture approved in DL-34")
+    wrong = problems(json.loads(PALETTE.read_text(encoding="utf-8"))["slots"], colours())
+    if wrong:
+        sys.exit("\n".join(wrong))
+    print(f"PALETTE_OK all {len(ORDER)} slots match the picture")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

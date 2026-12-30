@@ -1,7 +1,7 @@
 """Animate the hero's idle, simulate the coat and render the frames at 12x.
 
-blender -b --factory-startup <out>/hero.blend -P assets/src/blender/animate.py
-    -- idle <out>/raw --yaw=20
+blender -b --factory-startup <out>/hero.blend --python-exit-code 1
+    -P assets/src/blender/animate.py -- idle <out>/raw --yaw=20
 
 The motion is written by hand below as a few sine curves. No motion capture and no reference.
 """

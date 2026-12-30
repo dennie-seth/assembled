@@ -16,6 +16,7 @@ from PIL import Image
 
 from hero_materials import LABELS, SLOTS, WEIGHT
 
+CELL = (64, 48)  # sprite cell, as in stage.py
 SS = 12  # render pixels per sprite pixel, as in stage.py
 BANDS = [
     (0.40, 0.45, 0.56),
@@ -80,7 +81,9 @@ def reduce_frame(path):
     a[(a[..., 0] > 0.85) & (a[..., 1] > 0.97) & (a[..., 2] > 0.85), :3] = rgb(
         LABELS["lens"]
     )  # lens glint counts as lens
-    H, W = a.shape[0] // SS, a.shape[1] // SS
+    if a.shape[:2] != (CELL[1] * SS, CELL[0] * SS):
+        raise ValueError(f"{path}: {a.shape[1]}x{a.shape[0]} is not a 12x render of one cell")
+    H, W = CELL[1], CELL[0]
     al = a[..., 3] > 0.5
     q = np.round(a[..., :3] * 255).astype(np.int64)
     code = (q[..., 0] << 16) | (q[..., 1] << 8) | q[..., 2]

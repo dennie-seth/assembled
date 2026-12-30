@@ -18,9 +18,12 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 SHEET = "assets/final/character/blender/player_idle.png"
 OUT = "assets/out/blender"
+FRAMES = 12
 COMMANDS = [
-    "blender -b --factory-startup -P assets/src/blender/hero.py -- {out}/hero.blend",
-    "blender -b --factory-startup {out}/hero.blend -P assets/src/blender/animate.py "
+    "blender -b --factory-startup --python-exit-code 1 -P assets/src/blender/hero.py "
+    "-- {out}/hero.blend",
+    "blender -b --factory-startup {out}/hero.blend --python-exit-code 1 "
+    "-P assets/src/blender/animate.py "
     "-- idle {out}/raw --yaw=20",
     "python assets/src/blender/pixelize.py {out}/raw/idle {out}/player_idle.png --view y20 "
     "--palette assets/final/palette/hero_signal_tower_palette.json",
@@ -51,13 +54,15 @@ def main():
     out = ROOT / OUT
     for old in [*out.glob("raw/idle/*.png"), out / "hero.blend", out / "player_idle.png"]:
         old.unlink(missing_ok=True)
-    wanted = [out / "hero.blend", out / "raw/idle/y20_11.png", out / "player_idle.png"]
+    renders = [out / f"raw/idle/y20_{i:02d}.png" for i in range(FRAMES)]
+    wanted = [[out / "hero.blend"], renders, [out / "player_idle.png"]]
     for command, made in zip(commands(), wanted, strict=True):
         print(">", command, flush=True)
         name, *rest = command.split()
         done = subprocess.run([*tools[name], *rest], cwd=ROOT, capture_output=True, text=True)
-        # Blender can end with exit code 0 after a script error, so look for the result too.
-        if done.returncode or not made.is_file():
+        folder = made[0].parent
+        extra = set(folder.glob("*.png")) - set(made) if made is renders else set()
+        if done.returncode or extra or not all(f.is_file() for f in made):
             sys.exit(f"{done.stdout}\n{done.stderr}\nFAILED: {command}")
     if args.check:
         if not same_pixels(out / "player_idle.png", ROOT / SHEET):

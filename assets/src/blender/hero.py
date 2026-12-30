@@ -1,6 +1,6 @@
 """Build the hero after the approved picture reference/front_32.png (DL-34).
 
-blender -b --factory-startup -P assets/src/blender/hero.py -- <out>/hero.blend
+blender -b --factory-startup --python-exit-code 1 -P assets/src/blender/hero.py -- <out>/hero.blend
 """
 
 import math

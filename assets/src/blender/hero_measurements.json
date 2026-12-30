@@ -1,5 +1,5 @@
 {
- "note": "Read by eye from the approved picture; metres, floor = 0. basis says which values are measured, estimated or chosen. Parts hidden under the coat and all depths are estimates.",
+ "note": "Read by eye from the approved picture; metres, floor = 0. Heights assume a hero 1.85 m tall: z = (sole row - row) * 1.85 / (sole row - top row). basis says which values are measured, estimated or chosen. Parts hidden under the coat and all depths are estimates.",
  "source": "assets/src/blender/reference/front_32.png",
  "pixel_rows": {
   "top": 24,
@@ -28,7 +28,7 @@
  "foot_scale": 0.7839,
  "ball_y": -0.089,
  "toe_y": -0.135,
- "foot_note": "foot_length is an estimate and was taken from an earlier reading of the picture (143 px). The left boot spans columns 261-409 (148 px); with the sole 0.115 m wide and turned about 32 degrees to the camera, both estimates, that reading gives 0.258 m. The model keeps 0.243 m because the approved animation was made with it. foot_scale is 0.243 / 0.310, the length of the unscaled sole mesh. ball_y and toe_y are joint positions on the model's Y axis; the ankle sits at 0.012, so the joints lie 0.101 m and 0.147 m in front of it.",
+ "foot_note": "foot_length is an estimate and was taken from an earlier reading of the picture (143 px). The left boot spans columns 261-409 (148 px); with the sole 0.115 m wide and turned about 32 degrees to the camera, both estimates, that reading gives 0.258 m. The model keeps 0.243 m because the sheet was made with it. foot_scale is 0.243 / 0.310, the length of the unscaled sole mesh. ball_y and toe_y are joint positions on the model's Y axis; the ankle sits at 0.012, so the joints lie 0.101 m and 0.147 m in front of it.",
  "head_scale": 1.3,
  "basis": {
   "measured": [
@@ -54,7 +54,7 @@
   ],
   "design": [
    "head_scale: head enlarged 30% when animated, so that goggles and mask read at 40 px",
-   "coat: profile carried over from the second hero version, fitted to these heights"
+   "coat: profile first modelled after an MIT picture (coat_3d in the sheet's record), fitted to these heights"
   ]
  }
 }

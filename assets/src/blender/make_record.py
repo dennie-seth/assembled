@@ -2,8 +2,8 @@
 
 python assets/src/blender/make_record.py --blender <path to blender> --blender-archive <its zip>
 
-Run it after build_hero_idle.py --check, with the same Python. Hashes, versions, the prompt, the
-seed and the frame changes are read from the files and tools themselves.
+Run it after build_hero_idle.py --check, with the same Blender and Python. Hashes, versions, the
+prompt, the seed and the frame changes are read from the files and tools themselves.
 """
 
 import argparse
@@ -18,7 +18,8 @@ import numpy as np
 import PIL
 from PIL import Image
 
-from build_hero_idle import OUT, ROOT, SHEET, commands
+from build_hero_idle import FRAMES, OUT, ROOT, SHEET, commands, same_pixels
+from palette_from_picture import APPROVED
 
 sys.path.insert(0, str(ROOT / "tools/asset-gate/src"))
 from asset_gate.art import check_frame_consistency  # noqa: E402
@@ -41,10 +42,63 @@ WORKFLOW = f"{SRC}/reference/front_32.workflow.json"
 PALETTE = "assets/final/palette/hero_signal_tower_palette.json"
 MANIFEST = "assets/src/lora/blender_training_manifest.json"
 LORA = "assets/final/lora/soviet_brutalism_style_v1.safetensors"
-FRAMES, CELL, FPS = 12, (64, 48), 8
+# MIT pictures whose shapes were modelled for an earlier test hero and are reused here.
+# File in the Fluent Emoji repository, its sha256, what it was used for.
+FLUENT = (
+    "https://github.com/microsoft/fluentui-emoji/blob/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/"
+)
+DIRECT = [
+    (
+        "assets/Person%20standing/Default/3D/person_standing_3d_default.png",
+        "1388e0f9fe7fcb37caf52198c603b7f554ee1b9ded985ff35a300ca685064df1",
+        "layout of the trunk and arm joints",
+    ),
+    (
+        "assets/Person%20walking/Default/3D/person_walking_3d_default.png",
+        "9e5dc4f30210bc45592f31bdccd602865f560e5a0a59b4a738a368b784f63364",
+        "layout of the leg joints",
+    ),
+    (
+        "assets/Coat/3D/coat_3d.png",
+        "36b2c4951a94dbe7a39b88bcceabcd925eec2b40ca65675f9897acc29980705b",
+        "coat profile",
+    ),
+    (
+        "assets/Hiking%20boot/3D/hiking_boot_3d.png",
+        "cdcf337be36e1430398611d610344134dc1a4ce8901b566729ad6f36683446a6",
+        "boots: shaft, toe, laces and lugged sole",
+    ),
+    (
+        "assets/Gloves/3D/gloves_3d.png",
+        "fe00785b8204bad28c84700d07cfec0f3946d9f9f12329519d8ca8308b06a368",
+        "hands: thick fingers and ribbed cuff",
+    ),
+    (
+        "assets/Ninja/Default/3D/ninja_3d_default.png",
+        "05d7d5f5a483de8d3dbc670e4dc647d2c69f45fb71c10586aa31bdbebfc7f76b",
+        "head shape under the hood",
+    ),
+    (
+        "assets/Goggles/3D/goggles_3d.png",
+        "c6c8e32ac46a45604745697d52f345ec5199b6a9f980c409aeebe3619e90f1ae",
+        "one-piece goggles",
+    ),
+    (
+        "assets/Military%20helmet/3D/military_helmet_3d.png",
+        "25b7b0dfa4f20dc59131d1611c2d52c89bee81c5286da4473484cfa1f4d2d6f1",
+        "helmet dome and brim",
+    ),
+]
+CELL, FPS = (64, 48), 8
 ARM_C = (0.072, 0.112)  # CHR-1, comfy_client.provenance_sidecar.ARM_C_BENCHMARK
 NOTE = (
-    "Paths are relative to the repo. No random numbers are used, so seeds is empty. The colours "
+    "Paths are relative to the repo. The hero is designed after the picture in "
+    "generated_references. The parts named in direct_references were first modelled for an earlier "
+    "test hero from MIT pictures by Microsoft, and are reused with the proportions of the hero "
+    "picture; those pictures are not stored in the repo. The idle motion was written by hand for "
+    "the first test character, which DL-33 allows. None of that character's shapes, "
+    "proportions or colours are used. "
+    "No random numbers are used, so seeds is empty. The colours "
     "that hero.py gives to materials are labels for pixelize.py and do not reach the sheet. "
     "comfyui_version is the version installed when the picture was made: the installation was "
     "cloned on 2026-08-02 and not updated since. The picture file carries its own workflow, equal "
@@ -69,7 +123,8 @@ def lora_sha():
 def frame_changes():
     sheet = Image.open(ROOT / SHEET)
     width, height = CELL
-    assert sheet.size == (width * FRAMES, height), sheet.size
+    if sheet.size != (width * FRAMES, height):
+        sys.exit(f"{SHEET} is {sheet.size}")
     cells = [sheet.crop((i * width, 0, (i + 1) * width, height)) for i in range(FRAMES)]
     ratios = []
     for a, b in zip(cells, cells[1:] + cells[:1], strict=True):  # the last pair closes the loop
@@ -86,7 +141,13 @@ def main():
     about = subprocess.run([args.blender, "--version"], capture_output=True, text=True).stdout
     embedded = json.loads(Image.open(ROOT / PICTURE).info["prompt"])
     workflow = json.loads((ROOT / WORKFLOW).read_text(encoding="utf-8"))
-    assert workflow == embedded, "the workflow file differs from the one inside the picture"
+    if workflow != embedded:
+        sys.exit("the workflow file differs from the one inside the picture")
+    if sha(PICTURE) != APPROVED:
+        sys.exit("a new picture needs its own ComfyUI version, model and note in this file")
+    built = ROOT / OUT / "player_idle.png"
+    if not built.is_file() or not same_pixels(built, ROOT / SHEET):
+        sys.exit("run build_hero_idle.py --check first: the last build is not the committed sheet")
     sampler = next(n for n in workflow.values() if n["class_type"] == "KSampler")["inputs"]
     changes = frame_changes()
     record = {
@@ -106,12 +167,21 @@ def main():
             "pillow": PIL.__version__,
         },
         "seeds": [],
-        "direct_references": [],
+        "direct_references": [
+            {
+                "source_url": FLUENT + path,
+                "license": "MIT",
+                "license_text_path": f"{SRC}/reference/LICENSE-fluentui-emoji.txt",
+                "sha256": digest,
+                "used_for": used_for,
+            }
+            for path, digest, used_for in DIRECT
+        ],
         "generated_references": [
             {
                 "path": PICTURE,
                 "sha256": sha(PICTURE),
-                "used_for": "shape, proportions and colours",
+                "used_for": "design, proportions and colours",
                 "comfyui_version": "0.29.0",
                 "workflow_path": WORKFLOW,
                 "workflow_sha256": sha(WORKFLOW),

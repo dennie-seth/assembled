@@ -2,6 +2,10 @@
 
 LABELS are render-only colours: they never reach the sprite. pixelize.py swaps each one for a
 slot of assets/final/palette/hero_signal_tower_palette.json, by slot name.
+
+The palette has 15 visible slots for 15 materials in three bands, so some materials borrow slots
+named after others: gloves and scarf use a boot slot, metal and filter use helmet slots. A palette
+swap would change them together.
 """
 
 LABELS = dict(
