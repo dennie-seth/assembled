@@ -678,14 +678,58 @@ describe("a late timer checks whose entry it is (no scope)", () => {
       b.exitCode = 0;
       b.emit("exit", 0, null); // B's own ending is under way under the same number
       await vi.advanceTimersByTimeAsync(300);
+      expect(r.endingGroups.has(7411)).toBe(true);
+      expect(r.endingTargets.has(7411)).toBe(true);
       spy.mockClear();
       await vi.advanceTimersByTimeAsync(300); // A's timer fires at 4500
       expect(signalsTo(spy, -7411)).toHaveLength(0);
+      // B's own ending goes on: its entry stays and its SIGKILL follows after its grace period
+      expect(r.endingGroups.has(7411)).toBe(true);
+      expect(r.endingTargets.has(7411)).toBe(true);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(signalsTo(spy, -7411).filter(([, s]) => s === "SIGKILL").length).toBeGreaterThan(0);
     } finally {
       spy.mockRestore();
       vi.useRealTimers();
     }
   });
+});
+
+describe("the grace period before SIGKILL is bounded by the clock (scope)", () => {
+  for (const [name, slow] of [
+    ["a look takes 2 seconds", () => new Promise((res) => setTimeout(() => res(true), 2000))],
+    ["a look never answers", () => new Promise(() => {})]
+  ]) {
+    it(name, async () => {
+      vi.useFakeTimers();
+      try {
+        const child = fakeChild(7621);
+        let looks = 0;
+        const sigs = [];
+        const scopeActive = vi.fn(() => (++looks === 1 ? Promise.resolve(true) : slow()));
+        const r = makeRunner({
+          spawnFn: vi.fn(() => child),
+          scopeAvailable: () => true,
+          stopScope: vi.fn(async (_t, { signal }) => {
+            sigs.push([signal, Date.now()]);
+            return { state: "sent" };
+          }),
+          scopeActive,
+          groupGraceMs: 3000
+        });
+        const t0 = Date.now();
+        await r.start(BASE);
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+        await vi.advanceTimersByTimeAsync(3200);
+        const kill = sigs.find(([s]) => s === "SIGKILL");
+        expect(kill).toBeDefined();
+        expect(kill[1] - t0).toBeLessThanOrEqual(3100);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
 });
 
 describe("the wait after SIGKILL is one second by the clock (scope)", () => {
