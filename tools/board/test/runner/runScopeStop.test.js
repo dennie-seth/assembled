@@ -270,7 +270,11 @@ describe("a run with a scope is stopped through its scope", () => {
       await vi.advanceTimersByTimeAsync(60000);
       expect(stopScope).not.toHaveBeenCalled();
       expect(scopeActive).toHaveBeenCalledTimes(looksBefore);
+      killSpy.mockClear();
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(killSpy).not.toHaveBeenCalled();
     } finally {
+      killSpy.mockRestore();
       vi.useRealTimers();
     }
   });
