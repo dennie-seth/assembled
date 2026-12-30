@@ -21,6 +21,7 @@ tools/asset-gate/tests/test_cli_lazy_audio_import_T0363.py (T-0363).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -135,19 +136,54 @@ def _cmd_character_motion_fidelity_sweep(args: argparse.Namespace) -> int:
     return _report_and_exit(results)
 
 
+_PACKAGE_REPO_ROOT = Path(__file__).resolve().parents[4]
+
+
+def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
+    """`--evidence` is for renders kept outside the shipped tree, and the
+    report must name the file it really read (T-0535). Both are refusals, not
+    check failures: nothing is reported."""
+    image = Path(args.image).resolve()
+    for root in {_PACKAGE_REPO_ROOT, Path(args.repo_root).resolve()}:
+        if image.is_relative_to(root / "assets" / "final"):
+            raise ValueError(
+                f"--evidence refuses {args.image}: it resolves into {root / 'assets/final'}, "
+                "and shipped sheets go through character-gate without --evidence"
+            )
+    if args.sheet_name and Path(args.sheet_name).resolve() != image:
+        raise ValueError(
+            f"--sheet-name {args.sheet_name!r} is not the file read ({args.image}); "
+            "an evidence report names the file it was made from"
+        )
+
+
 def _cmd_character_gate_report(args: argparse.Namespace) -> int:
+    if args.evidence:
+        _refuse_unsafe_evidence_input(args)
     sheet = Image.open(args.image)
     provenance = json.loads(args.provenance.read())
-    report = character_mod.build_character_gate_report(
-        sheet,
-        provenance,
-        cols=args.cols,
-        rows=args.rows,
-        cell_px=args.cell_px,
-        background_index=args.background_index,
-        sheet_name=args.sheet_name if args.sheet_name else args.image,
-        repo_root=args.repo_root,
-    )
+    if args.evidence:
+        report = character_mod.build_evidence_gate_report(
+            sheet,
+            provenance,
+            sheet_sha256=hashlib.sha256(Path(args.image).read_bytes()).hexdigest(),
+            cols=args.cols,
+            rows=args.rows,
+            cell_px=args.cell_px,
+            sheet_name=args.sheet_name if args.sheet_name else args.image,
+            repo_root=args.repo_root,
+        )
+    else:
+        report = character_mod.build_character_gate_report(
+            sheet,
+            provenance,
+            cols=args.cols,
+            rows=args.rows,
+            cell_px=args.cell_px,
+            background_index=args.background_index,
+            sheet_name=args.sheet_name if args.sheet_name else args.image,
+            repo_root=args.repo_root,
+        )
     text = json.dumps(report, indent=2) + "\n"
     if args.out:
         Path(args.out).write_text(text)
@@ -339,6 +375,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rows", type=int, required=True)
     p.add_argument("--cell-px", type=int, required=True)
     p.add_argument("--background-index", type=int, default=0)
+    p.add_argument(
+        "--evidence",
+        action="store_true",
+        help=(
+            "the image is an unquantized RGBA idle render kept as evidence, not a shipped "
+            "sheet: read the silhouette from alpha and verify the sidecar's sheet_sha256 "
+            "and frame_delta_range against the file"
+        ),
+    )
     p.add_argument(
         "--sheet-name",
         default=None,
