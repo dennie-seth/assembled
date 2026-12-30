@@ -9,7 +9,8 @@ const POLLER_PATH = "/api/poller";
  * server's human direction-approval gate (`src/lib/approvalGate.js`), and is what ends up in a
  * gated card's `approved_by` when someone drags it to Done. The counterpart value is the
  * `agent` that `scripts/agentCurl.js` stamps, which the gate refuses to approve on. Mirrors
- * `BOARD_UI_ACTOR` there; sent on the two routes that can approve (`PATCH` and comments).
+ * `BOARD_UI_ACTOR` there; sent on every call that writes a card event (create, patch, comment,
+ * attachment add/remove, delete). Not on run/cancel: those routes read no name.
  */
 const ACTOR_HEADER = { "X-Board-Actor": "board-ui" };
 
@@ -32,7 +33,7 @@ export async function fetchAgents() {
 export async function createTask(payload) {
   const res = await fetch(TASKS_PATH, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...ACTOR_HEADER },
     body: JSON.stringify(payload)
   });
   if (!res.ok) {
@@ -43,7 +44,7 @@ export async function createTask(payload) {
 }
 
 export async function deleteTask(id) {
-  const res = await fetch(`${TASKS_PATH}/${id}`, { method: "DELETE" });
+  const res = await fetch(`${TASKS_PATH}/${id}`, { method: "DELETE", headers: { ...ACTOR_HEADER } });
   if (!res.ok) {
     const errPayload = await res.json().catch(() => ({}));
     throw new Error(errPayload.error || `DELETE ${TASKS_PATH}/${id} failed: ${res.status}`);
@@ -132,7 +133,7 @@ export async function uploadAttachment(id, file, uploadedBy) {
 
 export async function removeAttachment(id, filename) {
   const path = `${TASKS_PATH}/${id}/attachments/${encodeURIComponent(filename)}`;
-  const res = await fetch(path, { method: "DELETE" });
+  const res = await fetch(path, { method: "DELETE", headers: { ...ACTOR_HEADER } });
   if (!res.ok) {
     const payload = await res.json().catch(() => ({}));
     throw new Error(payload.error || `DELETE ${path} failed: ${res.status}`);

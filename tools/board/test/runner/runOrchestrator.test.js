@@ -1878,10 +1878,10 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     await driveToPass(runner);
     await runPromise;
 
-    // T-0504: the one fetch is the approval-ledger step's (it needs a fresh origin/develop to find
-    // the merge base); the develop-sync step itself never ran.
-    expect(git.fetch).toHaveBeenCalledTimes(1);
-    expect(git.mergeDevelop).not.toHaveBeenCalled();
+    // T-0504/T-0508: the fetches are the merge before the review (one merge call) and the
+    // approval-ledger step's; the develop-sync step after the PASS itself never ran.
+    expect(git.fetch).toHaveBeenCalledTimes(2);
+    expect(git.mergeDevelop).toHaveBeenCalledTimes(1);
   });
 
   it("on conflict, hands off to the owning agent (a third run phase) with the conflicted files and hunks instead of resolving mechanically", async () => {

@@ -102,7 +102,7 @@ export async function findExistingPr({ worktreeDir, branch }) {
 /** REST-API equivalent of findExistingPr, used when GraphQL (`gh pr view`) is unavailable. */
 export async function findExistingPrRest({ worktreeDir, branch }) {
   try {
-    const { stdout } = await gh(["api", "repos/{owner}/{repo}/pulls", "-f", "state=open"], worktreeDir);
+    const { stdout } = await gh(["api", "--method", "GET", "repos/{owner}/{repo}/pulls", "-f", "state=open"], worktreeDir);
     const prs = JSON.parse(stdout);
     const match = Array.isArray(prs) ? prs.find((pr) => pr?.head?.ref === branch) : null;
     return match?.html_url ?? null;
@@ -150,6 +150,42 @@ export async function getPrState({ worktreeDir, prUrl }) {
   try {
     const { stdout } = await gh(["pr", "view", prUrl, "--json", "state,url,headRefName,number"], worktreeDir);
     return JSON.parse(stdout);
+  } catch (err) {
+    throw ghError(err);
+  }
+}
+
+function prNumber(prUrl) {
+  const m = String(prUrl).match(/\/pull\/(\d+)/);
+  if (!m) throw new Error(`not a pull request address: ${prUrl}`);
+  return m[1];
+}
+
+/** Current description of a PR, read over the REST API (T-0501). Throws a classified error. */
+export async function getPrBody({ worktreeDir, prUrl }) {
+  try {
+    const { stdout } = await gh(
+      ["api", "--method", "GET", `repos/{owner}/{repo}/pulls/${prNumber(prUrl)}`],
+      worktreeDir
+    );
+    return JSON.parse(stdout).body ?? "";
+  } catch (err) {
+    throw ghError(err);
+  }
+}
+
+/**
+ * Replaces a PR description over the REST API. `gh pr edit` fails on this repository, so this is
+ * `gh api --method PATCH` (T-0501). Touches the description only. The text is passed as one
+ * argument; above about 128 KiB the call fails on Linux, the failure is logged by the caller,
+ * and the old description stays.
+ */
+export async function updatePrBody({ worktreeDir, prUrl, body }) {
+  try {
+    await gh(
+      ["api", "--method", "PATCH", `repos/{owner}/{repo}/pulls/${prNumber(prUrl)}`, "-f", `body=${body}`],
+      worktreeDir
+    );
   } catch (err) {
     throw ghError(err);
   }

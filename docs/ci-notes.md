@@ -299,6 +299,7 @@ hand and seeing `Aborted (core dumped)` after the same `DONE` markers can
 now cross-reference this section instead of assuming something is
 broken.
 
+<<<<<<< HEAD
 ## T-0517 — ci-board.yml starts for every file the board tests read
 
 **Author:** Claude (Sonnet 5.5)
@@ -374,3 +375,21 @@ trigger is not widened to every file. The test's verdict changes only when a rul
 that is a change under `.claude/**`, which is in the list. A new or renamed file elsewhere changes its
 input but is not what it guards. The other `git ls-files` calls in the suite run against temporary
 repositories or named card files.
+=======
+## T-0511 — CI runs every client test
+
+The `linux-export` job in `ci-client.yml` runs `python tools/run_client_tests.py --jobs 2`
+from `client/` after the `template_debug` build and the import (several tests use
+extension classes such as `NoteClient`, so they do not even load without the build).
+A new client test only needs a file `client/tests/test_*.gd` (or `*_test.gd`) at the
+top of `client/tests`; CI picks it up with no workflow edit. When started without a
+pattern the runner exits 2 and names any `*.gd` under `client/tests` (subfolders
+included) that it did not run, unless it is listed with a reason in `HELPER_FILES` in
+the runner; a listed file that no longer exists is an error too. Each test has a time
+limit (`--timeout`, default 120 s) and the step has `timeout-minutes: 30`.
+
+To run all tests by hand, from `client/` after the build and `godot --headless --import`:
+`python3 tools/run_client_tests.py --jobs 2`. Add a pattern (`... test_note`) to run
+only matching tests; the unrun-file check is skipped then. The runner's own unit tests:
+`python3 -m unittest discover -s tests -p test_run_client_tests.py`.
+>>>>>>> origin/develop

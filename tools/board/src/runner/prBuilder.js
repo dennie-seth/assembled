@@ -1,3 +1,38 @@
+/**
+ * Swaps the board-written part of an existing PR description for `next` (a fresh buildPrBody
+ * result). The part runs from the line starting `## <id>: ` to the closing line
+ * `_Card <id> carries the full body, including its acceptance history._`; everything outside it
+ * stays byte for byte. The closing line matches only as a whole line (LF, CRLF or end of text
+ * after it) and the last one after the heading is taken; a CRLF after it belongs to the kept
+ * text. Caveat: if someone writes this line alone on a line below the board's part, that copy
+ * is taken as the end, and the text between is replaced. Returns { ok: true, body } or { ok: false, reason } when either end is
+ * missing (T-0501).
+ */
+export function replaceBoardPart({ current, next, taskId }) {
+  const text = String(current ?? "");
+  const headingPrefix = `## ${taskId}: `;
+  let start = -1;
+  for (let i = text.indexOf(headingPrefix); i !== -1; i = text.indexOf(headingPrefix, i + 1)) {
+    if (i === 0 || text[i - 1] === "\n") {
+      start = i;
+      break;
+    }
+  }
+  if (start === -1) return { ok: false, reason: `no "${headingPrefix}" heading found` };
+  const closing = `_Card ${taskId} carries the full body, including its acceptance history._`;
+  // The closing line counts only as a whole line: at a line start, followed by LF, CRLF or the
+  // end of the text. The last such line after the heading ends the part.
+  let closeAt = -1;
+  for (let i = text.indexOf(closing, start); i !== -1; i = text.indexOf(closing, i + 1)) {
+    const atLineStart = i === 0 || text[i - 1] === "\n";
+    const end = i + closing.length;
+    const wholeLine = end === text.length || text[end] === "\n" || (text[end] === "\r" && text[end + 1] === "\n");
+    if (atLineStart && wholeLine) closeAt = i;
+  }
+  if (closeAt === -1) return { ok: false, reason: `no closing line "${closing}" found` };
+  return { ok: true, body: text.slice(0, start) + next + text.slice(closeAt + closing.length) };
+}
+
 /** PR title for a card: "T-XXXX: <card title>". */
 export function buildPrTitle({ task }) {
   return `${task.id}: ${task.title}`;

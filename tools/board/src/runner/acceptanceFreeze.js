@@ -105,17 +105,44 @@ export function parseFrozenCriteria(section) {
   return parseAcceptanceCriteria(lines.map((l, i) => (blank(l, i) ? "" : l)).join("\n"));
 }
 
-function oneLine(text) {
-  return String(text).replace(/\s+/g, " ").trim();
+/** The editor's name as shown in a prompt: plain, short, nothing a reader could take as markup. */
+function promptName(editor) {
+  return String(editor ?? "")
+    .replace(/[^\p{L}\p{N} @._-]/gu, " ")
+    .replace(/ +/g, " ")
+    .trim()
+    .slice(0, 40)
+    .trim();
 }
 
-function buildNotice(liveText, editor) {
+/** Where a recorded editor name came from: `self-reported`, `board` (`system`) or `none`. */
+export function editorSourceOf(editor) {
+  const name = typeof editor === "string" ? editor.trim().toLowerCase() : "";
+  if (name === "" || name === "unknown") return "none";
+  // `importer` is written by src/lib/db/importer.js; a request that sends it is recorded as unknown.
+  if (name === "system" || name === "importer") return "board";
+  return "self-reported";
+}
+
+function editorSentence(editor, source) {
+  if (source === "board" && String(editor).trim().toLowerCase() === "importer") {
+    return "The card was imported: the board recorded the change as `importer`, its own name for an import.";
+  }
+  if (source === "board") {
+    return "The board recorded the change as `system`: this is the board's own change, or one from before names were recorded.";
+  }
+  const name = source === "self-reported" ? promptName(editor) : "";
+  if (name === "") return "No usable name was given (recorded as unknown).";
+  return `The sender gave the name "${name}" (self-reported, not verified).`;
+}
+
+function buildNotice(liveText, editor, editorSource = editorSourceOf(editor)) {
   const quoted = (liveText === "" ? ["(the section was removed)"] : liveText.split("\n"))
     .map((line) => `> ${line}`.trimEnd())
     .join("\n");
   return (
     `> **The Acceptance section was edited after this run started and the edit is not in force.** ` +
-    `Edited by ${oneLine(editor || "unknown")}. This run is judged against the frozen section above. ` +
+    `${editorSentence(editor, editorSource)} This run is judged against the frozen section above. ` +
     `The edited text, quoted:\n>\n${quoted}`
   );
 }
@@ -125,11 +152,11 @@ function buildNotice(liveText, editor) {
  * byte for byte. Edited: the frozen section, then (when `notice`) a quoted notice with the new
  * text. A live card with no section gets the frozen one appended.
  */
-export function substituteAcceptance(body, frozen, { editor, notice = true } = {}) {
+export function substituteAcceptance(body, frozen, { editor, editorSource, notice = true } = {}) {
   const live = findAcceptanceSection(body);
   if (live && live.text === frozen.section) return body;
   const parts = [frozen.section];
-  if (notice) parts.push(buildNotice(live ? live.text : "", editor));
+  if (notice) parts.push(buildNotice(live ? live.text : "", editor, editorSource));
   const block = parts.join("\n\n");
   if (!live) return `${body.replace(/\s+$/, "")}\n\n${block}\n`;
   const lines = body.split(/\r?\n/);

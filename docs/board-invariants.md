@@ -125,7 +125,7 @@ db mode — flows through before touching rendered state.
 | RUN-3 | The Run affordance must reflect actual readiness: a card whose own dependencies are unmet (DOT-1 shows 🔴) cannot be started via Run, matching LC-4's guard on manual `PATCH →in-progress`. | Same rule as LC-5 above — listed here too since "Run gating" was called out as its own area. The client doesn't hide the Run button based on the dependency dot (`boardView.js`'s Run button is gated only on `task.status === "ready"`), so the server-side check is the only enforcement point. | ❌ **Was NOT covered, and the code violated it.** Fixed in this PR (see LC-5). |
 | RUN-4 | Every automated card launch goes through the same guarded path as the Run button. `cardLaunch.js`'s `launchCardRun` is the single implementation of that path (runnable status, the `dispatch` sentinel, the already-running check, `assertCanMoveToInProgress`, then `orchestrator.runCard` with its acceptance/capability preflights); `POST .../run` and the auto-launch poller both call it. | RUN-3 above was a guard that existed on one entry point and not another. A second automated entry point (the poller) re-deriving those guards is the same failure waiting to recur -- so there is one function, not two agreeing implementations. | ✅ Covered — `cardLaunch.test.js` (each guard refuses with the endpoint's own status code; a card with an unmet dependency or a cycle never reaches `runCard`), `httpApi.test.js` (unchanged endpoint behaviour through the extracted path) and `autoLaunchPoller.test.js` ("does NOT start a card with an unmet dependency even if selection mistakenly offers it"). |
 | RUN-5 | The auto-launch poller (`autoLaunchPoller.js`, `AUTO_LAUNCH_ENABLED`, **default OFF**; `AUTO_LAUNCH_INTERVAL_MS`, default 5 hours — one tick per Anthropic usage window) starts at most **one** card per tick, and only when: usage telemetry reports a utilization strictly below `AUTO_LAUNCH_USAGE_MAX`; `orchestrator.hasActiveRuns()` is false **and** no card sits at `in-progress`/`validation`; and the card's status is exactly `ready` with every `depends_on` at `done`/`retired`. Any uncertainty — unreadable telemetry, an unreadable store, a refused launch — skips the tick. | An unattended loop that starts real agent runs has to fail toward doing nothing. A skipped tick costs one interval; a wrongly-launched card burns usage, may collide with a live run, and can start work whose dependencies aren't resolved. The idle gate deliberately uses two independent signals because the in-process orchestrator alone cannot see a run stranded by a previous board process. | ✅ Covered — `autoLaunchPoller.test.js` (enabled/disabled, over-threshold skip, rejected-status skip, undetermined-usage skip, unreadable-telemetry skip, orchestrator-busy skip, in-progress/validation skip, unreadable-store skip, no-eligible skip, priority selection with numeric-id tie-break, one launch per tick, refusal is not routed around, start/stop wiring, tick-failure isolation), `usageWindow.test.js` (status→utilization mapping, elapsed-window reset, tail reads, malformed/zero-byte logs) and `boardServer.test.js` "auto-launch poller wiring" (construction, OFF by default, `close()` stops it, enabled-end-to-end tick skips on a fresh board). |
-| RUN-6 | **Quiet hours (T-0485).** No automatic agent work starts, retries or continues between 00:00 and 10:00 Europe/Budapest (`BOARD_QUIET_HOURS`, default `00:00-10:00`, `off` disables, a malformed value falls back to the default and never to "no quiet hours"). `quietHours.js` is the single decision, using `Intl` with the Budapest zone (not a fixed offset, not the host zone). (a) The auto-launch poller launches nothing and reads no usage data inside the window, and skips any card whose first attempt (its agent's implementer budget plus the reviewer budget, from `resolvePhaseTimeoutMs`) cannot end before the next quiet start; a card that never fits is never started automatically. (b) Before **every** phase of an automatically launched run, including a retry, the orchestrator checks that the phase budget ends strictly before the next quiet start (a budget ending exactly at the start does not fit: work ends before midnight, not at it); if not it stops between phases, keeps and pushes committed work, returns the card to `ready` with a note naming the reason and resume time, and records no FAIL, round or escalation. The stop is the `quiet_stop` transition in `lifecycle.js`. A merge-conflict phase that does not fit follows the existing "sync failed" path. Push and PR creation start no agent and still complete. (c) A run launched with the manual trigger (Run button) is exempt: never refused or stopped, one log line says it is running in quiet hours. Out of scope: stopping a phase already running, the systemd timers (the 01:00 vet-and-ready job stays). | The laptop is audible at night. The poller started 15 runs between 00:00 and 10:00 on 2026-12-27, and an evening run can otherwise retry for hours (phase budgets are 40/90/240 min). A gate on launch alone leaves the retry loop and later phases open. | ✅ Covered — `quietHours.test.js` (boundaries 23:59:59.999/00:00/09:59:59.999/10:00, both clock changes, `TZ=UTC` and `TZ=America/New_York` child processes, env parsing, poller skip/fit/never-fits/restart, retry and second-phase stop, manual exemption, trigger passed on by `cardLaunch.js`). |
+| RUN-6 | **Quiet hours (T-0485).** No automatic agent work starts, retries or continues between 00:00 and 10:00 Europe/Budapest (`BOARD_QUIET_HOURS`, default `00:00-10:00`, `off` disables, a malformed value falls back to the default and never to "no quiet hours"). `quietHours.js` is the single decision, using `Intl` with the Budapest zone (not a fixed offset, not the host zone). A custom window edge at a clock change resolves by one rule (T-0500): a **start** in the repeated October hour means its **first** occurrence, an **end** in it means its **second**; an edge (start or end) in the hour skipped in March means the moment the clock jumps (01:00Z). A window left empty by that (end not after start, such as `02:10-02:50` on the skipped-hour day) does not exist on that day, and windows that overlap or touch count as one period, so a reported end is a moment at which work may really resume. The runner and the auto-launch poller are built together by `boardServer.js`'s `buildRunnerAndLauncher` from one read of `BOARD_QUIET_HOURS`. (a) The auto-launch poller launches nothing and reads no usage data inside the window, and skips any card whose first attempt (its agent's implementer budget plus the reviewer budget, from `resolvePhaseTimeoutMs`) cannot end before the next quiet start; a card that never fits is never started automatically. (b) Before **every** phase of an automatically launched run, including a retry, the orchestrator checks that the phase budget ends strictly before the next quiet start (a budget ending exactly at the start does not fit: work ends before midnight, not at it); if not it stops between phases, keeps and pushes committed work, returns the card to `ready` with a note naming the reason and resume time, and records no FAIL, round or escalation. The stop is the `quiet_stop` transition in `lifecycle.js`. A merge-conflict phase that does not fit follows the existing "sync failed" path. Push and PR creation start no agent and still complete. (c) A run launched with the manual trigger (Run button) is exempt: never refused or stopped, one log line says it is running in quiet hours. Out of scope: stopping a phase already running, the systemd timers (the 01:00 vet-and-ready job stays). | The laptop is audible at night. The poller started 15 runs between 00:00 and 10:00 on 2026-12-27, and an evening run can otherwise retry for hours (phase budgets are 40/90/240 min). A gate on launch alone leaves the retry loop and later phases open. | ✅ Covered — `quietHours.test.js` (boundaries 23:59:59.999/00:00/09:59:59.999/10:00, both clock changes, `TZ=UTC` and `TZ=America/New_York` child processes, env parsing, poller skip/fit/never-fits/restart, retry and second-phase stop, manual exemption, trigger passed on by `cardLaunch.js`); `quietHoursClockChange.test.js` (repeated/skipped-hour edges, `TZ=UTC` and `TZ=America/New_York`); `quietHoursWiring.test.js` (a custom window reaches runner and launcher through `buildRunnerAndLauncher` with one read; a merge conflict, at 23:30 or at 00:30 local, that does not fit starts no agent, aborts the merge and follows "sync failed", the test waiting on the stand-in runner's start; `startBoardServer` itself hands one object to runner and launcher). |
 
 ## 6. Deploy propagation (pull-on-done, pull-on-timer)
 
@@ -474,6 +474,39 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 
 ---
 
+## 16. Who a card event names (T-0507)
+
+Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
+(create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
+sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing or blank header,
+`unknown`, several names in one header, and the board's own `system` and `importer` (any case)
+are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
+The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
+provenance notice update) stay `system`; an imported card is `importer`, which only the board
+writes, so prompts and the run log count it as the board's and say the card was imported. Old rows are not changed. T-0449 reads the editor of an
+Acceptance edit from these rows.
+
+**The name is self-reported.** Anyone who can reach the board can send any name, so it proves
+nothing, is no evidence of an approval, and is not used for any decision. The approval gate reads
+`X-Board-Actor` independently through `actorFromHeaders`. The recorded `card_events.actor` value
+is self-reported and is never used as evidence of identity or approval. A sent name that contains
+the configured operator's name (letters and digits only, any case) is stored with
+` (self-reported)` after it, once, within the 100 characters. Agents' prompts show the name as
+short plain text, labelled self-reported and not verified; the run log's `editorSource` says
+`self-reported`, `board` or `none`.
+
+Nothing else reads the recorded name; these give the same results as before and their existing
+tests pass unchanged:
+
+- approval gate: `approvalGate.test.js`, `httpApi.approval.test.js`,
+  `httpApi.namelessApproval.test.js`, `runOrchestrator.approval.test.js`
+- rescope rule: the acceptance-freeze and rescope suites (`test/runner/acceptance*.test.js`)
+- `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
+- comment authors: `httpApi.comments.test.js`
+- `uploaded_by`: `httpApi.attachments.test.js`
+
+---
+
 ## 14. Reviewer board-suite worker limit (T-0509)
 
 The reviewer's full run of the board suite is `cd tools/board && npx vitest run --maxWorkers=4 && npx eslint .`
@@ -519,6 +552,42 @@ Six full runs of `npx vitest run` in `tools/board`, one after the other, nothing
 
 All three runs with four workers passed. On a quiet PC four workers cost about 41 s against about 18 s
 (roughly 2.3 times as long).
+
+---
+
+## 15. The reviewer tests the branch together with current develop (T-0508)
+
+Order of a run attempt: the implementer commits, then the run fetches (stopped after 60 seconds)
+and merges one `origin/develop` commit, worked out once after the fetch, into the card's worktree
+with a normal merge (nothing is pushed), then the changed files are listed, then the reviewer
+starts. A PASS covers the branch with the develop commit named in the reviewer's prompt. A skipped
+merge, a later develop and the final steps can still change the code, so the final head needs green
+CI. If the combination is red, that is an ordinary FAIL and the normal retry follows in the same run.
+
+- The card's own changes are measured against `origin/develop` (file list, the reviewer's prompt
+  and the verdict cross-check), never the local `develop`, which may be older. The prompt names the
+  base and the merged commit and says that changes from develop are not the card's work. The local
+  `develop` is never moved during a run. With no `origin/develop` ref, everything is as before.
+- **A fresh card starts from `origin/develop`** (without an upstream) when that ref exists, else
+  from the local `develop`. A commit that exists only on the local `develop` is never the card's work.
+- A conflict, a failed fetch or uncommitted changes in the worktree do not stop the review: the
+  merge is skipped or aborted (the worktree is as before), the run log says why, and the review
+  goes on. After an abort the run checks the state itself (same head, no `MERGE_HEAD`, nothing
+  uncommitted); if it is not so, **the card is blocked** with the worktree and what to do there
+  (`git merge --abort`, or `git reset --hard <head>`), and no reviewer starts. After a PASS,
+  `_syncBranchWithDevelop` resolves a conflict as it always did. A branch already level with develop
+  gets no merge commit. A card with no changes of its own is still blocked. A cancel at any point
+  of the step waits for it, leaves no merge in progress and starts no reviewer. A failing log entry
+  never changes the result of the merge.
+- **When develop moves during the review**, the run does not start over: the step after the PASS
+  brings the newer develop in, and the card gets one comment naming the head the reviewer tested,
+  the pushed head and the develop commit that was merged. The comment gives the true reason (develop
+  moved during the review, or the reviewer tested without develop because the early merge was
+  skipped, and why) and says that the reviewer has not tested this combination and CI must be green
+  for it (no comment when only `tools/board/approval-ledger.json` came in). The card still goes to `review`.
+- **CI on the final head stays the last word.** The orchestrator runs no tests itself.
+
+Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
 
 ---
 

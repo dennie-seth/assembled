@@ -26,7 +26,8 @@
 **Licensing**
 - Code: MIT (permissive, matches deps).
 - Generated assets: only from the model licences listed in `.claude/rules/assets.md`, under the conditions there. **No CC-BY-NC weights** (MusicGen, AudioGen) — repo is public, NC would poison forks.
-- `ASSET_PROVENANCE.md`: every generated asset logs `model + license + prompt + seed`. Written by the asset agent, non-optional.
+- Scripted Blender renders are a second permitted origin of shipped 2D art (DL-33, `docs/decision-log.md`; `docs/design/13-asset-pipeline.md` §3.8), beside diffusion samples. A script that draws directly into a sprite is still forbidden. Two licence rules, stated apart: **MIT for pictures used directly**, and **MIT, CC0, CC-BY or CC-BY-SA with credits for LoRA training**. They are for Blender art only and do not extend to the 2D pipeline.
+- `ASSET_PROVENANCE.md`: every generated asset logs `model + license + prompt + seed`; a Blender render logs its Blender version, scripts, references and licences instead (DL-33). Written by the asset agent, non-optional.
 
 ---
 
@@ -416,3 +417,4 @@ None at plan level. Remaining decisions are design-side and tracked in `docs/GDD
 | 2026-07-31 | v2: monorepo confirmed, git-flow + `art/*` branching, binary/LFS policy, card<->git mapping, open questions triaged | Claude (Opus 5), rev. @DennieSeth |
 | 2026-08-01 | v3: secret drops cut (A-III) — `secret_drops`/`drop_grants` tables, `/v1/roll`, T-0048 removed; Phase 8 slice swaps secret drop for tear + puzzle reward | Claude, rev. @DennieSeth |
 | 2026-08-02 | v4: HANDOFF §3 deltas applied — anchor-tag schema replaces coordinates, radius queries removed, seed-phrase identity, Linux CI, LFS resolved, Phase 6/7 pipeline tasks updated; all four open questions closed | Claude, rev. pending |
+| 2026-12-29 | T-0482: Licensing names Blender renders as the second permitted origin (DL-33) and states the two licence rules apart; no decision changed | Claude, rev. pending |
