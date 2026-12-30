@@ -482,7 +482,8 @@ sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing
 `unknown`, several names in one header, and the board's own `system` and `importer` (any case)
 are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
 The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
-provenance notice update) stay `system`. Old rows are not changed. T-0449 reads the editor of an
+provenance notice update) stay `system`; an imported card is `importer`, which only the board
+writes, so prompts and the run log count it as the board's and say the card was imported. Old rows are not changed. T-0449 reads the editor of an
 Acceptance edit from these rows.
 
 **The name is self-reported.** Anyone who can reach the board can send any name, so it proves
@@ -503,6 +504,7 @@ tests pass unchanged:
 - `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
 - comment authors: `httpApi.comments.test.js`
 - `uploaded_by`: `httpApi.attachments.test.js`
+
 ---
 
 ## 14. Reviewer board-suite worker limit (T-0509)

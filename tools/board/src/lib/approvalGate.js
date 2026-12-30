@@ -267,18 +267,21 @@ export function recordedActorFromHeaders(headers = {}, env = process.env) {
   const [full] = parts;
   const operator = alnumFold(humanActorFromEnv(env));
   const marked = operator.length > 0 && alnumFold(full).includes(operator);
-  let base = full;
-  if (marked) {
-    while (base.endsWith(SELF_REPORTED_MARK)) base = base.slice(0, -SELF_REPORTED_MARK.length).trimEnd();
-  }
   const room = marked ? RECORDED_ACTOR_MAX_LENGTH - SELF_REPORTED_MARK.length : RECORDED_ACTOR_MAX_LENGTH;
-  const name = base.slice(0, room).trim();
+  // Strip trailing marks before the cut and again after it: the cut can end right behind one.
+  const name = marked ? stripTrailingMarks(stripTrailingMarks(full).slice(0, room).trim()) : full.slice(0, room).trim();
   const lower = name.toLowerCase();
   if (name.length === 0 || lower === UNKNOWN_ACTOR || BOARD_OWN_ACTOR_NAMES.has(lower)) return UNKNOWN_ACTOR;
   return marked ? name + SELF_REPORTED_MARK : name;
 }
 
 const SELF_REPORTED_MARK = " (self-reported)";
+
+function stripTrailingMarks(text) {
+  let out = text;
+  while (out.endsWith(SELF_REPORTED_MARK)) out = out.slice(0, -SELF_REPORTED_MARK.length).trimEnd();
+  return out;
+}
 
 /** Letters and digits only, case folded. */
 function alnumFold(text) {

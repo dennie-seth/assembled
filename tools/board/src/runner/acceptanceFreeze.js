@@ -119,11 +119,15 @@ function promptName(editor) {
 export function editorSourceOf(editor) {
   const name = typeof editor === "string" ? editor.trim().toLowerCase() : "";
   if (name === "" || name === "unknown") return "none";
-  if (name === "system") return "board";
+  // `importer` is written by src/lib/db/importer.js; a request that sends it is recorded as unknown.
+  if (name === "system" || name === "importer") return "board";
   return "self-reported";
 }
 
 function editorSentence(editor, source) {
+  if (source === "board" && String(editor).trim().toLowerCase() === "importer") {
+    return "The card was imported: the board recorded the change as `importer`, its own name for an import.";
+  }
   if (source === "board") {
     return "The board recorded the change as `system`: this is the board's own change, or one from before names were recorded.";
   }
