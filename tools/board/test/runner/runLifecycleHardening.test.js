@@ -61,7 +61,7 @@ function makeGit(overrides = {}) {
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234"),
-    linkBoardNodeModules: vi.fn(async () => {}),
+    copyBoardNodeModules: vi.fn(async () => {}),
     commitTaskFile: vi.fn(async () => true),
     autoCommitCardsOnCreateFromEnv: vi.fn(() => true),
     fetch: vi.fn(async () => {}),
@@ -137,7 +137,7 @@ describe("#4 the card is in-progress before worktree setup, not after", () => {
     const seen = [];
     const git = makeGit({
       addWorktree: vi.fn(async () => seen.push(store.tasks.get("T-0001").status)),
-      linkBoardNodeModules: vi.fn(async () => seen.push(store.tasks.get("T-0001").status))
+      copyBoardNodeModules: vi.fn(async () => seen.push(store.tasks.get("T-0001").status))
     });
     const runner = makeRunner();
     await runUntilCrash(makeOrchestrator({ store, git, runner }), runner);

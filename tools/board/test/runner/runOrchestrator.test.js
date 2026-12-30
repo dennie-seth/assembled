@@ -161,7 +161,7 @@ function makeGit(overrides = {}) {
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
-    linkBoardNodeModules: vi.fn(async () => {}),
+    copyBoardNodeModules: vi.fn(async () => {}),
     commitTaskFile: vi.fn(async () => true),
     autoCommitCardsOnCreateFromEnv: vi.fn(() => true),
     fetch: vi.fn(async () => {}),
@@ -362,8 +362,8 @@ describe("RunOrchestrator.runCard — harness-side verdict cross-check (real cro
   });
 });
 
-describe("RunOrchestrator.runCard — links node_modules after worktree creation", () => {
-  it("calls git.linkBoardNodeModules with the worktreeDir and repoRoot after addWorktree succeeds", async () => {
+describe("RunOrchestrator.runCard — copies node_modules after worktree creation", () => {
+  it("calls git.copyBoardNodeModules with the worktreeDir and repoRoot after addWorktree succeeds", async () => {
     const store = makeStore([baseTask()]);
     const git = makeGit();
     const runner = makeRunner();
@@ -380,10 +380,25 @@ describe("RunOrchestrator.runCard — links node_modules after worktree creation
 
     await runPromise;
 
-    expect(git.linkBoardNodeModules).toHaveBeenCalledWith({
+    expect(git.copyBoardNodeModules).toHaveBeenCalledWith({
       worktreeDir: "/repo/worktrees/T-0001",
       repoRoot: "/repo"
     });
+  });
+
+  it("a failed copy blocks the card with the reason before any agent starts", async () => {
+    const store = makeStore([baseTask()]);
+    const git = makeGit({ copyBoardNodeModules: vi.fn(async () => { throw new Error("ENOSPC: disk full"); }) });
+    const runner = makeRunner();
+    const orchestrator = makeOrchestrator({ store, git, runner });
+
+    await orchestrator.runCard("T-0001");
+
+    const finalTask = await store.get("T-0001");
+    expect(finalTask.status).toBe("blocked");
+    expect(finalTask.body).toContain("node_modules copy failed");
+    expect(finalTask.body).toContain("ENOSPC: disk full");
+    expect(runner.start).not.toHaveBeenCalled();
   });
 });
 

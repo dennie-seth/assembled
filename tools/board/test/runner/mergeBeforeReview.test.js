@@ -142,7 +142,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     push: vi.fn(async () => {}),
-    linkBoardNodeModules: vi.fn(async () => {}),
+    copyBoardNodeModules: vi.fn(async () => {}),
     commitTaskFile: vi.fn(async () => true),
     autoCommitCardsOnCreateFromEnv: vi.fn(() => false),
     ...overrides
