@@ -341,3 +341,136 @@ describe("switching cards mid-navigation resets the section position", () => {
     expect(detailRoot.dataset.taskId).toBe("T-0002");
   });
 });
+
+// T-0462 final fix round (review of PR 455 at 1dacd1cf).
+function keydownWith(target, init) {
+  const event = new KeyboardEvent("keydown", { altKey: true, bubbles: true, cancelable: true, ...init });
+  target.dispatchEvent(event);
+  return event;
+}
+
+function codeFor(key) {
+  return key.length === 1 ? "Key" + key.toUpperCase() : key;
+}
+
+describe("section jumps open at the start of the section", () => {
+  it("every jump calls scrollIntoView with block: start, for a long latest comment and the body", async () => {
+    const app = makeApp({
+      fetchTasksImpl: vi.fn().mockResolvedValue([task({ id: "T-0001", comments: manyComments(13) })])
+    });
+    await app.init();
+    app.handleCardClick("T-0001");
+    const calls = [];
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = function (arg) {
+      calls.push({ el: this, arg });
+    };
+    try {
+      for (let i = 0; i < 6; i++) altKeydownOnActive("ArrowDown");
+      altKeydown(document.body, "c");
+      altKeydown(document.body, "a");
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(8);
+    for (const call of calls) expect(call.arg).toEqual({ block: "start" });
+    expect(calls.some((c) => c.el.dataset.detailSection === "comments")).toBe(true);
+    expect(calls.some((c) => c.el.classList.contains("detail-body-preview"))).toBe(true);
+  });
+});
+
+describe("keys do nothing without a visible card", () => {
+  it("after a removed event, none of the four shortcuts prevents default or moves focus; they work again for the next card", async () => {
+    const { app, getSocketCallback } = makeAppWithSocketCapture({
+      fetchTasksImpl: vi.fn().mockResolvedValue([
+        task({ id: "T-0001", comments: manyComments(3) }),
+        task({ id: "T-0002", comments: manyComments(3) })
+      ])
+    });
+    await app.init();
+    app.handleCardClick("T-0001");
+    getSocketCallback()({ type: "removed", id: "T-0001" });
+    expect(app.getSelectedId()).toBe("T-0001");
+
+    const before = document.activeElement;
+    for (const key of ["ArrowDown", "ArrowUp", "c", "a"]) {
+      const event = altKeydown(document.body, key);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(document.activeElement).toBe(before);
+
+    app.handleCardClick("T-0002");
+    const event = altKeydown(document.body, "c");
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(detailRoot.querySelector(".detail-composer-landmark"));
+  });
+});
+
+describe("only Alt alone triggers a shortcut", () => {
+  beforeEach(async () => {
+    const app = makeApp({
+      fetchTasksImpl: vi.fn().mockResolvedValue([task({ id: "T-0001", comments: manyComments(3) })])
+    });
+    await app.init();
+    app.handleCardClick("T-0001");
+  });
+
+  const combos = [
+    ["Ctrl+Alt", { ctrlKey: true }],
+    ["Shift+Alt", { shiftKey: true }],
+    ["Meta+Alt", { metaKey: true }]
+  ];
+  for (const [name, mods] of combos) {
+    it(name + " passes through for the letters and the arrows", () => {
+      for (const key of ["ArrowDown", "ArrowUp", "c", "a"]) {
+        const event = keydownWith(document.body, { key, code: codeFor(key), ...mods });
+        expect(event.defaultPrevented).toBe(false);
+      }
+      expect(document.activeElement).toBe(document.body);
+    });
+  }
+
+  it("AltGr (AltGraph modifier state) passes through", () => {
+    for (const key of ["ArrowDown", "ArrowUp", "c", "a"]) {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        code: codeFor(key),
+        altKey: true,
+        bubbles: true,
+        cancelable: true
+      });
+      event.getModifierState = (name) => name === "AltGraph";
+      document.body.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(document.activeElement).toBe(document.body);
+  });
+});
+
+describe("Option+letter on a Mac", () => {
+  beforeEach(async () => {
+    const app = makeApp({
+      fetchTasksImpl: vi.fn().mockResolvedValue([task({ id: "T-0001", comments: manyComments(3) })])
+    });
+    await app.init();
+    app.handleCardClick("T-0001");
+  });
+
+  it("key ç with code KeyC jumps to the composer", () => {
+    const event = keydownWith(document.body, { key: "ç", code: "KeyC" });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(detailRoot.querySelector(".detail-composer-landmark"));
+  });
+
+  it("key å with code KeyA jumps to the attachments", () => {
+    const event = keydownWith(document.body, { key: "å", code: "KeyA" });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement.closest(".detail-attachments")).not.toBeNull();
+  });
+
+  it("key j with code KeyC does nothing: a plain letter is judged by key alone", () => {
+    const event = keydownWith(document.body, { key: "j", code: "KeyC" });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
+});
