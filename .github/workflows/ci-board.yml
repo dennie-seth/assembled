@@ -3,14 +3,46 @@ name: ci-board
 on:
   pull_request:
     branches: [develop, main]
+    # T-0517: one entry per place the board suite reads. The teardown of
+    # test/globalSetup/ciTriggerReads.js finds the reads itself and fails on a missing or an
+    # unused entry. Keep both triggers identical. See docs/ci-notes.md.
     paths:
       - "tools/board/**"
+      - "tools/asset-gate/README.md"
+      - "tools/asset-gate/src/asset_gate/cli.py"
       - ".github/workflows/ci-board.yml"
+      - ".github/workflows/ci-client.yml"
+      - ".github/workflows/ci-asset-gate.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/latest-release.yml"
+      - ".claude/**"
+      - "CLAUDE.md"
+      - "docs/**"
+      - "tasks/**"
+      - "assets/src/keyart/**"
+      - "assets/src/character/ARM_PROFILE_ATTEMPT_LOG_T0272.md"
+      - "client/tear_node.gd"
   push:
     branches: [develop, main]
+    # T-0517: one entry per place the board suite reads. The teardown of
+    # test/globalSetup/ciTriggerReads.js finds the reads itself and fails on a missing or an
+    # unused entry. Keep both triggers identical. See docs/ci-notes.md.
     paths:
       - "tools/board/**"
+      - "tools/asset-gate/README.md"
+      - "tools/asset-gate/src/asset_gate/cli.py"
       - ".github/workflows/ci-board.yml"
+      - ".github/workflows/ci-client.yml"
+      - ".github/workflows/ci-asset-gate.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/latest-release.yml"
+      - ".claude/**"
+      - "CLAUDE.md"
+      - "docs/**"
+      - "tasks/**"
+      - "assets/src/keyart/**"
+      - "assets/src/character/ARM_PROFILE_ATTEMPT_LOG_T0272.md"
+      - "client/tear_node.gd"
   # T-0295: push/pull_request above only fire for develop/main, so a feature branch pushed ahead
   # of a PR gets no CI run at all -- and this card's own process pushes only after VALIDATION
   # already returned PASS. workflow_dispatch lets a run be triggered manually against any
