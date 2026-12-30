@@ -483,7 +483,7 @@ describe("each publication starts the drift check", () => {
     const { remote, publish } = setup();
     await publish(ledgerOf(ids(2)));
     const wf = git(remote, "show", `refs/heads/${APPROVAL_DATA_BRANCH}:.github/workflows/verify-approval-snapshot.yml`);
-    expect(wf).toBe(workflow);
+    expect(wf).toBe(workflow.trimEnd()); // the git() helper trims trailing newlines
   });
 });
 

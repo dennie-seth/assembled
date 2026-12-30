@@ -33,6 +33,7 @@ import { execFile as execFileCb } from "node:child_process";
 import { promisify } from "node:util";
 import { decideLedgerExport, DEFAULT_REFRESH_THRESHOLD_HOURS } from "../src/lib/approvalLedgerScheduleDecision.js";
 import { APPROVAL_LEDGER_RELATIVE_PATH } from "../src/runner/approvalLedgerRegen.js";
+import { APPROVAL_DATA_BRANCH, runPublication } from "./publishApprovalSnapshot.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -297,10 +298,62 @@ export async function runLedgerExport({
   }
 }
 
+/**
+ * T-0520: the publication to the data branch failed. Distinct from the codes above so the log and
+ * the unit status say which half went wrong.
+ */
+export const EXIT_CODE_PUBLISH_FAILED = 3;
+
+/**
+ * One timer run: publish the snapshot to `board/approval-data` (on every run, also when no card
+ * changed, so its date stays fresh) AND do the unchanged push to develop. The two are independent:
+ * either failing, or throwing, never stops the other, and either failing makes the exit code
+ * non-zero. The timer never passes a bulk-deletion override; that is a manual command only.
+ */
+export async function runScheduledExport({
+  env = process.env,
+  execFileFn = promisify(execFileCb),
+  logFn = console.log,
+  publishFn = () => runPublication({ env, execFileFn }),
+  developFn = () => runLedgerExport({ env, execFileFn, logFn })
+} = {}) {
+  let publish;
+  try {
+    publish = await publishFn();
+  } catch (err) {
+    publish = { ok: false, reason: "unexpected-error", message: err.message };
+  }
+  let develop;
+  try {
+    develop = await developFn();
+  } catch (err) {
+    develop = { exitCode: EXIT_CODE_GIT_FAILED, reason: "unexpected-error", message: err.message };
+  }
+
+  const lines = [
+    publish.ok
+      ? `board-ledger-export: publication to ${APPROVAL_DATA_BRANCH} ok (${publish.reason})`
+      : `board-ledger-export: publication to ${APPROVAL_DATA_BRANCH} FAILED: ${publish.reason}: ${publish.message ?? ""}`,
+    develop.exitCode === EXIT_CODE_OK
+      ? `board-ledger-export: push to develop ok (${develop.reason})`
+      : `board-ledger-export: push to develop FAILED: ${develop.reason}${develop.message ? `: ${develop.message}` : ""}`
+  ];
+  for (const line of lines) logFn(line);
+  const logDir = resolveConfig(env).logDir;
+  try {
+    await fs.mkdir(logDir, { recursive: true });
+    await fs.appendFile(path.join(logDir, "history.log"), `${new Date().toISOString()} ${lines.join(" | ")}\n`, "utf8");
+  } catch {
+    // the lines above already went to the journal
+  }
+
+  const exitCode = develop.exitCode !== EXIT_CODE_OK ? develop.exitCode : publish.ok ? EXIT_CODE_OK : EXIT_CODE_PUBLISH_FAILED;
+  return { exitCode, publish, develop };
+}
+
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
-  const execFileFn = promisify(execFileCb);
-  runLedgerExport({ env: process.env, execFileFn }).then((result) => {
+  runScheduledExport({ env: process.env }).then((result) => {
     process.exitCode = result.exitCode;
   });
 }

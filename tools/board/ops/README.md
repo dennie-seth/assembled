@@ -997,6 +997,51 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 stopped, DB unreachable, push refused), then run `npm run export:ledger:scheduled` in `tools/board`
 to refresh now. The card retires itself within the hour.
 
+### Publishing the snapshot to `board/approval-data` (T-0520)
+
+Each timer run now does two independent things: it publishes the approval snapshot to the data
+branch `board/approval-data`, and it pushes to develop exactly as before. CI still reads develop's
+copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, called from
+`runScheduledExport` in `exportApprovalLedgerScheduled.js`. Decision: DL-37.
+
+- **One branch.** The only ref the new code pushes to is `board/approval-data` (the exported constant
+  `APPROVAL_DATA_BRANCH`). It has its own history, not develop's, and holds three files:
+  `approval-ledger.json`, a short `README.md` saying the file is generated, and
+  `.github/workflows/verify-approval-snapshot.yml`.
+- **Append-only.** One new commit on top of origin's head per run, pushed plainly, also when no card
+  changed (so the date stays fresh). A refused push is fetched and tried once more, then the job exits
+  with an error. No force push, amend, history rewrite or branch deletion exists in the code.
+- **The snapshot** is the ledger plus `card_count` and `removed_ids`. Nothing is published when the
+  store returns no cards, when `approvalLedgerProblems` reports a problem (the exit error names it), or
+  when the snapshot already on the branch cannot be read.
+- **Every missing card is checked.** For each card in the previous snapshot and not in the new export,
+  the job asks the task store for that card by id, separately from the export's list. Only a clear
+  "does not exist" puts it in `removed_ids`. If the card exists, or the question fails, nothing is
+  published.
+- **Many deletions stop the job.** More than 5 cards gone since the previous snapshot publish nothing,
+  even when each is confirmed deleted.
+- **The checkout is not touched.** The job works in a temporary directory and removes it, also after a
+  failure; the checkout is only asked for its remote URL.
+- **Independent results.** A failed publication does not stop the push to develop, and the reverse.
+  Either failing gives a non-zero exit code (3 for the publication, the existing codes for develop) and
+  the log says which one failed (`publication to board/approval-data FAILED` / `push to develop FAILED`).
+- **Each publication starts a check.** The workflow runs on a push to the branch with read-only
+  permissions. It takes the snapshot from the triggering commit (`github.sha`), never the branch's
+  current head; it compares it with its parent (each card missing since the parent is in `removed_ids`,
+  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js` with it.
+
+**Publish by hand:** `npm run publish:approval-snapshot` in `tools/board` (same settings as the timer,
+`BOARD_TASK_STORE` defaults to `db`).
+
+**After a deliberate bulk delete** (more than 5 cards removed on purpose), publish once with
+`npm run publish:approval-snapshot -- --allow-bulk-deletions=<N>`, where `N` is the exact number of
+cards that are gone. It still checks every card against the store, and refuses if the real number is
+not `N`. The timer never uses it.
+
+**Read an older snapshot:** `git fetch origin board/approval-data`, then
+`git log FETCH_HEAD -- approval-ledger.json` to find the commit and
+`git show <commit>:approval-ledger.json` to read it.
+
 ## Deploying changes
 
 The copies under this directory are byte-identical snapshots of what is

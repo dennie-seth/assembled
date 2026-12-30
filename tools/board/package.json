@@ -24,6 +24,7 @@
     "check:model-inventory": "node scripts/checkModelInventory.js",
     "vet:ready": "node ops/vetAndReady.js",
     "export:ledger:scheduled": "node ops/exportApprovalLedgerScheduled.js",
+    "publish:approval-snapshot": "node ops/publishApprovalSnapshot.js",
     "deploy": "bash scripts/deploy.sh",
     "backup:db": "node scripts/backupDb.js",
     "import:db": "node scripts/importTasksToDb.js"
