@@ -7,6 +7,11 @@ const CODE_SPAN_RE = /`([^`]+)`/g;
 const MODEL_FILE_RE = /[A-Za-z0-9][\w.-]*\.(?:safetensors|ckpt|pt|onnx)\b/g;
 const URL_RE = /https?:\/\/([^\s`'")]+)/g;
 
+/** Whether the preflight would check a model file of this name (T-0413: the drift report reuses it). */
+export function preflightChecksModelFile(name) {
+  return new RegExp(`^(?:${MODEL_FILE_RE.source})$`).test(name);
+}
+
 // A ComfyUI custom-node class name in this repo's cards is always genuine PascalCase with at
 // least two humps ("SolidMask", "ImageQuantize") -- a single-hump word or an all-caps acronym
 // (`Godot`, `PASS`, `TDD`) never is, so requiring two humps keeps this from firing on those.
