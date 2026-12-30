@@ -598,10 +598,11 @@ function applyFocus(root, sections, index) {
   if (!section) return null;
   section.element.focus({ preventScroll: true });
   if (typeof section.element.scrollIntoView === "function") {
-    // `block: "center"` puts the target in the middle of the visible area rather than flush
-    // against an edge. .detail-nav is a normal-flow block (style.css), not sticky/fixed, so
-    // there is no bar for the target to land underneath regardless of where it scrolls to.
-    section.element.scrollIntoView({ block: "center" });
+    // `block: "start"` aligns the top of the section with the top of the visible area, so a
+    // long comment or body opens at its first line, not its middle. .detail-nav is a
+    // normal-flow block (style.css), not sticky/fixed, so there is no bar for the target to
+    // land underneath.
+    section.element.scrollIntoView({ block: "start" });
   }
   root.__lastNavSectionKey = section.key;
   updateNavDisplay(root, sections, index);

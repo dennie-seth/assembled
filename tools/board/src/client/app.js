@@ -36,6 +36,16 @@ const DETAIL_NAV_PREV_KEY = "ArrowUp";
 const DETAIL_NAV_COMPOSER_KEY = "c";
 const DETAIL_NAV_ATTACHMENTS_KEY = "a";
 
+// Which shortcut letter an event means. A plain a-z `key` is trusted alone, so a layout with
+// another letter order never triggers the wrong shortcut. Otherwise (macOS Option makes `key` a
+// special character such as "ç") the physical `code` decides.
+function navLetter(event) {
+  const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+  if (/^[a-z]$/.test(key)) return key;
+  const match = /^Key([A-Z])$/.exec(event.code ?? "");
+  return match ? match[1].toLowerCase() : "";
+}
+
 function shouldIgnoreDetailNavKey(target) {
   if (!target) return false;
   if (target.tagName === "SELECT") return true;
@@ -229,19 +239,25 @@ export function createApp({
   // switching to a different selectedId naturally starts the next card's navigation fresh.
   function handleDetailNavKeydown(event) {
     if (selectedId === null || !detailRoot) return;
-    if (!event.altKey || shouldIgnoreDetailNavKey(event.target)) return;
+    // The selected card may have been removed on the server: no panel is shown, so no keys.
+    if (!tasks.some((task) => task.id === selectedId)) return;
+    // Alt alone. Ctrl/Shift/Meta+Alt and AltGr (typing characters) pass through untouched.
+    if (!event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+    if (typeof event.getModifierState === "function" && event.getModifierState("AltGraph")) return;
+    if (shouldIgnoreDetailNavKey(event.target)) return;
 
     const key = event.key;
+    const letter = navLetter(event);
     if (key === DETAIL_NAV_NEXT_KEY) {
       event.preventDefault();
       stepDetailSection(detailRoot, 1);
     } else if (key === DETAIL_NAV_PREV_KEY) {
       event.preventDefault();
       stepDetailSection(detailRoot, -1);
-    } else if (key.toLowerCase() === DETAIL_NAV_COMPOSER_KEY) {
+    } else if (letter === DETAIL_NAV_COMPOSER_KEY) {
       event.preventDefault();
       focusDetailSection(detailRoot, "composer");
-    } else if (key.toLowerCase() === DETAIL_NAV_ATTACHMENTS_KEY) {
+    } else if (letter === DETAIL_NAV_ATTACHMENTS_KEY) {
       event.preventDefault();
       focusDetailSection(detailRoot, "attachments");
     }
