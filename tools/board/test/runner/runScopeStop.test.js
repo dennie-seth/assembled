@@ -659,6 +659,70 @@ describe("a SIGKILL timer never reaches another run (no scope)", () => {
   });
 });
 
+describe("a late timer checks whose entry it is (no scope)", () => {
+  it("A's _endGroup gave up on a living group; B got the number; A's timer sends nothing", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true); // the group always exists
+    try {
+      const a = fakeChild(7411);
+      const b = fakeChild(7411);
+      const spawnFn = vi.fn().mockReturnValueOnce(a).mockReturnValueOnce(b);
+      const r = makeRunner({ spawnFn, groupGraceMs: 3000 });
+      const runA = await r.start(BASE);
+      r.kill(runA, { escalationMs: 4500 });
+      a.exitCode = 0;
+      a.emit("exit", 0, null); // A leaves a member: _endGroup SIGTERM, SIGKILL at 3 s, gives up ~4 s
+      await vi.advanceTimersByTimeAsync(4100);
+      expect(r.endingGroups.size).toBe(0);
+      await r.start({ ...BASE, task: { id: "T-0100", agent: "infra" } });
+      b.exitCode = 0;
+      b.emit("exit", 0, null); // B's own ending is under way under the same number
+      await vi.advanceTimersByTimeAsync(300);
+      spy.mockClear();
+      await vi.advanceTimersByTimeAsync(300); // A's timer fires at 4500
+      expect(signalsTo(spy, -7411)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the wait after SIGKILL is one second by the clock (scope)", () => {
+  for (const [name, slow] of [
+    ["each look takes 2 seconds", () => new Promise((res) => setTimeout(() => res(true), 2000))],
+    ["a look never answers", () => new Promise(() => {})]
+  ]) {
+    it(name, async () => {
+      vi.useFakeTimers();
+      try {
+        const child = fakeChild(7611);
+        let killed = false;
+        const scopeActive = vi.fn(() => (killed ? slow() : Promise.resolve(true)));
+        const r = makeRunner({
+          spawnFn: vi.fn(() => child),
+          scopeAvailable: () => true,
+          stopScope: vi.fn(async (_t, { signal }) => {
+            if (signal === "SIGKILL") killed = true;
+            return { state: "sent" };
+          }),
+          scopeActive,
+          groupGraceMs: 100
+        });
+        await r.start(BASE);
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+        await vi.advanceTimersByTimeAsync(600); // SIGKILL has returned by now
+        expect(killed).toBe(true);
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(r.endingGroups.size).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  }
+});
+
 describe("limits of a scoped run", () => {
   it("after SIGKILL, _endGroup stops waiting after 1 second even if the scope always answers 'active'", async () => {
     vi.useFakeTimers();
