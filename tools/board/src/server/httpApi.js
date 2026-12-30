@@ -22,12 +22,16 @@ import { launchCardRun, CardLaunchError, LAUNCH_TRIGGERS } from "../runner/cardL
 import { artifactCacheRootFor, clearPreservedArtifacts } from "../runner/artifactPreservation.js";
 import {
   actorFromHeaders,
+  recordedActorFromHeaders,
   approvalRecord,
   approvalRecordedComment,
   approvalVerdict,
   isAgentActor,
   isApprovalMarker,
+  isNamelessActor,
+  namelessActorMessage,
   needsApproval,
+  requiresApproval,
   resolveAuthor,
   resolveHumanActor,
   ApprovalRequiredError,
@@ -444,6 +448,15 @@ async function handleListTasks(store, res, searchParams, autoLaunchPoller) {
   sendJson(res, 200, projected);
 }
 
+/**
+ * T-0507: the `{ actor }` option for a store call made on behalf of an HTTP request. Only the
+ * sender's self-reported name, for the card history; never read by any decision. Absent -> the
+ * store's own `system` default, which the board's own changes keep.
+ */
+function eventActorOption(actor) {
+  return actor ? { actor } : {};
+}
+
 async function handleCreateTask(store, idAllocator, req, res, repoRoot, tasksDir, taskStoreKind, hub) {
   const body = requireJsonObject(await readJsonBody(req));
   if (typeof body.title !== "string" || body.title.length === 0) {
@@ -479,7 +492,7 @@ async function handleCreateTask(store, idAllocator, req, res, repoRoot, tasksDir
 
   let created;
   try {
-    created = await store.create(task);
+    created = await store.create(task, eventActorOption(recordedActorFromHeaders(req.headers)));
   } catch (err) {
     throw new HttpError(400, err.message);
   }
@@ -603,14 +616,46 @@ async function applyApprovalGateToPatch({ store, id, body, actor }) {
     );
   }
 
-  if (body.status !== "done") return;
+  const movesToTerminal = body.status === "done" || body.status === "retired";
+  const touchesGate = REQUIRES_APPROVAL_FIELD in body;
+  if (!movesToTerminal && !touchesGate) return;
 
   const task = await store.get(id);
   // A missing card is store.update's 404 to report, not this gate's -- fall through untouched.
-  if (!task || !needsApproval(task)) return;
+  if (!task) return;
+
+  const nameless = isNamelessActor(actor);
+
+  // T-0495: one request that clears the flag and also ends the card would satisfy dependents
+  // with no approval recorded. Refused as a whole, whoever sends it -- board-ui included.
+  if (movesToTerminal && touchesGate && !body[REQUIRES_APPROVAL_FIELD] && requiresApproval(task)) {
+    throw new HttpError(
+      409,
+      `Cannot clear ${REQUIRES_APPROVAL_FIELD} and move ${id} to ${body.status} in one request: ` +
+        `send them as two separate requests.`
+    );
+  }
+
+  // T-0495: a nameless caller may not remove the gate from a gated card.
+  if (touchesGate && nameless && requiresApproval(task) && !body[REQUIRES_APPROVAL_FIELD]) {
+    throw new HttpError(409, namelessActorMessage(id, `clear ${REQUIRES_APPROVAL_FIELD}`));
+  }
+
+  if (!movesToTerminal || !needsApproval(task)) return;
+
+  // T-0495: retired satisfies dependents just as done does, so an unapproved gated card may be
+  // retired only by a named human -- not by an agent and not by a nameless caller.
+  if (body.status === "retired") {
+    if (agentActor) throw new HttpError(409, new ApprovalRequiredError(id).message);
+    if (nameless) throw new HttpError(409, namelessActorMessage(id, "retire an unapproved gated card"));
+    return;
+  }
 
   if (agentActor) {
     throw new HttpError(409, new ApprovalRequiredError(id).message);
+  }
+  if (nameless) {
+    throw new HttpError(409, namelessActorMessage(id, "approve a gated card by moving it to done"));
   }
   // `actor` here is a transport identity (`board-ui` for a drag in the UI, `unknown` for a
   // bare curl). Recording either verbatim says as little as "Anonymous" did -- resolve it to
@@ -750,6 +795,7 @@ async function applyPatchAndSideEffects({
   id,
   body,
   actor,
+  recordedActor,
   expected,
   requireDependenciesSatisfied,
   repoRoot,
@@ -779,7 +825,7 @@ async function applyPatchAndSideEffects({
 
   let updated;
   try {
-    updated = await store.update(id, body, { expected, requireDependenciesSatisfied });
+    updated = await store.update(id, body, { expected, requireDependenciesSatisfied, ...eventActorOption(recordedActor) });
   } catch (err) {
     if (
       err instanceof StaleWriteError ||
@@ -850,6 +896,7 @@ async function handlePatchTask(store, id, req, res, repoRoot, tasksDir, orchestr
     id,
     body,
     actor,
+    recordedActor: recordedActorFromHeaders(req.headers),
     expected,
     requireDependenciesSatisfied,
     repoRoot,
@@ -961,6 +1008,7 @@ async function handleSetReadyStatus({ store, id, req, res, repoRoot, tasksDir, o
     id,
     body: { status: "ready" },
     actor,
+    recordedActor: recordedActorFromHeaders(req.headers),
     expected,
     requireDependenciesSatisfied,
     repoRoot,
@@ -1045,6 +1093,8 @@ function approvalPatchForComment({ task, text, author, actor }) {
   if (task.status !== PARKED_STATUS) return null;
   if (!isApprovalMarker(text)) return null;
   if (isAgentActor(actor) || isAgentActor(author)) return null;
+  // T-0495: a nameless request approves nothing, even when the comment states an author.
+  if (isNamelessActor(actor)) return null;
   return approvalRecord({ actor: author });
 }
 
@@ -1197,7 +1247,7 @@ async function handleAddComment(
 
   let updated;
   try {
-    updated = await store.update(id, statePatch);
+    updated = await store.update(id, statePatch, eventActorOption(recordedActorFromHeaders(req.headers)));
   } catch (err) {
     throw new HttpError(400, err.message);
   }
@@ -1295,7 +1345,7 @@ async function handleUploadAttachment(store, id, req, res, repoRoot, tasksDir, t
 
   let updated;
   try {
-    updated = await store.update(id, { attachments });
+    updated = await store.update(id, { attachments }, eventActorOption(recordedActorFromHeaders(req.headers)));
   } catch (err) {
     await fs.rm(destPath, { force: true }).catch(() => {});
     throw new HttpError(400, err.message);
@@ -1380,7 +1430,7 @@ async function handleDownloadAttachment(store, id, filenameRaw, tasksDir, res, t
 }
 
 /** Removes an attachment's file (git rm) and its metadata entry, then commits both changes together. */
-async function handleRemoveAttachment(store, id, filenameRaw, res, repoRoot, tasksDir, taskStoreKind, hub, dataDir) {
+async function handleRemoveAttachment(store, id, filenameRaw, req, res, repoRoot, tasksDir, taskStoreKind, hub, dataDir) {
   const task = await store.get(id);
   if (!task) {
     throw new HttpError(404, `Task ${id} not found`);
@@ -1409,7 +1459,7 @@ async function handleRemoveAttachment(store, id, filenameRaw, res, repoRoot, tas
 
   let updated;
   try {
-    updated = await store.update(id, { attachments });
+    updated = await store.update(id, { attachments }, eventActorOption(recordedActorFromHeaders(req.headers)));
   } catch (err) {
     throw new HttpError(400, err.message);
   }
@@ -1556,7 +1606,7 @@ async function handleExportDone(store, res) {
   res.end(text);
 }
 
-async function handleDeleteTask(store, id, res, taskStoreKind, hub, tasksDir, dataDir) {
+async function handleDeleteTask(store, id, req, res, taskStoreKind, hub, tasksDir, dataDir) {
   const task = await store.get(id);
   if (!task) {
     throw new HttpError(404, `Task ${id} not found`);
@@ -1564,7 +1614,7 @@ async function handleDeleteTask(store, id, res, taskStoreKind, hub, tasksDir, da
   if (LIVE_RUN_STATUSES.has(task.status)) {
     throw new HttpError(409, `Cannot delete ${id}: status is "${task.status}" (active run)`);
   }
-  await store.remove(id);
+  await store.remove(id, eventActorOption(recordedActorFromHeaders(req.headers)));
   await removeCardAttachments({ taskStoreKind, tasksDir, dataDir, id });
   if (taskStoreKind === "db" && hub) {
     hub.broadcast({ type: "removed", id, task: null });
@@ -1663,7 +1713,7 @@ export function createRequestListener({
         );
       }
       if (idMatch && req.method === "DELETE") {
-        return await handleDeleteTask(store, idMatch[1], res, taskStoreKind, hub, tasksDir, dataDir);
+        return await handleDeleteTask(store, idMatch[1], req, res, taskStoreKind, hub, tasksDir, dataDir);
       }
       if (runMatch && req.method === "POST") {
         return await handleRunTask(orchestrator, runMatch[1], res);
@@ -1718,6 +1768,7 @@ export function createRequestListener({
           store,
           attachmentFileMatch[1],
           attachmentFileMatch[2],
+          req,
           res,
           repoRoot,
           tasksDir,

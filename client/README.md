@@ -97,6 +97,34 @@ python3 -m pip install --user scons
 
 ### 3. Build the GDExtension
 
+Use native Python 3.12+ with CMake and SCons. On Windows run in an MSVC
+developer shell with Ninja. The first build downloads the pinned curl source
+from curl.se over HTTPS. For offline builds place the official
+`curl-8.24.0.tar.gz` in `client/vendor/`. The same SHA-256 check runs before
+extracting either source. Extraction and compilation use a new temporary
+directory. The client links the resulting static archive directly.
+
+The local cache includes a recipe and platform fingerprint. Old
+`vendor/curl/` installations and unpacked trees are ignored. Each reuse checks
+the library, license and headers against their local manifest. A mismatch
+stops the build. Move the affected cache directory aside and rebuild from
+the pinned archive. For a bad archive, replace it with a verified copy.
+Keep the build directory private. A local manifest cannot protect against
+someone replacing the cache and its manifest together.
+
+To update, verify the upstream release signature and SHA-256, change
+`vendor/curl.version` and the pin in `curl_vendor.py`, then check debug and
+release builds on both platforms. Keep the transport on trusted loopback.
+The HTTP-only library provides no TLS. Include its COPYING file with every
+distribution. CI copies it to curl-LICENSE.txt.
+
+Run `python -m unittest discover -s tests -p test_curl_vendor.py` in client/.
+After building and importing the project run
+`godot --headless --script tests/test_note_client.gd` to check the actual
+request line. GET requires archetype_id and anchor_tag. POST uses archetype
+and tag in its JSON body.
+
+
 ```sh
 cd client
 scons platform=linux target=template_debug -j$(nproc)     # dev/editor use

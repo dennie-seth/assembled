@@ -2,6 +2,7 @@
 
 > **Project:** **Assembled**
 > **Author:** Claude (Opus 5) · **For:** dispatch session / local Claude Code · **Date:** 2026-08-01
+> **History, not work to do.** The task lists and suggested order below are a record from August 2026. Do not treat them as open work; check `tasks/` and the board for what is actually open.
 > **Purpose:** reconcile `PLAN.md` (written pre-GDD) with the design docs (written during GDD). PLAN.md v2 predates every design decision below and has real drift. **Read this before touching Phase 3+.**
 
 ---
@@ -33,13 +34,13 @@
 | `13-asset-pipeline.md` | v4, locked | **art + audio generation pipeline**, concept art, validation gate, P-1…P-5 |
 | `14-vertical-slice.md` | v1 | Signal Tower — the Phase 8 slice zone |
 | `15-server-ops.md` | v1, draft | topology, shard model, unique authority, backup, federation, copy-on-write |
-| `03-net-protocol.md` | **written** — v1 draft | auth, error enums, transfer receipts, endpoints, offline. Repo copy is wrong — delete it and commit this |
-| `04-data-model.md` | **written** — v1 draft | full schema, sweep worker, indexes, migrations. Repo copy is wrong — delete it and commit this |
+| `03-net-protocol.md` | **written** — v1 draft | auth, error enums, transfer receipts, endpoints, offline. Written, committed and current |
+| `04-data-model.md` | **written** — v1 draft | full schema, sweep worker, indexes, migrations. Written, committed and current |
 | `06-audio.md` | **superseded** | pipeline half is `13` §4. Only track/SFX counts would remain; may not be needed |
 
 `GDD-QUESTIONS.md` is superseded for Tiers 1–6 and archived. Tier 7 (risks) is partly answered in `GDD-OPEN.md` §5.
 
-**The repo's `03` and `04` are not merely stale — they describe cut systems.** `03` specifies `GET /v1/roll`; `04` has `secret_drops`, `drop_grants`, and `zone_id`. Secret drops were cut (`PLAN.md` v3) and coordinates were replaced by anchor tags. Delete, do not edit.
+**In August the repo's `03` and `04` described cut systems.** `03` specified `GET /v1/roll`; `04` had `secret_drops`, `drop_grants`, and `zone_id`. Secret drops were cut (`PLAN.md` v3) and coordinates were replaced by anchor tags. Both documents have since been replaced; the versions in `docs/design/` are the current ones. Do not remove or edit them on the strength of this history.
 
 ---
 
@@ -57,7 +58,7 @@ Condensed. Full reasoning is in the docs.
 | D-6 | **One live session per identity**, enforced by lease + heartbeat. New session evicts old. | `09` §3, INV-11 |
 | D-7 | **Rarity = hard instance-count cap**, not drop probability. Common `k_c·P`, rare `k_r·P`, unique fixed absolute. | `07` §2 |
 | D-8 | **Quit == death** for items — they scatter. Economy never drains. Supply shrinks via landing probability on bleed. | `07` §4 |
-| D-9 | **Four wall-clocks:** held bleed 60–90 min, world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
+| D-9 | **Four wall-clocks:** held bleed 60–75 min (DL-20), world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
 | D-10 | **Unlocks are per-`(variant_id, tag)`** and they decay. Vocabulary tiers are the only thing that never expires. | `01` §7, `10` §3 |
 | D-11 | **Vocabulary is tiered** — composition gated, comprehension never. Unique tier = broadcast petition. | `02` §5–6 |
 | D-12 | Rating requires **proof-of-play**; slows held bleed only, never collapse. | `02` §7 |
@@ -65,7 +66,7 @@ Condensed. Full reasoning is in the docs.
 | D-14 | Platforms **Windows + Linux**. itch confirmed, Steam cleared (Tier 1 disclosure, dev tooling exempt). | `01` §9 |
 | D-15 | Game is **runnable offline, not completable offline.** | `01` §5 |
 | D-16 | **Tiles are 16px**; rooms authored on a 24×14 grid (384×224) with an 8px non-gameplay band. Viewport is fixed and letterboxed — never widened, because extra sightline is a competitive advantage. | `05` §5, `13` §3.3 |
-| D-17 | **Assets ship as indexed PNGs + a separate 1D palette LUT.** Index `N` means palette slot `N` in *every* asset (**P-4**). The chroma swap is a LUT substitution, so non-uniform index semantics corrupt it silently. Build-time check. | `13` §3.0 |
+| D-17 | **Assets ship as indexed PNGs + a separate 1D palette LUT.** Index `N` means palette slot `N` in *every* asset (**P-4**). The chroma swap is a LUT substitution, so non-uniform index semantics corrupt it silently. Build-time check. Blender renders under DL-33 follow the same rule inside one palette; whether the hero's palette satisfies P-4 across palettes is still open (DL-34), and in Signal Tower Blender art the hero's palette is for hero sheets only. Pictures showing `#7ff0b0` under DL-35 and DL-36 are not indexed. | `13` §3.0, §3.8 |
 | D-18 | **Generated output ships as-is — no hand editing (P-1).** Rejection means regenerate with an adjusted recipe. Hand-edited files are unregenerable from seed and would break provenance and the gitignore policy. | `13` §1 |
 | D-19 | **Atlases are build artifacts, not committed.** Per-archetype atlases would be written by two different `art/*` branches, violating the strictly-additive rule. Commit individual sprites; pack in CI, deterministically. | `13` §3.6 |
 | D-20 | **Gameplay SFX are never ducked (P-5).** Music ducks ambience only. Entity telegraph is the sole warning for no-LOS entities, so masking it is a fairness bug. Requires a four-bus split. | `13` §4.1, `11` §1 |
@@ -167,7 +168,7 @@ T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting 
 
 ## 7. Suggested Order
 
-1. **Commit `03` and `04`** — they are written (T-0090/T-0091 complete as design artifacts). Delete the repo's wrong copies first; do not merge them.
+1. **`03` and `04`** — written and committed (T-0090/T-0091 complete as design artifacts). Nothing to do.
 2. **T-0092** — tag validation. Structural, and it wants to exist before variants do.
 3. **T-0099** — sim harness. Parallelisable, unblocked, and it may surface a design problem while changes are still free.
 4. **Phase 4** with the revised schema — T-0093/94 (identity, sessions) before items, since items depend on identity.
@@ -184,7 +185,7 @@ T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting 
 - Docs carry an `Author:` line; `CREDITS.md` rolls up per subsystem
 - TDD: test file committed before implementation
 - No TODO without a task ID: `// TODO(T-0042): ...`
-- Agents never move a card to `done` — `review` is terminal for automation
+- A working agent never moves a card to `done`: `review` is the last state a run can reach. The board completes a card once its PR has merged into `develop`. A card with `requires_approval` stays in `review` even then, until `docs/board-invariants.md` §10 is satisfied
 
 ---
 
@@ -200,6 +201,7 @@ T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting 
 | 2026-08-02 | D-2 revised (room budget: 1–3 archetypes, up to 18 rooms — raised against Signal Tower's size in `14`); T-0107 added (debug item-grant for solo QA of the unique-locked door) | Claude, rev. @DennieSeth |
 | 2026-08-02 | D-2 narrowed to exactly 3 archetypes/run (5–8 rooms each); D-21 added (climax rooms, `11` §7) — dissolves the Clearance Chit testability gap via hosting-model bleed delivery; T-0107 retained as a convenience for deterministic tests, must be compiled out of release builds | Claude (design), rev. @DennieSeth |
 | 2026-08-02 | §5 schema delta **superseded and DDL removed** — `04` is written and the sketch was wrong in five places (rarity location, `hosted_by`, `shard_id`, `archetype_seen`, `notes.id` type). §0 and §7 now point at `04`; T-0090/T-0091 marked done | Claude, rev. pending |
+| 2026-12-29 | T-0482: D-17 notes the Blender route (DL-33) and that P-4 for the hero's palette is open (DL-34); no decision changed | Claude, rev. pending |
 
 ---
 
@@ -209,7 +211,7 @@ Against the 32-card.md backlog export. Three corrections, then cards that are sp
 
 ### 9.1 Corrections
 
-**T-0090 / T-0091 are stale at P0.** They read *write* `04-data-model.md` and `03-net-protocol.md`. Both are written (§4 marks them done as design artifacts). **Rescope to: delete the repo's wrong copies, commit `03`, `04`, and `17`.** As unassigned P0s they pull attention toward finished work.
+**T-0090 / T-0091 are stale at P0.** They read *write* `04-data-model.md` and `03-net-protocol.md`. Both are written (§4 marks them done as design artifacts). **Rescope to: commit `17`; `03` and `04` are already written, committed and current.** As unassigned P0s they pull attention toward finished work.
 
 **T-0048 has been reused, and it should not have been.** It was the secret-drops `/v1/roll` card, cut in `PLAN.md` v3 — both this document and `GDD-OPEN.md` record "T-0048 removed." It is now the item spawner. **T-0013 specifies the allocator is gap-tolerant with no reuse**, precisely so a retired ID never means two things. Anyone reading the docs against the board hits a contradiction. Reissue the spawner as a fresh ID and leave T-0048 retired.
 

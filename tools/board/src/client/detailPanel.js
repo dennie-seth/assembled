@@ -761,6 +761,7 @@ export function renderDetailPanel(
   root,
   task,
   {
+    drafts = null,
     onSave,
     onClose,
     onDelete,
@@ -949,6 +950,7 @@ export function renderDetailPanel(
 
   panel.append(preview, labeledField("Body (markdown)", bodyTextarea), saveBtn, deleteControlsFor(task, onDelete));
 
+  if (drafts) panel.insertBefore(drafts.bind(task, titleInput, bodyTextarea, saveBtn), saveBtn);
   root.appendChild(panel);
 
   if (typeof dirty.comment === "string") {

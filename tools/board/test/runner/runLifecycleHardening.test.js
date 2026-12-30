@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { isRunLive } from "../../src/runner/runState.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 /**
  * Run-lifecycle hardening -- fix-plan items #3, #4, #7 and the unpushed-on-FAIL data loss from
  * docs/reviews/2026-09-03-run-lifecycle-state-management.md.
@@ -56,6 +57,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => {}),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234"),

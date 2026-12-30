@@ -71,6 +71,10 @@ jobs:
           restore-keys: |
             scons-cache-windows-godot-cpp-${{ env.GODOT_CPP_REF }}-
 
+      - name: Check curl verification and cache recovery
+        working-directory: ${{ env.CLIENT_DIR }}
+        run: python -m unittest discover -s tests -p "test_*.py"
+
       - run: pip install scons
 
       # See the ilammy/msvc-dev-cmd comment above: client/SConstruct's
@@ -153,6 +157,15 @@ jobs:
           echo "::error::smoke test did not print SMOKE TEST PASS (godot exit $status)"
           exit 1
 
+      - name: Verify NoteClient requests against the server query contract
+        working-directory: ${{ env.CLIENT_DIR }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -eo pipefail
+          godot --headless --script tests/test_note_client.gd 2>&1 | tee note_client.log
+          grep -qF 'T-0063 PASS' note_client.log
+
       # T-0062: verify CurlPump.tick() is non-blocking — 100 calls with an
       # in-flight GET to a closed local port must complete in < 500 ms total.
       - name: CurlPump non-blocking timing test (T-0062)
@@ -200,6 +213,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p build/windows
+          python -c "import curl_vendor, shutil; shutil.copyfile(curl_vendor.ensure(build_missing=False) / 'COPYING', 'build/windows/curl-LICENSE.txt')" || exit 1
           if godot --headless --export-release "Windows Desktop" build/windows/assembled.exe 2>&1 | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tee export.log; then
             status=0
           else
@@ -240,6 +254,10 @@ jobs:
           key: scons-cache-linux-godot-cpp-${{ env.GODOT_CPP_REF }}-${{ github.sha }}
           restore-keys: |
             scons-cache-linux-godot-cpp-${{ env.GODOT_CPP_REF }}-
+
+      - name: Check curl verification and cache recovery
+        working-directory: ${{ env.CLIENT_DIR }}
+        run: python -m unittest discover -s tests -p "test_*.py"
 
       - run: pip install scons
 
@@ -309,6 +327,15 @@ jobs:
           echo "::error::smoke test did not print SMOKE TEST PASS (godot exit $status)"
           exit 1
 
+      - name: Verify NoteClient requests against the server query contract
+        working-directory: ${{ env.CLIENT_DIR }}
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -eo pipefail
+          godot --headless --script tests/test_note_client.gd 2>&1 | tee note_client.log
+          grep -qF 'T-0063 PASS' note_client.log
+
       # T-0062: verify CurlPump.tick() is non-blocking — 100 calls with an
       # in-flight GET to a closed local port must complete in < 500 ms total.
       - name: CurlPump non-blocking timing test (T-0062)
@@ -345,11 +372,25 @@ jobs:
           echo "::error::NoteRenderer test did not print T-0064 PASS (godot exit $status)"
           exit 1
 
+      # T-0511: run EVERY client test, not just the four above. Must stand
+      # after the template_debug build and the import: several tests use
+      # classes from the extension (e.g. NoteClient in
+      # test_room_and_session_rules.gd) and don't even load without it. A
+      # missing extension is a job error, never a reason to skip a test. The
+      # runner also fails if a *.gd under client/tests is neither run nor a
+      # named helper, so a new test only needs a file in client/tests.
+      # Per-test limit is the runner's --timeout (default 120 s).
+      - name: Run all client tests (T-0511)
+        working-directory: ${{ env.CLIENT_DIR }}
+        timeout-minutes: 30
+        run: python tools/run_client_tests.py --jobs 2
+
       - name: Export Linux
         working-directory: ${{ env.CLIENT_DIR }}
         run: |
           set -o pipefail
           mkdir -p build/linux
+          python -c "import curl_vendor, shutil; shutil.copyfile(curl_vendor.ensure(build_missing=False) / 'COPYING', 'build/linux/curl-LICENSE.txt')" || exit 1
           if godot --headless --export-release "Linux" build/linux/assembled.x86_64 2>&1 | sed -r 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tee export.log; then
             status=0
           else

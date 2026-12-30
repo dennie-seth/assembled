@@ -1,24 +1,28 @@
 ---
 name: review
-description: The reviewer agent's VALIDATION checklist — run verify, audit the diff against path rules and conduct.md, emit a PASS/FAIL verdict with specific notes, and set the card to review (pass) or in-progress (fail).
+description: The reviewer agent's VALIDATION checklist — run verify, audit the diff against path rules and conduct.md, and return one verdict (PASS, FAIL or NEEDS_HUMAN_DECISION) with specific notes. The board moves the card.
 ---
 
 # review
 
 The `reviewer` agent's procedure for the `VALIDATION` lifecycle state (see
-`docs/design/07-agent-runner.md`). Read-only on source — this skill never
-edits production code, only the card's status and notes.
+`docs/design/agent-runner.md`). Read-only on source — this skill never
+edits production code and never moves the card. Its only output is a verdict
+with notes, in the format your prompt gives.
 
 ## Steps
 
-1. **Run `verify`** for the paths the card's diff touches. If it can't even
-   run (broken environment, missing tool), stop here and set the card to
-   `blocked` with the reason — that is not a FAIL verdict, it's a runner
-   failure.
+1. **Run `verify`** for the paths the card's diff touches. A required
+   check that cannot run (denied command, missing tool, unreachable
+   dependency, broken environment) is a **FAIL** that names exactly what was
+   denied or missing. `blocked` is never your verdict: the board sets it when
+   a run cannot start, crashes or ends without a readable verdict, and after
+   `NEEDS_HUMAN_DECISION`.
 2. **Load the applicable rules.** `.claude/rules/conduct.md` always, plus
    whichever of `cpp.md` / `js.md` / `godot.md` / `sql.md` / `assets.md` /
    `planner.md` match the changed paths.
-3. **Audit the diff** (`git diff develop...HEAD`) against those rules:
+3. **Audit the diff** (`git diff origin/develop...HEAD`, or the base your
+   prompt names) against those rules:
    - TDD evidence: was the test file committed before/alongside the
      implementation, and does it actually exercise the acceptance criteria
      — not just a happy-path smoke test? (Not applicable to a `planner`
@@ -27,9 +31,9 @@ edits production code, only the card's status and notes.
      `Co-authored-by: Claude` trailer; branch is `feature/T-NNNN-*` off
      `develop`; any generated asset has an `ASSET_PROVENANCE.md` entry.
    - Path-specific: SOLID/DRY, getters/setters, Doxygen coverage for C++;
-     typed GDScript and gdUnit4 coverage for `godot.md` paths; up/down
-     idempotency for `sql.md` paths; license allowlist + provenance for
-     `assets.md` paths.
+     typed GDScript and headless test coverage (`client/tests/*.gd`) for
+     `godot.md` paths; up/down idempotency for `sql.md` paths; license
+     allowlist + provenance for `assets.md` paths.
    - `planner.md` (`tasks/**` diffs — see `.claude/rules/planner.md`): no
      card's `status` field changed from the base branch (diff the frontmatter,
      not just the body — `status` is runtime state the planner must never
@@ -61,16 +65,24 @@ edits production code, only the card's status and notes.
      T-0136 gap: an uploader CLI shipped with fully mocked tests,
      ruff+pytest green, and not one image was ever actually fetched or
      attached — nothing checked for the attachment itself.
-5. **Emit a verdict.**
+   - **Your prompt's exceptions win over this list.** It may name acceptance
+     items as structurally unsatisfiable, or allow a pre-registered finding in
+     place of a file. Follow it exactly there, and nowhere else. Run the
+     deliverable command it gives, including `--require-artifact`.
+5. **Return one verdict** in the format your prompt gives. The board reads it
+   and moves the card.
    - **PASS** — `verify` green and the audit finds nothing disqualifying.
-     Move the card to `review`, attach a short summary of what was checked.
-   - **FAIL** — either `verify` is red, or the audit finds a rule
-     violation. Move the card back to `in-progress` with specific notes:
-     cite file and line, name the rule violated, don't just say "needs
-     work."
+     The notes are a short summary of what was checked.
+   - **FAIL** — `verify` is red, a required check could not run, or the audit
+     finds a rule violation. Write specific notes: cite file and line, name
+     the rule violated, don't just say "needs work."
+   - **NEEDS_HUMAN_DECISION** — only when the card's own acceptance criteria
+     raise a scope or design question you cannot resolve. State the question.
+     Never use it for a defect or for a check you did not run.
 
 ## Hard stop
 
-Never move a card to `done`. Never merge the PR. A PASS verdict's terminal
-action is `review` — the human is the only actor that can advance
-`review` -> `done`.
+Never move a card. Never merge the PR. After a PASS the board moves the card
+no further than `review`. The board completes the card after its PR merges, except a
+card with `requires_approval`, which stays in `review` until
+`docs/board-invariants.md` §10 is satisfied.

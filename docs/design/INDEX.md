@@ -77,7 +77,7 @@ rev 1 was a faithful copy of scattered files. rev 2 makes them agree with each o
 1. `PLAN.md`, `HANDOFF.md`, `GDD-OPEN.md` → `docs/`.
 2. `01`, `02`, `05`, `07`–`13` → `docs/design/`. `GDD-QUESTIONS.md` → `docs/archive/`.
 3. **Overwrite** the existing `docs/design/01`, `02`, `05` stubs — they are eight-line placeholders reading *"DRAFT — blocked on GDD."*
-4. **Delete** the repo's `03-net-protocol.md` and `04-data-model.md` and commit the versions in this workspace — they are written, not sketches. Do not merge the repo copies; see §4.
+4. `03-net-protocol.md` and `04-data-model.md` — written, committed and current. Leave them as they are.
 5. **Delete** `06-audio.md` — superseded by `13` §4.
 6. Create the task cards for `HANDOFF.md` §3 (revised) and §4 (new, T-0090–T-0103). **`PLAN.md` already reflects these**; the `tasks/*.md` files do not yet exist.
 7. Commit.

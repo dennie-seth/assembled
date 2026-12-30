@@ -14,6 +14,7 @@ import {
 } from "../../src/runner/usageLedger.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 const PLANNER_DEF = { name: "planner", model: "opus", body: "# planner\nExpands unassigned cards." };
@@ -119,6 +120,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => ({ reused: false })),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),
