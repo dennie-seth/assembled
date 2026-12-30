@@ -15,13 +15,15 @@ Exit code is 0 unless a HARD check (DB<->API agreement, attachment bytes
 missing, SQLite health, backup restorability) reports FAIL. Pipeline
 freshness (check 5) is WARN-only by design: index.json's task_count only
 counts cards with staged attachments, and depends on the hourly
-board-assets-sync timer having run recently.
+board-assets-sync timer having run recently. Model inventory (check 6) is
+WARN-only too: a person decides what belongs in the list (T-0413).
 """
 import json
 import os
 import random
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -40,6 +42,7 @@ DATA_DIR = DB_PATH.parent
 ATTACHMENTS_DIR = Path(os.environ.get("BOARD_ATTACHMENTS_DIR", str(DATA_DIR / "attachments")))
 BACKUPS_DIR = Path(os.environ.get("BOARD_BACKUPS_DIR", str(DATA_DIR / "backups")))
 
+BOARD_REPO_ROOT = Path(os.environ.get("BOARD_REPO_ROOT", str(HOME / "dev" / "assembled-board")))
 EXPORT_ROOT = Path(os.environ.get("BOARD_ASSETS_EXPORT_ROOT", "/mnt/f/PetProjects/board-assets-export"))
 
 SAMPLE_SIZE = int(os.environ.get("INTEGRITY_SAMPLE_SIZE", "15"))
@@ -327,12 +330,27 @@ def check_pipeline_freshness():
     return CheckResult(name, "PASS", f"index.json fresh ({age_hours:.2f}h) and task_count matches live", details)
 
 
+def check_model_inventory():
+    name = "model_inventory"
+    script = BOARD_REPO_ROOT / "tools" / "board" / "scripts" / "checkModelInventory.js"
+    try:
+        run = subprocess.run(["node", str(script), "--json"], capture_output=True, text=True, timeout=60, check=True)
+        report = json.loads(run.stdout)
+    except Exception as e:
+        return CheckResult(name, "WARN", f"could not run {script}: {e}")
+    if report["status"] == "SKIP":
+        # An unmounted drive says nothing about the list, so it is not a drift warning.
+        return CheckResult(name, "PASS", f"skipped: {report['summary']}")
+    return CheckResult(name, report["status"], report["summary"], report["details"])
+
+
 CHECKS = [
     check_db_api_agreement,
     check_attachments,
     check_sqlite_health,
     check_backup,
     check_pipeline_freshness,
+    check_model_inventory,
 ]
 
 

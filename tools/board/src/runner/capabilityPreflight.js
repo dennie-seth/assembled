@@ -215,7 +215,8 @@ export function checkCapabilityPreflight(
       if (isModelOutputMention(text, name, match.index)) continue;
       addFailure(
         `AC item "${text}" names checkpoint/LoRA "${name}", which is not in the installed ` +
-          `capability inventory (checked tools/board/src/runner/capabilityInventory.js's INSTALLED_MODELS).`
+          `capability inventory (checked tools/board/src/runner/capabilityInventory.js's INSTALLED_MODELS). If it is ` +
+          `installed, run \`npm run check:model-inventory\` in tools/board and add it to that list.`
       );
     }
 
