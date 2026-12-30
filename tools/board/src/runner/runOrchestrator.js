@@ -1018,12 +1018,12 @@ export class RunOrchestrator {
       result = await g.mergeDevelop({ worktreeDir, baseBranch: base, ...(developCommit ? { commit: developCommit } : {}) });
     } catch (err) {
       const bad = await this._abortAndVerify(worktreeDir, headBefore);
-      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry);
+      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry, runLog);
       return this._skipMergeBeforeReview(taskId, runLog, `git merge failed: ${err.message}`);
     }
     if (result.conflicted) {
       const bad = await this._abortAndVerify(worktreeDir, headBefore);
-      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry);
+      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry, runLog);
       const files = result.conflictedFiles.join(", ");
       await this._logFinalizeQuietly(
         taskId,
@@ -1060,14 +1060,22 @@ export class RunOrchestrator {
   }
 
   /** The abort did not restore the worktree: block the card with what to do there, and start no reviewer. */
-  async _blockAfterFailedAbort(taskId, worktreeDir, headBefore, problem, entry) {
+  async _blockAfterFailedAbort(taskId, worktreeDir, headBefore, problem, entry, runLog) {
     if (!entry.cancelled) {
-      await this._blocked(
-        taskId,
-        `merge before review: the merge of origin/${this.baseBranch} was aborted but the worktree is not as before (${problem}). ` +
-          `No reviewer was started. Open ${worktreeDir}, run \`git merge --abort\` (or \`git reset --hard ${headBefore}\` once nothing there is needed), ` +
-          `check \`git status\`, then start the card again.`
-      );
+      try {
+        await this._blocked(
+          taskId,
+          `merge before review: the merge of origin/${this.baseBranch} was aborted but the worktree is not as before (${problem}). ` +
+            `No reviewer was started. Open ${worktreeDir}, run \`git merge --abort\` (or \`git reset --hard ${headBefore}\` once nothing there is needed), ` +
+            `check \`git status\`, then start the card again.`
+        );
+      } catch (err) {
+        // The worktree is known to be bad, so no reviewer starts whether or not the block was recorded.
+        // No repair and no second try: the reaper blocks a card that is left without a run.
+        const line = `merge before review: ${taskId}: the worktree ${worktreeDir} is not as before the merge (${problem}); the card could not be recorded as blocked: ${err.message}`;
+        console.error(line);
+        await this._logFinalizeQuietly(taskId, runLog, line);
+      }
     }
     return { stop: true };
   }
