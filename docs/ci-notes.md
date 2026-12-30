@@ -299,7 +299,6 @@ hand and seeing `Aborted (core dumped)` after the same `DONE` markers can
 now cross-reference this section instead of assuming something is
 broken.
 
-<<<<<<< HEAD
 ## T-0517 — ci-board.yml starts for every file the board tests read
 
 **Author:** Claude (Sonnet 5.5)
@@ -375,7 +374,7 @@ trigger is not widened to every file. The test's verdict changes only when a rul
 that is a change under `.claude/**`, which is in the list. A new or renamed file elsewhere changes its
 input but is not what it guards. The other `git ls-files` calls in the suite run against temporary
 repositories or named card files.
-=======
+
 ## T-0511 — CI runs every client test
 
 The `linux-export` job in `ci-client.yml` runs `python tools/run_client_tests.py --jobs 2`
@@ -392,4 +391,3 @@ To run all tests by hand, from `client/` after the build and `godot --headless -
 `python3 tools/run_client_tests.py --jobs 2`. Add a pattern (`... test_note`) to run
 only matching tests; the unrun-file check is skipped then. The runner's own unit tests:
 `python3 -m unittest discover -s tests -p test_run_client_tests.py`.
->>>>>>> origin/develop
