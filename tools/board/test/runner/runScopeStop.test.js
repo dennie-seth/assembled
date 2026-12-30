@@ -265,9 +265,10 @@ describe("a run with a scope is stopped through its scope", () => {
       const kills = stopScope.mock.calls.filter(([, o]) => o.signal === "SIGKILL");
       expect(kills).toHaveLength(1);
       stopScope.mockClear();
+      const looksBefore = scopeActive.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60000);
       expect(stopScope).not.toHaveBeenCalled();
-      expect(scopeActive).toHaveBeenCalledTimes(scopeActive.mock.calls.length);
+      expect(scopeActive).toHaveBeenCalledTimes(looksBefore);
     } finally {
       vi.useRealTimers();
     }
@@ -425,12 +426,284 @@ describe("stopRunScope / isScopeActive", () => {
     expect(execFileFn).not.toHaveBeenCalled();
   });
 
-  it("isScopeActive follows the exit code of is-active", async () => {
-    expect(await isScopeActive({ unit: "a.scope" }, { execFileFn: ok() })).toBe(true);
-    const inactive = vi.fn(async () => {
-      throw Object.assign(new Error("inactive"), { code: 3 });
+  const show = (ls, as, cg) =>
+    vi.fn(async () => ({ stdout: `LoadState=${ls}\nActiveState=${as}\nControlGroup=${cg}\n`, stderr: "" }));
+
+  it("isScopeActive reads LoadState, ActiveState and ControlGroup; only a really empty scope is gone", async () => {
+    const rec = { unit: "a.scope" };
+    const cg = "/user.slice/a.scope";
+    expect(await isScopeActive(rec, { execFileFn: show("not-found", "inactive", "") })).toBe(false);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "active", cg) })).toBe(true);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "deactivating", cg) })).toBe(true);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "failed", cg) })).toBe(true);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "failed", "") })).toBe(false);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "inactive", "") })).toBe(false);
+    expect(await isScopeActive(rec, { execFileFn: show("loaded", "deactivating", "") })).toBe(true);
+  });
+
+  it("isScopeActive: an unreadable answer is unknown, never gone", async () => {
+    const rec = { unit: "a.scope" };
+    const garbage = vi.fn(async () => ({ stdout: "garbage", stderr: "" }));
+    const partial = vi.fn(async () => ({ stdout: "LoadState=loaded\n", stderr: "" }));
+    const threw = vi.fn(async () => {
+      throw Object.assign(new Error("x"), { code: 3 });
     });
-    expect(await isScopeActive({ unit: "a.scope" }, { execFileFn: inactive })).toBe(false);
+    expect(await isScopeActive(rec, { execFileFn: garbage })).toBeNull();
+    expect(await isScopeActive(rec, { execFileFn: partial })).toBeNull();
+    expect(await isScopeActive(rec, { execFileFn: threw })).toBeNull();
+  });
+
+  it("isScopeActive asks `systemctl --user show` with LC_ALL=C", async () => {
+    const execFileFn = show("loaded", "active", "/x");
+    await isScopeActive({ unit: "a.scope" }, { execFileFn, env: USER_ENV });
+    const [, args, opts] = execFileFn.mock.calls[0];
+    expect(args.slice(0, 2)).toEqual(["--user", "show"]);
+    expect(args).toContain("a.scope");
+    expect(opts.env.LC_ALL).toBe("C");
+  });
+
+  describe("only a message about this very unit means gone", () => {
+    const fail = (code, stderr) =>
+      vi.fn(async () => {
+        throw Object.assign(new Error(stderr || "failed"), { code, stderr });
+      });
+    const run = (execFileFn) => stopRunScope({ unit: "a-b.scope" }, { execFileFn });
+    it("exit 1 with 'Unit a-b.scope not loaded.' is gone", async () => {
+      expect((await run(fail(1, "Failed to kill unit: Unit a-b.scope not loaded."))).state).toBe("gone");
+    });
+    it("exit 5 without such a message is a failure", async () => {
+      expect((await run(fail(5, ""))).state).toBe("failed");
+    });
+    it("the message about another unit is a failure", async () => {
+      expect((await run(fail(1, "Unit other.scope not loaded."))).state).toBe("failed");
+    });
+    it("'not found' about something else is a failure", async () => {
+      expect((await run(fail(1, "Failed to connect to bus; systemctl not found"))).state).toBe("failed");
+    });
+    it("calls systemctl with LC_ALL=C", async () => {
+      const execFileFn = ok();
+      await stopRunScope({ unit: "a-b.scope" }, { execFileFn, env: USER_ENV });
+      expect(execFileFn.mock.calls[0][2].env.LC_ALL).toBe("C");
+    });
+  });
+});
+
+describe("a stop during the start reaches the run", () => {
+  function setup() {
+    const child = fakeChild(7501);
+    let up = false;
+    const stopScope = vi.fn(async (rec, { signal }) => {
+      if (!up) {
+        up = true; // the scope appears after the first call
+        return { state: "gone" };
+      }
+      child.exitCode = 0;
+      child.emit("exit", 0, signal);
+      return { state: "sent" };
+    });
+    const r = makeRunner({
+      spawnFn: vi.fn(() => child),
+      scopeAvailable: () => true,
+      stopScope,
+      scopeActive: vi.fn(async () => true),
+      groupGraceMs: 100
+    });
+    return { r, child, stopScope };
+  }
+
+  it("cancel: 'not loaded' with a live leader marks nothing, the leader's group gets SIGTERM, the run ends", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const { r, child, stopScope } = setup();
+      const run = await r.start(BASE);
+      r.kill(run, { escalationMs: 100 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signalsTo(spy, -7501).map(([, s]) => s)).toContain("SIGTERM");
+      expect(stopScope).toHaveBeenCalledTimes(2);
+      expect(child.exitCode).toBe(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stopAll(): the same, and it finishes before its limit", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const { r, child } = setup();
+      await r.start(BASE);
+      const stopping = r.stopAll({ timeoutMs: 5000, escalationMs: 100 });
+      await vi.advanceTimersByTimeAsync(500);
+      await stopping;
+      expect(r.halted).toBe(false);
+      expect(child.exitCode).toBe(0);
+      expect(signalsTo(spy, -7501).map(([, s]) => s)).toContain("SIGTERM");
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("the leader ends while an early 'not loaded' is on its way: no mark, asked again, the child is stopped", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild(7502);
+      let release;
+      let calls = 0;
+      const stopScope = vi.fn(() => {
+        calls += 1;
+        if (calls === 1) return new Promise((resolve) => (release = () => resolve({ state: "gone" })));
+        return Promise.resolve({ state: "sent" });
+      });
+      const r = makeRunner({
+        spawnFn: vi.fn(() => child),
+        scopeAvailable: () => true,
+        stopScope,
+        scopeActive: vi.fn(async () => true),
+        groupGraceMs: 100000
+      });
+      const run = await r.start(BASE);
+      r.kill(run, { escalationMs: 100000 });
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(10);
+      release();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(r.targets.get(child).gone).toBe(false);
+      expect(stopScope.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(stopScope.mock.calls.every(([, o]) => o.signal === "SIGTERM")).toBe(true);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("ESRCH from the group never marks a run with a scope as gone", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw errno("ESRCH");
+    });
+    try {
+      const child = fakeChild(7503);
+      const stopScope = vi.fn(async () => ({ state: "failed", error: new Error("bus down") }));
+      const r = makeRunner({
+        spawnFn: vi.fn(() => child),
+        scopeAvailable: () => true,
+        stopScope,
+        scopeActive: vi.fn(async () => true)
+      });
+      const run = await r.start(BASE);
+      r.kill(run, { escalationMs: 100 });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(r.targets.get(child).gone).toBe(false);
+      expect(stopScope.mock.calls.map(([, o]) => o.signal)).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a SIGKILL timer never reaches another run (no scope)", () => {
+  it("the exit handler marks a run gone when its group is already absent", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw errno("ESRCH");
+    });
+    try {
+      const child = fakeChild(7401);
+      const r = makeRunner({ spawnFn: vi.fn(() => child) });
+      await r.start(BASE);
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      expect(r.targets.get(child).gone).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("A's timer fires after B got the same number: no signal for A", async () => {
+    vi.useFakeTimers();
+    let groupThere = false;
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => {
+      if (!groupThere) throw errno("ESRCH");
+      return true;
+    });
+    try {
+      const a = fakeChild(7401);
+      const b = fakeChild(7401);
+      const spawnFn = vi.fn().mockReturnValueOnce(a).mockReturnValueOnce(b);
+      const r = makeRunner({ spawnFn, groupGraceMs: 100000 });
+      const runA = await r.start(BASE);
+      r.kill(runA, { escalationMs: 100 });
+      a.exitCode = 0;
+      a.emit("exit", 0, null); // A ends without leftovers
+      groupThere = true; // the number comes back as B's group
+      await r.start({ ...BASE, task: { id: "T-0100", agent: "infra" } });
+      b.exitCode = 0;
+      b.emit("exit", 0, null); // B ends with a living child: B's group is being ended
+      spy.mockClear();
+      await vi.advanceTimersByTimeAsync(200); // A's timer fires
+      expect(signalsTo(spy, -7401).filter(([, s]) => s === "SIGKILL")).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("limits of a scoped run", () => {
+  it("after SIGKILL, _endGroup stops waiting after 1 second even if the scope always answers 'active'", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = fakeChild(7601);
+      const scopeActive = vi.fn(async () => true);
+      const r = makeRunner({
+        spawnFn: vi.fn(() => child),
+        scopeAvailable: () => true,
+        stopScope: vi.fn(async () => ({ state: "sent" })),
+        scopeActive,
+        groupGraceMs: 100
+      });
+      await r.start(BASE);
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(r.endingGroups.size).toBe(0);
+      const looks = scopeActive.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(scopeActive).toHaveBeenCalledTimes(looks);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failed last SIGKILL at the limit is logged and promises no further SIGKILL", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild(7602);
+      const logger = { warn: vi.fn() };
+      const r = makeRunner({
+        spawnFn: vi.fn(() => child),
+        scopeAvailable: () => true,
+        stopScope: vi.fn(async () => ({ state: "failed", error: new Error("bus down") })),
+        scopeActive: vi.fn(async () => true),
+        logger
+      });
+      await r.start(BASE);
+      const stopping = r.stopAll({ timeoutMs: 100, escalationMs: 5000 });
+      await vi.advanceTimersByTimeAsync(500);
+      await stopping;
+      const lines = logger.warn.mock.calls.map(([m]) => m).filter((m) => m.includes("T-0099"));
+      expect(lines.some((m) => m.includes("SIGKILL to the scope"))).toBe(true);
+      for (const m of lines.filter((l) => l.includes("SIGKILL to the"))) expect(m).not.toMatch(/will still try/);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -465,6 +738,39 @@ describe.skipIf(!hasUserSession)("real scope (needs a systemd user session)", ()
       process.kill(gpid, 0);
     } catch {
       alive = false;
+    }
+    await rmTemp(dir);
+    expect(alive).toBe(false);
+  }, 20000);
+
+  it("a launcher that waits 300 ms before systemd-run, and a cancel right after the spawn", async () => {
+    const dir = fs.mkdtempSync("/tmp/t0527-");
+    const pidFile = `${dir}/pid`;
+    const fake = `${dir}/fake-claude`;
+    const slow = `${dir}/slow-systemd-run`;
+    fs.writeFileSync(fake, `#!/bin/bash\nsetsid sleep 300 &\necho $! > ${pidFile}\nwait\n`, { mode: 0o755 });
+    fs.writeFileSync(slow, `#!/bin/bash\nsleep 0.3\nexec systemd-run "$@"\n`, { mode: 0o755 });
+    const r = new ClaudeCliRunner({
+      spawnFn: nodeSpawn,
+      command: fake,
+      systemdRunCommand: slow,
+      hostEnv: process.env,
+      logger: { warn() {} },
+      scopeAvailable: () => true
+    });
+    const run = await r.start({ ...BASE, worktreeDir: dir });
+    run.child.stdout.resume();
+    r.kill(run, { escalationMs: 500 });
+    await new Promise((res) => setTimeout(res, 2500));
+    await r.stopAll();
+    let alive = false;
+    if (fs.existsSync(pidFile)) {
+      try {
+        process.kill(Number(fs.readFileSync(pidFile, "utf8")), 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
     }
     await rmTemp(dir);
     expect(alive).toBe(false);
