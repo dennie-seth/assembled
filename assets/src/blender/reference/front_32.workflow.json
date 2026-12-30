@@ -1,0 +1,97 @@
+{
+ "1": {
+  "class_type": "CheckpointLoaderSimple",
+  "inputs": {
+   "ckpt_name": "sd_xl_base_1.0.safetensors"
+  }
+ },
+ "4": {
+  "class_type": "EmptyLatentImage",
+  "inputs": {
+   "width": 832,
+   "height": 1216,
+   "batch_size": 1
+  }
+ },
+ "3": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "text": "weapon, gun, armor, fighting stance, skull, skin, visible face, multiple figures, text, watermark, logo, cartoon, cheerful, cropped, blurry",
+   "clip": [
+    "1",
+    1
+   ]
+  }
+ },
+ "2": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "text": "a lone scavenger in a long worn tan canvas coat with an upturned collar, dark round steel helmet, one-piece goggles with glowing green glass, dark cloth covering the lower face, work gloves, heavy brown boots, standing, front view, muted colours, clear readable outline, plain pale grey background, full body from head to boots, concept art",
+   "clip": [
+    "1",
+    1
+   ]
+  }
+ },
+ "5": {
+  "class_type": "KSampler",
+  "inputs": {
+   "seed": 32,
+   "steps": 30,
+   "cfg": 6.5,
+   "sampler_name": "dpmpp_2m",
+   "scheduler": "karras",
+   "denoise": 1,
+   "model": [
+    "9",
+    0
+   ],
+   "positive": [
+    "2",
+    0
+   ],
+   "negative": [
+    "3",
+    0
+   ],
+   "latent_image": [
+    "4",
+    0
+   ]
+  }
+ },
+ "6": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "5",
+    0
+   ],
+   "vae": [
+    "1",
+    2
+   ]
+  }
+ },
+ "7": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "6",
+    0
+   ],
+   "filename_prefix": "ref_hero/front_32"
+  }
+ },
+ "9": {
+  "class_type": "LoraLoaderModelOnly",
+  "inputs": {
+   "lora_name": "soviet_brutalism_style_v1.safetensors",
+   "strength_model": 0.7,
+   "model": [
+    "1",
+    0
+   ]
+  }
+ }
+}

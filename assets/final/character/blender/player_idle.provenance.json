@@ -1,0 +1,134 @@
+{
+  "origin": "blender",
+  "blender_version": "5.3.1",
+  "blender_build_hash": "6dba84d904e6",
+  "blender_archive_sha256": "7545c1e6e505297e8ba63d2cd6939daeba6c90c91946a8f6b7ef741e334b8005",
+  "generator": "assets/src/blender/hero.py",
+  "generator_hash": "0f2fcabf458eedc23a43c131fc8e83ab23daf7ef525378dd1c988ef77cc4230d",
+  "scripts": [
+    {
+      "path": "assets/src/blender/hero_materials.py",
+      "sha256": "dea0484f233462c3a7db1dc3efc7ac3118f664a00a0adb30f3ab5400d5177434"
+    },
+    {
+      "path": "assets/src/blender/hero_measurements.json",
+      "sha256": "c34b7e4966833a3fe7a954ebe250e8d209c82069579a96152bf2d430219ee4f4"
+    },
+    {
+      "path": "assets/src/blender/body.py",
+      "sha256": "d039677f57f130f7f8ffbf3b3f30dab921469c958e0e0c739da3899c221abc5f"
+    },
+    {
+      "path": "assets/src/blender/kit.py",
+      "sha256": "e9919677c3c57eed221db577a05e4e15cf2f42729370bfbf393e5310834f0d0f"
+    },
+    {
+      "path": "assets/src/blender/stage.py",
+      "sha256": "fef93660c74e795a86cf22271cddf87a56b6de01945e7c3be9edf6bcee422269"
+    },
+    {
+      "path": "assets/src/blender/animate.py",
+      "sha256": "02a3124b1e802dca821e5a172266a8d0bc6c7d6cf388819d2c162e843309e2bf"
+    },
+    {
+      "path": "assets/src/blender/pixelize.py",
+      "sha256": "e8289ef25d1bdb37536ba432261a022f4d95e11305426b4563854bf91c297316"
+    },
+    {
+      "path": "assets/src/blender/build_hero_idle.py",
+      "sha256": "3ee9399be918ab0cd27d9f2f7412c725e695af66978b0f5ed689d26b01ec9c38"
+    },
+    {
+      "path": "assets/src/blender/palette_from_picture.py",
+      "sha256": "a01e6e062e1eeaf2b6920330c6cac5ecb5ef47834ba91c6b058ca29286486340"
+    },
+    {
+      "path": "assets/src/blender/make_record.py",
+      "sha256": "7dc881ecef24cfbf26c7bb07613725cc4bc969795e9b03390de408b0bd60c661"
+    }
+  ],
+  "command": [
+    "blender -b --factory-startup -P assets/src/blender/hero.py -- assets/out/blender/hero.blend",
+    "blender -b --factory-startup assets/out/blender/hero.blend -P assets/src/blender/animate.py -- idle assets/out/blender/raw --yaw=20",
+    "python assets/src/blender/pixelize.py assets/out/blender/raw/idle assets/out/blender/player_idle.png --view y20 --palette assets/final/palette/hero_signal_tower_palette.json"
+  ],
+  "python_packages": {
+    "python": "3.12.1",
+    "numpy": "2.4.4",
+    "pillow": "12.2.0"
+  },
+  "seeds": [],
+  "direct_references": [],
+  "generated_references": [
+    {
+      "path": "assets/src/blender/reference/front_32.png",
+      "sha256": "2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60",
+      "used_for": "shape, proportions and colours",
+      "comfyui_version": "0.29.0",
+      "workflow_path": "assets/src/blender/reference/front_32.workflow.json",
+      "workflow_sha256": "d741ae4109c2e428653b067091a82fc7a0591916340b459ce7633f5e060cb374",
+      "prompt": "a lone scavenger in a long worn tan canvas coat with an upturned collar, dark round steel helmet, one-piece goggles with glowing green glass, dark cloth covering the lower face, work gloves, heavy brown boots, standing, front view, muted colours, clear readable outline, plain pale grey background, full body from head to boots, concept art",
+      "seed": 32,
+      "base_model": {
+        "name": "sd_xl_base_1.0.safetensors",
+        "license": "OpenRAIL++-M",
+        "sha256": "31e35c80fc4829d14f90153f4c74cd59c90b779f6afe05a74cd6120b893f7e5b"
+      },
+      "lora": {
+        "path": "assets/final/lora/soviet_brutalism_style_v1.safetensors",
+        "sha256": "2dab82287f6d36a98a142dae5199df47e001d86d4c9507a0524742b4d34f2b9f"
+      },
+      "other_models": [],
+      "input_images": []
+    }
+  ],
+  "lora_training": [
+    {
+      "lora_sha256": "2dab82287f6d36a98a142dae5199df47e001d86d4c9507a0524742b4d34f2b9f",
+      "manifest_path": "assets/src/lora/blender_training_manifest.json",
+      "manifest_sha256": "a6459c23879ca085c330b4a9313159eb9e193937b349f9497479b998f16bee62"
+    }
+  ],
+  "motion_source": {
+    "kind": "project",
+    "script": "assets/src/blender/animate.py"
+  },
+  "motion_class": "idle",
+  "layout": {
+    "cols": 12,
+    "rows": 1,
+    "cell_w": 64,
+    "cell_h": 48,
+    "fps": 8
+  },
+  "frame_delta_range": [
+    0.0029940119760479044,
+    0.026865671641791045
+  ],
+  "arm_c_benchmark": [
+    0.072,
+    0.112
+  ],
+  "beats_arm_c_benchmark": true,
+  "palette_source": {
+    "file": "assets/final/palette/hero_signal_tower_palette.json",
+    "taken_from": "2e7ef71d82284469c28b1dd3bb2d91aa9285f216d3e08239e585fed7f18b8a60",
+    "world": "Signal Tower"
+  },
+  "palette_sha256": "7b5f06c1ad09b3e097c1ab322f7addf4497b77c8c41ffb84d82b421cc4968e50",
+  "palette_status": {
+    "status": "final",
+    "decided_by": "Dennie, 2026-12-26 (DL-34)"
+  },
+  "palette_exception": {
+    "colour": "#00b004",
+    "index": 15,
+    "use": "goggle lens",
+    "status": "decided",
+    "allowed_by": "DL-34"
+  },
+  "project_drawings": [],
+  "output_sha256": "ef1ee5b0b061cc511bdadea91be9204ab573299dc6304bbea084e4731bbade30",
+  "run_id": "blender-hero-idle-2026-12-30",
+  "note": "Paths are relative to the repo. No random numbers are used, so seeds is empty. The colours that hero.py gives to materials are labels for pixelize.py and do not reach the sheet. comfyui_version is the version installed when the picture was made: the installation was cloned on 2026-08-02 and not updated since. The picture file carries its own workflow, equal to workflow_path. The LoRA was used at strength 0.7. foot_length in hero_measurements.json is an estimate; its note gives a second reading. The head is 1.3 times the measured size, so that the goggles read at 40 pixels. Dennie chose green goggles, not a shade: #00b004 is measured from the picture."
+}
