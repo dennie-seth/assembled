@@ -13,7 +13,9 @@ export const STATES = Object.freeze(["ready", "in-progress", "validation", "revi
  */
 export const TRANSITIONS = Object.freeze({
   ready: Object.freeze({ run: "in-progress", fail: "blocked" }),
-  "in-progress": Object.freeze({ submit: "validation", fail: "blocked" }),
+  // quiet_stop (T-0485): an automatic run stops between phases because the next phase would not
+  // end before quiet hours. Not a failure: the card simply waits in `ready` for the window to end.
+  "in-progress": Object.freeze({ submit: "validation", fail: "blocked", quiet_stop: "ready" }),
   validation: Object.freeze({ pass: "review", fail_validation: "in-progress", fail: "blocked" }),
   review: Object.freeze({}),
   blocked: Object.freeze({ requeue: "ready" })

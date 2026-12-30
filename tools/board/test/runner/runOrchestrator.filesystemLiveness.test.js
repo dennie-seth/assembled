@@ -7,6 +7,7 @@ import { RunOrchestrator, MAX_AUTO_RETRY_ATTEMPTS } from "../../src/runner/runOr
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "../../src/runner/filesystemLiveness.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -79,6 +80,7 @@ function makeGit(overrides = {}) {
     addWorktree: vi.fn(async () => ({ reused: false })),
     removeWorktree: vi.fn(async () => {}),
     diffNames: vi.fn(async () => ["tools/board/src/thing.js"]),
+    ...ORDINARY_BRANCH_GIT,
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc1234def5678abc1234def5678abc1234def5"),

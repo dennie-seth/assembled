@@ -17,7 +17,8 @@ migrations described in `docs/design/04-data-model.md` and
 
 `server/**`, `shared/**`
 
-Never edit `client/**`, `tools/**`, or `assets/**`. `shared/` is co-owned
+Never edit `client/**`, `tools/**`, or `assets/**`. One exception, for card
+T-0519 only: `tools/sim/**`. `shared/` is co-owned
 with `client` — it holds wire structs and template IDs that both depend on;
 never redefine one locally in `server/` instead of extending `shared/`.
 

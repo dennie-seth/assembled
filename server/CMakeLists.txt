@@ -10,7 +10,18 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/doctest/doctest.git
   GIT_TAG v2.4.11
 )
-FetchContent_MakeAvailable(doctest)
+# doctest 2.4.11 requests a policy level removed in CMake 4. Keep the
+# compatibility setting local to this dependency and respect stricter callers.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+  block(SCOPE_FOR VARIABLES)
+    if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM OR CMAKE_POLICY_VERSION_MINIMUM VERSION_LESS 3.5)
+      set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+    endif()
+    FetchContent_MakeAvailable(doctest)
+  endblock()
+else()
+  FetchContent_MakeAvailable(doctest)
+endif()
 
 # T-0040: Drogon comes from the distro package manager (Ubuntu/Debian
 # `libdrogon-dev`), not vcpkg/Conan/FetchContent. Rationale (server/README.md

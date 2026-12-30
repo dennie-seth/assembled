@@ -1,8 +1,9 @@
 import { TASK_BODY_START, TASK_BODY_END, escapeTaskBody } from "./promptBuilder.js";
-import { resolveVerifyRoutes, resolveDeliverableRoute } from "./verifyRouter.js";
+import { resolveVerifyRoutes, resolveDeliverableRoute, BOARD_SUITE_MAX_WORKERS } from "./verifyRouter.js";
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { PRE_REGISTRATION_HEADING, FINDING_HEADING } from "../lib/preRegisteredFinding.js";
 import { DELIVERABLE_HEADING } from "../lib/deliverableCheck.js";
+import { parseFrozenCriteria } from "./acceptanceFreeze.js";
 import { classifyAcceptanceItems } from "./structuralUnsatisfiability.js";
 
 const VERDICT_FOOTER = `## Verdict output format — REQUIRED
@@ -60,7 +61,12 @@ function buildRequiredVerificationSection(changedPaths, baseBranch, task) {
   const hasGodotRoute = routes.some((route) => route.id.startsWith("client-godot-verify:"));
   const hasGateReportRoute = routes.some((route) => route.id === "gate-report-pointer");
 
+  const hasBoardRoute = routes.some((route) => route.id === "board-suite");
+
   let enforcement = `Actually execute every command above yourself with Bash -- do not read the diff and infer whether tests would pass. A check you did not run is a FAIL, not an unverified pass.`;
+  if (hasBoardRoute) {
+    enforcement += ` Run the board suite command exactly as given: \`--maxWorkers=${BOARD_SUITE_MAX_WORKERS}\` keeps a busy PC from overloading the suite's time-sensitive tests, and it is still the whole suite. This worker-limited full-suite run also satisfies acceptance items that specify plain \`npx vitest run\`. Give this command a limit of ten minutes (Bash \`timeout\` of 600000 ms), because the usual two minutes can be too short for the suite plus lint on a busy PC. A test that fails in this run is a failure: name it in your verdict. Do not repeat the full run with other settings (more workers, a filter, a retry, a longer test timeout) until it is green.`;
+  }
   if (hasPythonRoute) {
     enforcement += ` A python-verify step you did not run is a FAIL ("tests unverified, no venv" is not a passing verdict), not an unverified pass; report the real \`pytest\`/\`ruff\` output, including any failures, in your notes.`;
   }
@@ -96,8 +102,14 @@ function buildRequiredVerificationSection(changedPaths, baseBranch, task) {
  * at all is itself a FAIL rather than a silently-skipped check, since an
  * un-auditable card can never be verified.
  */
-function buildAcceptanceCriteriaSection(task) {
-  const criteria = parseAcceptanceCriteria(task.body);
+function criteriaFor(task, frozenAcceptance) {
+  return typeof frozenAcceptance === "string"
+    ? parseFrozenCriteria(frozenAcceptance)
+    : parseAcceptanceCriteria(task.body);
+}
+
+function buildAcceptanceCriteriaSection(task, frozenAcceptance) {
+  const criteria = criteriaFor(task, frozenAcceptance);
   const distrust =
     `Green tests and a clean lint/build are evidence the check discipline was followed -- they are not evidence any specific acceptance criterion below was met. **"Green tests" is not the same claim as "acceptance met."** A criterion can be unmet even when every required verification above passed.\n\n` +
     `Distrust a test that mocks away the very side effect a criterion requires -- e.g. a test that mocks \`urllib\`/\`requests\`/an HTTP client so no real network call, file write, or upload ever happens. A green suite built entirely on such mocks proves the code *could* satisfy the criterion under the right conditions, not that it *did*; find independent evidence the effect actually occurred, not just that the code path which would cause it has test coverage.`;
@@ -109,7 +121,7 @@ function buildAcceptanceCriteriaSection(task) {
     );
   }
 
-  const lines = criteria.map((c, i) => `${i + 1}. ${c.text}`).join("\n");
+  const lines = criteria.map((c, i) => `${i + 1}. ${escapeTaskBody(c.text)}`).join("\n");
   return (
     `## Acceptance criteria -- verify each one explicitly\n\n` +
     `This card's body lists ${criteria.length} acceptance ${criteria.length === 1 ? "criterion" : "criteria"} below. For EACH one, state explicitly whether it is met and cite concrete evidence -- a command you ran, a file you inspected, output you saw -- not "should work" or "the code looks correct." Any one criterion you cannot confirm, or confirm is false, is a FAIL for the whole card; do not average partial credit across criteria.\n\n${distrust}\n\n${lines}`
@@ -130,8 +142,8 @@ function buildAcceptanceCriteriaSection(task) {
  * outstanding, attributed to whoever can actually satisfy it, and the reviewer still must state
  * that in its verdict notes.
  */
-function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskStoreKind }) {
-  const items = parseAcceptanceCriteria(task.body);
+function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskStoreKind, frozenAcceptance }) {
+  const items = criteriaFor(task, frozenAcceptance);
   const classified = classifyAcceptanceItems(items, { agentName: implementerAgent, taskStoreKind }).filter(
     (i) => i.classification !== null
   );
@@ -140,7 +152,7 @@ function buildStructuralUnsatisfiabilitySection(task, { implementerAgent, taskSt
   }
 
   const lines = classified.map(
-    (i, idx) => `${idx + 1}. "${i.text}" -- ${i.classification.reason}. Owner: ${i.classification.owner}.`
+    (i, idx) => `${idx + 1}. "${escapeTaskBody(i.text)}" -- ${i.classification.reason}. Owner: ${i.classification.owner}.`
   );
 
   const allImpossible = classified.length === items.length;
@@ -206,7 +218,9 @@ export function buildReviewerPrompt({
   changedPaths = [],
   baseBranch = "develop",
   implementerAgent,
-  taskStoreKind = "fs"
+  taskStoreKind = "fs",
+  frozenAcceptance,
+  developMerge
 }) {
   if (!task || typeof task.body !== "string") {
     throw new Error("buildReviewerPrompt requires a task with a body");
@@ -227,16 +241,24 @@ export function buildReviewerPrompt({
     sections.push(`## Rule: ${rule.name}\n\n${rule.body.trim()}`);
   }
 
+  if (developMerge?.ref) {
+    // T-0508: the branch under review already contains develop, merged just before this review.
+    sections.push(
+      `## Base of this review\n\nThe orchestrator merged \`${developMerge.ref}\`${developMerge.commit ? ` (at \`${developMerge.commit}\`)` : ""} into this branch before your review started, so the code you test is the branch together with current develop -- the same combination a pull request is tested as. The card's own changes are \`git diff ${developMerge.ref}...HEAD\`; changes from develop are not the card's work. Do not FAIL the card for them, and do not judge the diff or the acceptance criteria by them. If the combination is red (a failure that only appears together with what develop brought in), that is a FAIL: say which develop change interacts with the card's work.`
+    );
+  }
+
   const requiredVerification = buildRequiredVerificationSection(changedPaths, baseBranch, task);
   if (requiredVerification) {
     sections.push(requiredVerification);
   }
 
-  sections.push(buildAcceptanceCriteriaSection(task));
+  sections.push(buildAcceptanceCriteriaSection(task, frozenAcceptance));
 
   const structuralSection = buildStructuralUnsatisfiabilitySection(task, {
     implementerAgent: effectiveImplementerAgent,
-    taskStoreKind
+    taskStoreKind,
+    frozenAcceptance
   });
   if (structuralSection) {
     sections.push(structuralSection);

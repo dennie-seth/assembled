@@ -97,7 +97,7 @@ No new system, no confiscation, fictionally exact. The reaper is a **landing pro
 
 | Timer | Scope | Duration | Job |
 |---|---|---|---|
-| **Held** | item in inventory | **60–90 min** (≈2× run length) | Anti-hoarding, circulation |
+| **Held** | item in inventory | **60–75 min** (≈2× run length; DL-20) | Anti-hoarding, circulation |
 | **World / escrow** | item at an anchor | **48–72 h** | Social latency buffer |
 
 The split is not optional. At 90 minutes escrow would be unusable — nobody can find an offering, hold the demanded item, and pay before it evaporates. Exchange spans sessions; hoarding pressure does not.
@@ -116,7 +116,7 @@ Nothing survives absence: whatever you carry at logoff is gone before you return
 **Modifiers:**
 - Well-rated notes **slow held bleed** (`02-notes-system.md` §7). They do **not** slow the collapse clock — see `10` §5.
 - Longer `custody_depth` may bleed faster — older things are less anchored *(proposed, TBD)*
-- **Uniques bleed slower (E-9 resolved).** A 60–90 min timer makes holding several simultaneously (`01-vision.md` §5, the exit condition) unrealistic once network delivery lag is accounted for. Uniques get their own, longer held-bleed duration — exact value is sim territory, same as E-1.
+- **Uniques bleed slower (E-9 resolved).** A 60–75 min timer (DL-20) makes holding several simultaneously (`01-vision.md` §5, the exit condition) unrealistic once network delivery lag is accounted for. Uniques get their own, longer held-bleed duration — exact value is sim territory, same as E-1.
 
 E-1 now has a starting range rather than a blank. The sim's job is the exact multiplier.
 
@@ -206,3 +206,4 @@ Enemy layer is **local per universe** — see `01-vision.md` §7.
 | 2026-08-01 | v4: E-5 resolved (no inventory cap), E-9 resolved (uniques bleed slower), puzzle delivery clarified as existing-pool sourcing | Claude, rev. @DennieSeth |
 | 2026-08-01 | v5: E-7 resolved — ambient Poisson spawn per (archetype, tag, tier); uniques seeded once at launch, never respawned | Claude, rev. @DennieSeth |
 | 2026-08-02 | v5: status line corrected (header said v2, changelog ran to v5) | Claude, rev. pending |
+| 2026-12-28 | **T-0493: held bleed is 60–75 min** (§5 timer table and the uniques note), per DL-20; it still said 60–90 | Claude, rev. pending |

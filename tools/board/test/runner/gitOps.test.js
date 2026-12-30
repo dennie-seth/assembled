@@ -269,6 +269,8 @@ describe("addWorktree / removeWorktree — untracked artifacts survive the workt
     await fs.writeFile(path.join(repoRoot, config), "fresh = true\n", "utf8");
     await git(["add", config], repoRoot);
     await git(["commit", "-m", "feat: commit the training config"], repoRoot);
+    // T-0508: a fresh card is cut from origin/develop, so the commit has to be on origin.
+    await git(["push", "origin", "develop"], repoRoot);
 
     await addWorktree({ repoRoot, worktreeDir, branch: "feature/T-0250", baseBranch: "develop" });
 
@@ -434,24 +436,23 @@ describe("push", () => {
     expect(branches).toContain("origin/feature/T-0106");
   });
 
-  it("force: true pushes with --force-with-lease, overwriting a diverged remote history for the same card's branch", async () => {
+  it("refuses a diverged remote history and never forces it, even when asked (T-0488)", async () => {
     const worktreeDir = path.join(tmpDir, "worktrees", "T-0113");
     await addWorktree({ repoRoot, worktreeDir, branch: "feature/T-0113", baseBranch: "develop" });
     await fs.writeFile(path.join(worktreeDir, "v1.txt"), "v1\n", "utf8");
     await commitAll({ worktreeDir, message: "feat: v1" });
     await push({ worktreeDir, branch: "feature/T-0113" });
 
-    // Continuing the card: amend the commit locally so it no longer fast-forwards from origin.
     await fs.writeFile(path.join(worktreeDir, "v1.txt"), "v2\n", "utf8");
     await git(["add", "-A"], worktreeDir);
     await git(["commit", "--amend", "-m", "feat: v2 (fixed)"], worktreeDir);
 
-    await expect(push({ worktreeDir, branch: "feature/T-0113" })).rejects.toThrow();
-    await expect(push({ worktreeDir, branch: "feature/T-0113", force: true })).resolves.not.toThrow();
+    await expect(push({ worktreeDir, branch: "feature/T-0113" })).rejects.toThrow(/published history was rewritten/);
+    await expect(push({ worktreeDir, branch: "feature/T-0113", force: true })).rejects.toThrow();
 
     await git(["fetch", "origin", "feature/T-0113"], repoRoot);
     const { stdout: log } = await git(["log", "-1", "--pretty=%s", "FETCH_HEAD"], repoRoot);
-    expect(log.trim()).toBe("feat: v2 (fixed)");
+    expect(log.trim()).toBe("feat: v1");
   });
 });
 

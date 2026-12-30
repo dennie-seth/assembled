@@ -6,12 +6,14 @@ on:
     paths:
       - "tools/asset-gate/**"
       - "assets/**"
+      - "CREDITS.md"
       - ".github/workflows/ci-asset-gate.yml"
   push:
     branches: [develop, main]
     paths:
       - "tools/asset-gate/**"
       - "assets/**"
+      - "CREDITS.md"
       - ".github/workflows/ci-asset-gate.yml"
 
 concurrency:
@@ -38,6 +40,25 @@ jobs:
       - run: ruff check .
 
       - run: pytest -q
+
+  palette-sweep:
+    name: Blender palette sweep (T-0479 -- DL-33/DL-34 register, hero palette kept to the hero)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -e ".[dev]"
+
+      # Checks every Blender sheet (assets/final/<class>/blender/) against the palette
+      # palette_register.REGISTER gives for its path and world, refuses the hero's
+      # slot mapping on any other indexed image, and lists 2D art that merely shares
+      # a hero colour for review without failing it. No exempt-file list. It does not
+      # check P-4 between palettes or palette swaps.
+      - run: python -m asset_gate.cli palette-sweep ../../assets/final --repo-root ../../
 
   provenance-sweep:
     name: model_hash provenance sweep (HANDOFF §21 / T-0151)

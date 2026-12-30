@@ -15,10 +15,9 @@ The canonical design documentation. Each child page is one document, mirroring `
 
 ## Read order for a new agent
 
-1. **INDEX** — reconciliation state, and which repo docs are actively wrong
-2. **HANDOFF** — the delta between the plan and the design decisions
-3. **01 Vision** — premise, pillars, loop, completion, collapse
-4. **08 Invariants** — the correctness predicates the economy must satisfy
+1. **01 Vision** — premise, pillars, loop, completion, collapse
+2. **08 Invariants** — the correctness predicates the economy must satisfy
+3. **HANDOFF** — history of the delta between the plan and the design decisions (August 2026; not work to do)
 
 ## Current blockers
 
@@ -84,6 +83,8 @@ The canonical design documentation. Each child page is one document, mirroring `
 
 ## Next Steps — as of 2026-08-03
 
+> **History, not work to do.** This section is a record from August 2026. Its tasks and order are not current work.
+
 **Single source for both chats and dispatch.** Written here rather than in comments so nothing depends on who read which thread.
 
 **Where the project stands:** board, planner agent, CI/CD, and both dev environments are done and green. All three pipelines are wired and proven. **`16`, `17`, `18` closed the last three uncovered topics** — the design set is now complete in scope. The vertical slice is fully specified across `14`/`19`/`20`, summing to exactly 18 rooms. **T-0099 (economy sim) is in progress.** Still true: no game logic and no real content exist yet.
@@ -104,7 +105,7 @@ The canonical design documentation. Each child page is one document, mirroring `
 | 4 | **T-0099** — economy sim *(in progress)* | Its assertions **are** T-0096's predicates — the test suite arriving early rather than a detour. Must answer **INV-14** (does population actually help — the claim the pitch rests on), **DM-5** (recipient selection on bleed), **OPS-1** (shard population floor). **Add chain-key consumption to the model** — a slow unique drain is exactly what a few simulated weeks would expose and no amount of reasoning will settle confidently |
 | 5 | **T-0092** — anchor-tag build validation | Structural; wants to exist before variants do |
 | 6 | **Phase 4**, in `HANDOFF` §7 order | T-0093/94 (identity, lease) → **T-0096 failing** → T-0095 (CAS) → T-0097 (escrow) → T-0098 (proof-of-play). T-0096 should fail before it passes |
-| 7 | **Commit `03`, `04`, `17`** | Delete the repo's `03`/`04` first — they describe cut systems (`/v1/roll`, `secret_drops`, `zone_id`). Do not merge them |
+| 7 | **Commit `03`, `04`, `17`** | `03` and `04` are written, committed and current. Only `17` remained |
 
 > **The vertical slice is the economy plus a zone, not a zone.** It needs identity, session leases, run assembly, item custody, and anchor queries — most of Phase 4. Worth stating so "slice next" is not read as "art next."
 

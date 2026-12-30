@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { parseTask } from "./taskParser.js";
-import { APPROVAL_RECORD_FIELDS } from "./approvalGate.js";
+import { APPROVAL_RECORD_FIELDS, REQUIRES_APPROVAL_FIELD } from "./approvalGate.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -22,8 +22,9 @@ export function isCardFile(filePath) {
  * approval says a *human* looked at a card's deliverable and said yes (see
  * `approvalGate.js`), so it is only ever written by the server's own approval
  * paths. A planner that writes one into a card file would be forging exactly
- * the signal downstream cards unblock on. Setting `requires_approval` itself
- * is fine and deliberately not checked -- adding a gate is spec work.
+ * the signal downstream cards unblock on. Adding `requires_approval` is fine --
+ * adding a gate is spec work -- but removing it from an existing card (true to
+ * false, or the field deleted) is a violation (T-0495).
  *
  * `changes` is the set of tasks/** diff entries between a planner
  * run's base and its HEAD -- see `collectTasksDiff` for how the script
@@ -75,6 +76,15 @@ export function checkPlannerDiffGuard(changes = []) {
       violations.push({
         file,
         message: `status changed from "${oldTask.status}" to "${newTask.status}" on ${oldTask.id} -- planner runs must never touch status`
+      });
+    }
+
+    // AP-7 (T-0495): removing the gate is the same act as approving through it. Adding one is
+    // fine; only true -> false/absent on an existing card is a violation.
+    if (oldTask[REQUIRES_APPROVAL_FIELD] && !newTask[REQUIRES_APPROVAL_FIELD]) {
+      violations.push({
+        file,
+        message: `${REQUIRES_APPROVAL_FIELD} removed from ${oldTask.id} -- a planner run may add the approval gate but never remove it; only a named human may`
       });
     }
 

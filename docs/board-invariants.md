@@ -84,7 +84,7 @@ combination — not just its ingredients — is actually under test.
 | ID | Invariant | Why it matters | Status |
 |----|-----------|-----------------|--------|
 | LC-1 | The only valid card statuses are the 8 in `STATUSES` (`board.js`): `backlog, ready, in-progress, validation, review, done, blocked, retired`. `taskParser.js` rejects any other value when reading a card file. | A stray/typo'd status would silently vanish from every board column (nothing renders it) instead of erroring. | ✅ Covered — `taskParser.test.js` rejects invalid status; `board.test.js` groups by the fixed list. |
-| LC-2 | Automated run transitions follow `RunnerLifecycle`'s explicit table: `ready→in-progress→validation→review`, with `fail`/`fail_validation` branches to `blocked`/back to `in-progress`, and `blocked→ready` only via `requeue`. Illegal transitions throw. | This is the state machine the orchestrator drives during a run; `review→done` is deliberately **not** in the table — only a human can do that. | ✅ Covered — dedicated `runner/lifecycle.test.js`. |
+| LC-2 | Automated run transitions follow `RunnerLifecycle`'s explicit table: `ready→in-progress→validation→review`, with `fail`/`fail_validation` branches to `blocked`/back to `in-progress`, `in-progress→ready` only via `quiet_stop` (T-0485: an automatic run stopped between phases for quiet hours, not a failure), and `blocked→ready` only via `requeue`. Illegal transitions throw. | This is the state machine the orchestrator drives during a run; `review→done` is deliberately **not** in the table — no run can do that; the merge reconciler does it after the PR has merged, unless the card is gated and unapproved, or a person does. | ✅ Covered — dedicated `runner/lifecycle.test.js`. |
 | LC-3 | A run failure (post-202, e.g. crashed worktree) moves the card to `blocked` and appends the error message to the card body (T-0165), rather than failing silently in a server log. | Without this, a dead run looks identical to "still running" from the board's perspective — the user has no signal to act on. | ✅ Covered — `httpApi.runFailure.test.js` (4 tests: 202 still returned, status→blocked, body has error text, WS broadcast fires). |
 | LC-4 | Moving a card to `in-progress` (drag, detail-panel save, or the Run/Re-run button hitting `PATCH .../status`) is rejected with 409 if its own dependencies aren't all done/retired, or if its dependency graph has a cycle. | The one place a manual status edit is guarded — prevents starting work whose prerequisites don't exist yet. | ✅ Covered — `httpApi.test.js` "PATCH /api/tasks/:id dependency guard" (4 tests), plus `dependencyGuard.test.js` unit tests for the guard logic itself. |
 | LC-5 | **The `POST /api/tasks/:id/run` endpoint (the actual Run/Re-run button target) does *not* re-run the dependency guard** — it only checks `RUNNABLE_STATUSES = {ready, review, blocked}`. A card sitting in `ready` with unmet `depends_on` (i.e. showing the 🔴 blocked dot) can still be started via Run. | This is a real gap, not just a missing test: LC-4's guard only fires on a *direct* `PATCH {status: "in-progress"}`. The Run button's route (`handleRunTask`) never calls `assertCanMoveToInProgress`, so the dependency dot and the Run affordance can disagree — the UI shows red, the button still works. Found while enumerating this list; a small, well-scoped fix using the exact same guard LC-4 already relies on. | ❌ **Was NOT covered, and the underlying behavior was wrong.** Fixed in this PR: `handleRunTask` now calls `assertCanMoveToInProgress` before starting a run, returning 409 with the same error shape as LC-4. New tests in `httpApi.test.js`. |
@@ -125,6 +125,7 @@ db mode — flows through before touching rendered state.
 | RUN-3 | The Run affordance must reflect actual readiness: a card whose own dependencies are unmet (DOT-1 shows 🔴) cannot be started via Run, matching LC-4's guard on manual `PATCH →in-progress`. | Same rule as LC-5 above — listed here too since "Run gating" was called out as its own area. The client doesn't hide the Run button based on the dependency dot (`boardView.js`'s Run button is gated only on `task.status === "ready"`), so the server-side check is the only enforcement point. | ❌ **Was NOT covered, and the code violated it.** Fixed in this PR (see LC-5). |
 | RUN-4 | Every automated card launch goes through the same guarded path as the Run button. `cardLaunch.js`'s `launchCardRun` is the single implementation of that path (runnable status, the `dispatch` sentinel, the already-running check, `assertCanMoveToInProgress`, then `orchestrator.runCard` with its acceptance/capability preflights); `POST .../run` and the auto-launch poller both call it. | RUN-3 above was a guard that existed on one entry point and not another. A second automated entry point (the poller) re-deriving those guards is the same failure waiting to recur -- so there is one function, not two agreeing implementations. | ✅ Covered — `cardLaunch.test.js` (each guard refuses with the endpoint's own status code; a card with an unmet dependency or a cycle never reaches `runCard`), `httpApi.test.js` (unchanged endpoint behaviour through the extracted path) and `autoLaunchPoller.test.js` ("does NOT start a card with an unmet dependency even if selection mistakenly offers it"). |
 | RUN-5 | The auto-launch poller (`autoLaunchPoller.js`, `AUTO_LAUNCH_ENABLED`, **default OFF**; `AUTO_LAUNCH_INTERVAL_MS`, default 5 hours — one tick per Anthropic usage window) starts at most **one** card per tick, and only when: usage telemetry reports a utilization strictly below `AUTO_LAUNCH_USAGE_MAX`; `orchestrator.hasActiveRuns()` is false **and** no card sits at `in-progress`/`validation`; and the card's status is exactly `ready` with every `depends_on` at `done`/`retired`. Any uncertainty — unreadable telemetry, an unreadable store, a refused launch — skips the tick. | An unattended loop that starts real agent runs has to fail toward doing nothing. A skipped tick costs one interval; a wrongly-launched card burns usage, may collide with a live run, and can start work whose dependencies aren't resolved. The idle gate deliberately uses two independent signals because the in-process orchestrator alone cannot see a run stranded by a previous board process. | ✅ Covered — `autoLaunchPoller.test.js` (enabled/disabled, over-threshold skip, rejected-status skip, undetermined-usage skip, unreadable-telemetry skip, orchestrator-busy skip, in-progress/validation skip, unreadable-store skip, no-eligible skip, priority selection with numeric-id tie-break, one launch per tick, refusal is not routed around, start/stop wiring, tick-failure isolation), `usageWindow.test.js` (status→utilization mapping, elapsed-window reset, tail reads, malformed/zero-byte logs) and `boardServer.test.js` "auto-launch poller wiring" (construction, OFF by default, `close()` stops it, enabled-end-to-end tick skips on a fresh board). |
+| RUN-6 | **Quiet hours (T-0485).** No automatic agent work starts, retries or continues between 00:00 and 10:00 Europe/Budapest (`BOARD_QUIET_HOURS`, default `00:00-10:00`, `off` disables, a malformed value falls back to the default and never to "no quiet hours"). `quietHours.js` is the single decision, using `Intl` with the Budapest zone (not a fixed offset, not the host zone). A custom window edge at a clock change resolves by one rule (T-0500): a **start** in the repeated October hour means its **first** occurrence, an **end** in it means its **second**; an edge (start or end) in the hour skipped in March means the moment the clock jumps (01:00Z). A window left empty by that (end not after start, such as `02:10-02:50` on the skipped-hour day) does not exist on that day, and windows that overlap or touch count as one period, so a reported end is a moment at which work may really resume. The runner and the auto-launch poller are built together by `boardServer.js`'s `buildRunnerAndLauncher` from one read of `BOARD_QUIET_HOURS`. (a) The auto-launch poller launches nothing and reads no usage data inside the window, and skips any card whose first attempt (its agent's implementer budget plus the reviewer budget, from `resolvePhaseTimeoutMs`) cannot end before the next quiet start; a card that never fits is never started automatically. (b) Before **every** phase of an automatically launched run, including a retry, the orchestrator checks that the phase budget ends strictly before the next quiet start (a budget ending exactly at the start does not fit: work ends before midnight, not at it); if not it stops between phases, keeps and pushes committed work, returns the card to `ready` with a note naming the reason and resume time, and records no FAIL, round or escalation. The stop is the `quiet_stop` transition in `lifecycle.js`. A merge-conflict phase that does not fit follows the existing "sync failed" path. Push and PR creation start no agent and still complete. (c) A run launched with the manual trigger (Run button) is exempt: never refused or stopped, one log line says it is running in quiet hours. Out of scope: stopping a phase already running, the systemd timers (the 01:00 vet-and-ready job stays). | The laptop is audible at night. The poller started 15 runs between 00:00 and 10:00 on 2026-12-27, and an evening run can otherwise retry for hours (phase budgets are 40/90/240 min). A gate on launch alone leaves the retry loop and later phases open. | ✅ Covered — `quietHours.test.js` (boundaries 23:59:59.999/00:00/09:59:59.999/10:00, both clock changes, `TZ=UTC` and `TZ=America/New_York` child processes, env parsing, poller skip/fit/never-fits/restart, retry and second-phase stop, manual exemption, trigger passed on by `cardLaunch.js`); `quietHoursClockChange.test.js` (repeated/skipped-hour edges, `TZ=UTC` and `TZ=America/New_York`); `quietHoursWiring.test.js` (a custom window reaches runner and launcher through `buildRunnerAndLauncher` with one read; a merge conflict, at 23:30 or at 00:30 local, that does not fit starts no agent, aborts the merge and follows "sync failed", the test waiting on the stand-in runner's start; `startBoardServer` itself hands one object to runner and launcher). |
 
 ## 6. Deploy propagation (pull-on-done, pull-on-timer)
 
@@ -257,6 +258,38 @@ complete an unapproved gated card, whatever an agent talks it into; (3) the
 `X-Board-Actor` header and the reserved-identity list, which catch a future agent
 that gains comment or PATCH rights.
 
+**Joint decision by Claude and Codex.** @DennieSeth, 27 December 2026 (message
+`cmsg_01Wx96Cg8x3mQW7Qe2bbyWvBHcF6a4PqwHzf5KSszLawmk`), asked to remove the
+approval requirement and leave decisions to Claude and Codex. On a gated card
+that is **not** art direction, the gate may be removed this way:
+
+1. The work is finished, and its PR has passed review as usual.
+2. Claude and Codex each write a decision naming the card, the PR number and the
+   full head SHA, and saying whether they agree. Neither may be the session that
+   did the work. Both decisions are kept and attached to the card. **If either
+   disagrees, the flag stays.**
+3. Claude posts one comment on the card that names both decisions, the PR number
+   and the full head SHA, links the message above, and says that @DennieSeth did
+   not approve the card personally.
+4. Just before clearing, Claude checks that both decisions agree and that the
+   PR's head is still that SHA. Claude then clears `requires_approval` under its
+   own name. `approved_by` stays empty.
+5. The card completes only when its PR has merged into `develop`, which the board
+   records itself. Nobody moves it to `done` or `retired` by hand. The code checks
+   that the PR is merged, and that its head branch is the card's when both are
+   recorded, but not that its target is `develop`: that part is held by this rule.
+6. If the head changes after step 4 and before the merge, including by a merge of
+   `develop` into the branch, the flag goes back on at once with a comment saying
+   why. Steps 2 to 4 are then repeated for the new head.
+
+Art direction stays with @DennieSeth. That includes T-0278, T-0279, T-0280 and
+T-0483. Claude and Codex may not stand in for @DennieSeth on it, together or alone, and
+neither may approve any gated card alone.
+
+This guards against mistakes. It does not prove who wrote an approval: the board
+has no login, a session can send any name, and once the flag is off the board does
+not check the two decisions, the head or the PR before a direct move to `done`.
+
 | ID | Invariant | Why it matters | Status |
 |----|-----------|-----------------|--------|
 | AP-1 | A card carries an explicit `requires_approval` boolean. It defaults to `false` everywhere (parser, both stores, create endpoint), so every pre-existing card behaves exactly as it did before. The record fields `approved_by`/`approved_at` default to `null` and are part of the schema in both fs and db mode (migration `0003_add_approval_gate.sql`). | An implicit signal (body prose, `deliverable_type`, agent name) would make "is this card gated?" a guess. It has to be a fact a human sets and a machine reads. Defaulting to off is what makes this change safe to deploy against 200 live cards. | ✅ Covered — `taskParser.test.js` (round-trip, validation), `taskStoreContract.js` (both stores, identical shape), `dbMigrate.test.js`, `httpApi.approval.test.js` §AP-1. |
@@ -264,16 +297,31 @@ that gains comment or PATCH rights.
 | AP-2b | No automated write can move a gated, unapproved card to `done`. `assertRunnerMayApply` is called from `RunOrchestrator._updateAndBroadcast`, the single chokepoint every orchestrator write passes through. | Today no run path writes `done` at all, so this never fires — which is exactly why it belongs at the chokepoint rather than at a call site. A future run path, a reviewer shortcut, or an auto-complete added in good faith inherits the guard instead of having to remember it. | ✅ Covered — `runOrchestrator.approval.test.js` §AP-2b (refuses on a gated card; allows once approved; allows on an ungated card), `approvalGate.test.js` (`assertRunnerMayApply` unit cases). |
 | AP-3 | A **human** `PATCH {status: "done"}` on a gated card is the approval: it succeeds and stamps `approved_by`/`approved_at` in the same write as the status. A non-gated card's `review → done` flip is untouched and records nothing. | The drag-to-Done gesture already exists and is already a human act; forcing a separate "approve" step first would be ceremony. Stamping it in the same write means a card can never be `done` with no recorded approver. | ✅ Covered — `httpApi.approval.test.js` §AP-3. |
 | AP-4 | A **human** comment whose first non-empty line is exactly `APPROVED` or `/approve` (case-insensitive) on a **parked** gated card flips it to `done`, stamps the record, and logs an `APPROVAL RECORDED` confirmation. The marker does nothing on an ungated card, a card that is not parked, or an already-approved card. | Dennie's own framing: "some way to record my approval on review, like a comment". A comment is explicit, attributed and logged, and it carries the reasoning next to the verdict. The "first line, exactly" rule is what keeps *discussion* of approval ("not approved yet", "the sheet says APPROVED in the corner") from acting as one. The not-parked exclusion stops an `APPROVED` from silently completing a card out from under its own live run. | ✅ Covered — `httpApi.approval.test.js` §AP-4 (9 cases incl. every negative), `approvalGate.test.js` §isApprovalMarker. |
-| AP-5 | **An agent can never approve.** An agent-stamped request (`X-Board-Actor: agent`, which `agentCurl.js` sets on everything it forwards) is refused with 409 on `PATCH →done` and on any attempt to clear `requires_approval`, and its `APPROVED` comment is stored as an ordinary comment with no effect. A comment authored under a reserved agent identity (`assembled-board`, `reviewer`, an agent name…) never approves either, whatever the request header says. Nobody — human or agent — may write `approved_by`/`approved_at` directly; that is a 400. | This is the whole point: an agent marking its own work approved is exactly the failure the gate exists to prevent, and removing the gate is the same act as approving through it. The author check is independent of the actor check because the board writes its own comments in-process (the parked notice itself contains the word "APPROVE"). | ✅ Covered — `httpApi.approval.test.js` §AP-5 (6 cases), `agentCurlGrant.test.js` ("stamps `X-Board-Actor: agent`", asserted against a real listening server), `approvalGate.test.js` §actor identity. |
+| AP-5 | **A working agent can never approve.** An agent-stamped request (`X-Board-Actor: agent`, which `agentCurl.js` sets on everything it forwards) is refused with 409 on `PATCH →done` and on any attempt to clear `requires_approval`, and its `APPROVED` comment is stored as an ordinary comment with no effect. A comment authored under a reserved agent identity (`assembled-board`, `reviewer`, an agent name…) never approves either, whatever the request header says. Nobody — human or agent — may write `approved_by`/`approved_at` directly; that is a 400. **Nameless callers (T-0495).** A request with no usable `X-Board-Actor` — header missing, blank, or the literal `unknown` — is treated as nobody, not as the owner. On a gated, unapproved card it is refused with 409 moving the card to `done` or `retired`, and its `APPROVED`/`/approve` comment (even one stating an author) is stored as an ordinary comment. On a gated card it is also refused with 409 clearing `requires_approval`. A known agent is refused with 409 moving a gated, unapproved card to `retired` as well (`retired` satisfies dependents exactly as `done` does). One request that clears the flag *and* moves the card to `done`/`retired` is refused whole with 409 for every caller, `board-ui` included. The refusal names the missing header and how to send it. The owner's page (`board-ui`) is unchanged: `done` and `APPROVED` approve and record the configured owner; `retired` and clearing the flag, each in its own request, work and record no approval. A gated card that is already approved can still be retired. **This guards against mistakes; it does not prove who sent a request** — anyone can type any name into a header. | This is the whole point: an agent marking its own work approved is exactly the failure the gate exists to prevent, and removing the gate is the same act as approving through it. The author check is independent of the actor check because the board writes its own comments in-process (the parked notice itself contains the word "APPROVE"). | ✅ Covered — `httpApi.approval.test.js` §AP-5 (6 cases), `agentCurlGrant.test.js` ("stamps `X-Board-Actor: agent`", asserted against a real listening server), `approvalGate.test.js` §actor identity, `httpApi.namelessApproval.test.js` (nameless, retired and both-at-once cases). |
 | AP-6 | While a gated card is parked, its dependents stay blocked; the approval — by either route — unblocks them. Nothing in `dependencyGuard` changed. | This is the invariant the whole mechanism exists to produce, and the one T-0239/T-0243 violated. Asserting it end-to-end (rather than trusting that `done` implies unblocked) is what makes the two halves provably connected. | ✅ Covered — `httpApi.approval.test.js` §AP-6 (dependent blocked while parked and unblocked after, for both approval routes; still blocked after an agent tries both). |
-| AP-7 | A planner run may **add** `requires_approval` to a card — flagging a direction card is spec work — but may never write, alter or erase an approval record. Enforced twice: `checkPlannerDiffGuard` fails the run in fs mode, and `plannerFileView`'s `MUTABLE_FIELDS` allowlist (whose `diffPlannerFileView` runs that same guard) fails it in db mode. | The planner is the one agent that legitimately rewrites card frontmatter wholesale, so it is the one agent that could forge an approval as a side effect of ordinary work. Treated exactly like the existing "planner never touches status" rule. | ✅ Covered — `plannerDiffGuard.test.js` (forge, erase, and the legitimate add), `plannerFileView.test.js` (db-mode add applied, db-mode forge rejected). |
+| AP-7 | A planner run may **add** `requires_approval` to a card — flagging a direction card is spec work — but may never write, alter or erase an approval record, and may never **remove** the gate from an existing card (`requires_approval` going true → false, or the field deleted from a card that had it — T-0495; removing the gate is the same act as approving through it). Adding it to a new or existing card stays allowed, and so do edits to a gated card's other fields. Like AP-5 this guards against mistakes and does not prove who made the change. Enforced twice: `checkPlannerDiffGuard` fails the run in fs mode, and `plannerFileView`'s `MUTABLE_FIELDS` allowlist (whose `diffPlannerFileView` runs that same guard) fails it in db mode. | The planner is the one agent that legitimately rewrites card frontmatter wholesale, so it is the one agent that could forge an approval as a side effect of ordinary work. Treated exactly like the existing "planner never touches status" rule. | ✅ Covered — `plannerDiffGuard.test.js` (forge, erase, and the legitimate add), `plannerFileView.test.js` (db-mode add applied, db-mode forge rejected, db-mode gate removal rejected with nothing written). |
 | AP-8 | An approval-by-comment fires the same terminal-status side effects a drag to Done does — artifact-cache purge and the `origin/develop` deploy pull. | Two routes to `done` that do *different* amounts of follow-through is precisely the shape of divergence that produced PULL-1, where one mode silently stopped deploying. Both routes now go through one `applyTerminalStatusEffects`. | ✅ Covered — `httpApi.approval.test.js` ("triggers the same deploy pull…", and not for an ordinary comment). |
 | AP-9 | Cards already `done` before this gate existed are **not** retroactively re-parked. | A migration that reopened settled cards would rewrite history the board has already acted on, and would unblock/reblock downstream work with no human in the loop. The one card this actually matters for (T-0239's synthetic sheet) was already superseded by T-0257 through the normal card flow, which is the right mechanism: a new card carrying the gate, not a retro-edit of an old one. | ✅ By construction — the migration defaults every existing row to `requires_approval = 0`; no code path re-parks a `done` card. |
 | AP-10 | A card's approval verdict has exactly one authoritative *read* path: `approvalVerdict(task)` in `approvalGate.js`, exposed as `GET /api/tasks/:id/approval`. It resolves `requires_approval`/`approved_by`/`approved_at` off the board record only. It is a pure read with no path to set `approved_by`/`approved_at` — it can forward an existing human stamp, never mint one. `ASSET_PROVENANCE.md`'s prose is a second, existing consumer of that same verdict (the `assets` package's own pytest gates check it directly, offline, outside board reach) — it is kept truthful by a write-through (`approvalProvenanceSync.js`'s `refreshApprovalProvenanceFile`) that forwards the same already-recorded human stamp into the one row `findApprovalDrift` flags as stale, and never mints an approval either. | T-0257 was approved on the board 2026-08-30 while `ASSET_PROVENANCE.md`'s row for its concept sheet still read "Not yet approved" — a second, hand-maintained mirror of the same verdict that nothing kept in sync, blocking T-0243/T-0244/T-0245/T-0246 for days on a decision already made (PR #307 fixed that one row by hand; `docs/decision-log.md` DL-27 records the class fix, the Option A vs Option B trade, and the run-4 addendum explaining why a narrow write-through was added on top of Option A). | ✅ Covered — `approvalGate.test.js` (`approvalVerdict`, incl. the T-0257/T-0243 drift scenario reproduced and resolved), `httpApi.approval.test.js` §AP-10 (end-to-end over the real endpoint, incl. the 404 and agent-cannot-approve cases), `approvalProvenanceSync.test.js` + `httpApi.approvalProvenanceNotice.test.js` (write-through, incl. the exact stale-row scenario, both approval routes, and the never-mints-an-approval guard). |
 
-**The general pattern for direction cards.** Every future concept-art,
-style-direction or reference-producing card sets `requires_approval: true` at
-authoring time. The card's Acceptance must describe *producing and parking* —
+**The general pattern for art-direction cards.** A card is an *art-direction
+card* if its real deliverable is one of these:
+
+- a direction that other work is made from: concept art, a style or palette
+  sheet, a reference sheet or set, or a chosen visual or audio direction;
+- a finished asset set that a person must check against its approved concept.
+
+These are the two human gates in `docs/design/13-asset-pipeline.md`, and
+@DennieSeth holds both. Every new card of the first kind sets
+`requires_approval: true` at authoring time. A card of the second kind carries
+the flag only if it already asks for it or @DennieSeth wants it. No other new
+card sets it.
+
+**Known gap:** no rule flags finished asset sets, so without the flag such a card
+completes when its PR merges, although `docs/design/13-asset-pipeline.md` says a
+person accepts every set. Whether to close this is @DennieSeth's choice.
+
+The card's Acceptance must describe *producing and parking* —
 never "get it approved", which is not a criterion an agent can satisfy and is
 what made T-0233 unsatisfiable across five attempts. T-0257 (the real Signal
 Tower prop concept sheet gating T-0243–T-0246) is the first card to carry it.
@@ -407,6 +455,142 @@ comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and 
 
 ---
 
+## 13. Plain push only (T-0488, T-0498)
+
+Standing owner rule: **no force pushes.** The board's `gitOps.push` has no `force` option and no
+caller passes one. When a branch that is already on origin was rewritten locally (amend, rebase)
+or moved on origin during the run, the push is refused rather than forced, the card is blocked
+with a note, and nothing is lost: the local branch and its worktree stay as they are.
+
+| ID | Invariant | Why it matters | Status |
+|----|-----------|-----------------|--------|
+| PUSH-1 | The board never forces a push: `push` has no `force` option, no caller passes one, and no push the runner makes carries `--force`, `--force-with-lease`, `-f` or a `+` refspec. Agents are told, in the continued-work prompt, to add new commits and never amend, rebase or force-push a branch that is on origin. | A force push silently overwrites published history, including other people's commits. | ✅ Covered — `plainPushOnly.test.js`: "no force push is left (PUSH-1)", "agents are told (PUSH-1)". |
+| PUSH-2 | A continued branch that only gained commits is pushed plainly; the old remote head is an ancestor of the new one. | The normal path must keep working without any force. | ✅ Covered — `plainPushOnly.test.js`: "a continued branch that only gained commits (PUSH-2)". |
+| PUSH-3 | A rewritten branch is not pushed. The card goes to `blocked` with a note naming the branch, the remote SHA, the local SHA and the worktree, saying that published history was rewritten and that the board does not force. "Rewritten" is said only when origin's head was once a tip of the local branch and the branch no longer contains it; when origin's head is an ancestor of (or equal to) the local head, the rejection had another cause (protected-branch rule, server hook) and git's own message is passed through unchanged (T-0499). | A human must decide how to reconcile; the board must not guess. | ✅ Covered — `plainPushOnly.test.js`: "a rewritten branch stops with a clear reason (PUSH-3)", "RunOrchestrator._handlePass pushes plainly"; `pushFailureReasons.test.js`: "a rejection for another reason is passed through", "\"rewritten\" and \"moved\" appear only when true". |
+| PUSH-4 | A branch that moved on origin during the run is not pushed and nothing is overwritten; the note says origin has commits the run does not have, and only when origin holds a commit the local branch does not contain (T-0499). | Someone else's pushed work must never be discarded. | ✅ Covered — `plainPushOnly.test.js`: "a branch that moved on origin stops the same way (PUSH-4)"; `pushFailureReasons.test.js`: "\"rewritten\" and \"moved\" appear only when true". |
+| PUSH-5 | When a push is refused, the local branch and its worktree stay as they are and the note says where they are. | Unpushed work must not be lost. | ✅ Covered — `plainPushOnly.test.js`: "leaves the local branch and its worktree as they were, and says where they are (PUSH-5)". |
+| PUSH-6 | Edge cases follow the same rule: an unreachable origin is reported as a network failure, not as rewritten history, and the note leaves the outcome open: it says origin could not be reached and that it is unknown whether the push arrived, never that nothing was pushed or origin is unchanged (the board cannot know; T-0499). A rejected push whose follow-up fetch cannot reach origin keeps the rejection text and claims no remote head; a rejection with no branch on origin passes git's message through; a remote branch deleted after a merge is created again; a remote head equal to the local head succeeds and does nothing; a later push after develop is merged into the branch is plain when only added and refused when rewritten. A new branch still pushes, including on the second attempt of its first run. | The refusal must only fire for the cases it names. | ✅ Covered — `plainPushOnly.test.js`: "edge cases (PUSH-6)", `pushFailureReasons.test.js`: "a network failure leaves the outcome open", `plainPushOnly.test.js`: "a new branch on the second attempt of the first run". |
+| PUSH-7 | The push that keeps work after a run without a PASS follows the same rule and never changes the outcome of the run: it never throws and never forces. | Preserving work must not mask or alter the run's verdict. | ✅ Covered — `plainPushOnly.test.js`: "the preservation push after a non-PASS outcome never throws and never forces". |
+
+---
+
+## 16. Who a card event names (T-0507)
+
+Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
+(create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
+sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing or blank header,
+`unknown`, several names in one header, and the board's own `system` and `importer` (any case)
+are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
+The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
+provenance notice update) stay `system`; an imported card is `importer`, which only the board
+writes, so prompts and the run log count it as the board's and say the card was imported. Old rows are not changed. T-0449 reads the editor of an
+Acceptance edit from these rows.
+
+**The name is self-reported.** Anyone who can reach the board can send any name, so it proves
+nothing, is no evidence of an approval, and is not used for any decision. The approval gate reads
+`X-Board-Actor` independently through `actorFromHeaders`. The recorded `card_events.actor` value
+is self-reported and is never used as evidence of identity or approval. A sent name that contains
+the configured operator's name (letters and digits only, any case) is stored with
+` (self-reported)` after it, once, within the 100 characters. Agents' prompts show the name as
+short plain text, labelled self-reported and not verified; the run log's `editorSource` says
+`self-reported`, `board` or `none`.
+
+Nothing else reads the recorded name; these give the same results as before and their existing
+tests pass unchanged:
+
+- approval gate: `approvalGate.test.js`, `httpApi.approval.test.js`,
+  `httpApi.namelessApproval.test.js`, `runOrchestrator.approval.test.js`
+- rescope rule: the acceptance-freeze and rescope suites (`test/runner/acceptance*.test.js`)
+- `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
+- comment authors: `httpApi.comments.test.js`
+- `uploaded_by`: `httpApi.attachments.test.js`
+
+---
+
+## 14. Reviewer board-suite worker limit (T-0509)
+
+The reviewer's full run of the board suite is `cd tools/board && npx vitest run --maxWorkers=4 && npx eslint .`
+(`BOARD_SUITE_MAX_WORKERS` in `verifyRouter.js`).
+
+**Why.** Vitest starts one worker fewer than there are threads (19 on the dev PC). When another
+program needs the processor, tests that wait or have a time limit fail, a different set each time and
+in files the card did not touch. Measured from run logs, 24-28 December 2026:
+
+| PC | Workers | Full runs | Time | Result |
+|---|---|---|---|---|
+| Quiet | 19 | 50 | 15-20 s | 46 passed; the other four failed while cards were being worked on |
+| Busy, 28 Dec 14:00-14:36 | 19 | 7 | 36-50 s | none passed, 1-7 failed tests each |
+| Busy, same minutes | 4 | 1 | 77 s | all 4,907 passed |
+
+Four is the only limited value measured under load, so it is the start value. A higher one may replace
+it only with new measurements.
+
+**Cost.** About 77 s instead of about 40 s under load; slower than 15-20 s on a quiet PC (see the
+measurements below). Once per review. A wrong FAIL costs a whole attempt. The reviewer is told to give
+the command a ten-minute limit.
+
+**Not a way to hide failures.** The limit must not be used to hide a test that fails for another reason.
+It is the whole suite: no filter, no excluded test, no retry, no changed time limit. A test that fails
+in the limited run is named in the verdict, and the run is not repeated with other settings until green.
+The cross-check still accepts any `npx vitest` form as the suite and still turns a PASS into a FAIL
+when the run did not succeed. CI keeps its own command and worker count and is the last word on the
+final head.
+
+### Measurements (this card)
+
+Six full runs of `npx vitest run` in `tools/board`, one after the other, nothing else started
+(2026-12-28, 22:11-22:15, quiet PC, 242 files, 5,062 tests). Durations are Vitest's own.
+
+| Run | Workers | Time | Result |
+|---|---|---|---|
+| 1 | 4 | 40.64 s | 5,062 passed |
+| 2 | default (19) | 17.64 s | 5,062 passed |
+| 3 | 4 | 40.99 s | 5,062 passed |
+| 4 | default (19) | 18.30 s | 5,062 passed |
+| 5 | 4 | 42.34 s | 5,062 passed |
+| 6 | default (19) | 19.18 s | 5,062 passed |
+
+All three runs with four workers passed. On a quiet PC four workers cost about 41 s against about 18 s
+(roughly 2.3 times as long).
+
+---
+
+## 15. The reviewer tests the branch together with current develop (T-0508)
+
+Order of a run attempt: the implementer commits, then the run fetches (stopped after 60 seconds)
+and merges one `origin/develop` commit, worked out once after the fetch, into the card's worktree
+with a normal merge (nothing is pushed), then the changed files are listed, then the reviewer
+starts. A PASS covers the branch with the develop commit named in the reviewer's prompt. A skipped
+merge, a later develop and the final steps can still change the code, so the final head needs green
+CI. If the combination is red, that is an ordinary FAIL and the normal retry follows in the same run.
+
+- The card's own changes are measured against `origin/develop` (file list, the reviewer's prompt
+  and the verdict cross-check), never the local `develop`, which may be older. The prompt names the
+  base and the merged commit and says that changes from develop are not the card's work. The local
+  `develop` is never moved during a run. With no `origin/develop` ref, everything is as before.
+- **A fresh card starts from `origin/develop`** (without an upstream) when that ref exists, else
+  from the local `develop`. A commit that exists only on the local `develop` is never the card's work.
+- A conflict, a failed fetch or uncommitted changes in the worktree do not stop the review: the
+  merge is skipped or aborted (the worktree is as before), the run log says why, and the review
+  goes on. After an abort the run checks the state itself (same head, no `MERGE_HEAD`, nothing
+  uncommitted); if it is not so, **the card is blocked** with the worktree and what to do there
+  (`git merge --abort`, or `git reset --hard <head>`), and no reviewer starts. After a PASS,
+  `_syncBranchWithDevelop` resolves a conflict as it always did. A branch already level with develop
+  gets no merge commit. A card with no changes of its own is still blocked. A cancel at any point
+  of the step waits for it, leaves no merge in progress and starts no reviewer. A failing log entry
+  never changes the result of the merge.
+- **When develop moves during the review**, the run does not start over: the step after the PASS
+  brings the newer develop in, and the card gets one comment naming the head the reviewer tested,
+  the pushed head and the develop commit that was merged. The comment gives the true reason (develop
+  moved during the review, or the reviewer tested without develop because the early merge was
+  skipped, and why) and says that the reviewer has not tested this combination and CI must be green
+  for it (no comment when only `tools/board/approval-ledger.json` came in). The card still goes to `review`.
+- **CI on the final head stays the last word.** The orchestrator runs no tests itself.
+
+Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |
@@ -423,6 +607,7 @@ comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and 
 | Human direction approval | AP-9 | — | AP-1..AP-8 (new mechanism) | — |
 | Unsatisfiable acceptance criteria (§11) | — | — | UAC-1..UAC-6 (new mechanism) | — |
 | Experiment-round cap (§12) | — | — | RND-1..RND-5 (new mechanism) | — |
+| Plain push only (§13) | PUSH-1..PUSH-7 | — | — | — |
 
 **Deferred, not silently dropped:** LC-7 (no guard against a manual card edit
 racing an active orchestrator run) is a real, confirmed gap found while

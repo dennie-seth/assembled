@@ -171,6 +171,34 @@ export function isAgentActor(value) {
 }
 
 /**
+ * T-0495 (AP-5): is this actor *no name at all*? A missing header, a blank one and the literal
+ * `unknown` (what `actorFromHeaders` substitutes for either) all mean the caller did not say
+ * who it is. Such a caller used to be resolved to the configured owner and so could approve a
+ * card in the owner's name. `board-ui` is not nameless: the owner's own page sends it.
+ *
+ * A guard against mistakes, not proof of identity -- anyone can type a name into a header.
+ */
+export function isNamelessActor(value) {
+  if (typeof value !== "string") return true;
+  // Node joins repeated headers with a comma, so two blank headers arrive as ", ". Split, drop
+  // blank parts and `unknown`; if nothing is left there is no name. Agent names and several
+  // names still count as names here (isAgentActor refuses those separately).
+  return !value
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part.length > 0 && part !== UNKNOWN_ACTOR);
+}
+
+/** The 409 text for a nameless refusal: says which header is missing and how to send it. */
+export function namelessActorMessage(taskId, what) {
+  return (
+    `Cannot ${what} on ${taskId}: the request carries no X-Board-Actor header (missing, blank or "unknown"), ` +
+    `so nobody is named as taking this decision. Send the header with your name, e.g. ` +
+    `-H "X-Board-Actor: <your name>" (the board page sends "board-ui").`
+  );
+}
+
+/**
  * The identity to record for a human-originated request. A transport placeholder
  * (`board-ui`, `unknown`) resolves to the configured operator -- "board-ui approved this" is
  * no more useful than "Anonymous approved this". An actor that names someone specific is kept
@@ -211,6 +239,53 @@ export function actorFromHeaders(headers = {}) {
   const value = Array.isArray(raw) ? raw[0] : raw;
   const trimmed = typeof value === "string" ? value.trim() : "";
   return trimmed.length > 0 ? trimmed : UNKNOWN_ACTOR;
+}
+
+/** Longest name written to `card_events.actor`. */
+export const RECORDED_ACTOR_MAX_LENGTH = 100;
+/** Names the board uses for itself; a request that sends one is recorded as `unknown`. */
+const BOARD_OWN_ACTOR_NAMES = Object.freeze(new Set(["system", "importer"]));
+
+/**
+ * T-0507: the name written to `card_events.actor` for a request. Self-reported -- anyone who
+ * can reach the board can send any name -- so it only helps to follow what happened. It is never
+ * an input to a decision and never resolves to the configured operator.
+ *
+ * One usable name, trimmed and otherwise as sent, cut to 100 characters. A missing or blank
+ * header, `unknown`, several names, and the board's own `system`/`importer` (any case) are all
+ * recorded as `unknown`: a request must not pass for the board itself. The check runs on the
+ * stored (cut, trimmed) name. A name containing the configured operator's (letters and digits,
+ * any case) is stored with " (self-reported)" after it, once; that is decided on the full sent
+ * name, and the cut leaves room for the mark. Never read by the approval gate.
+ */
+export function recordedActorFromHeaders(headers = {}, env = process.env) {
+  const raw = headers[ACTOR_HEADER];
+  const joined = Array.isArray(raw) ? raw.join(",") : raw;
+  if (typeof joined !== "string") return UNKNOWN_ACTOR;
+  const parts = joined.split(",").map((part) => part.trim());
+  if (parts.length !== 1) return UNKNOWN_ACTOR;
+  const [full] = parts;
+  const operator = alnumFold(humanActorFromEnv(env));
+  const marked = operator.length > 0 && alnumFold(full).includes(operator);
+  const room = marked ? RECORDED_ACTOR_MAX_LENGTH - SELF_REPORTED_MARK.length : RECORDED_ACTOR_MAX_LENGTH;
+  // Strip trailing marks before the cut and again after it: the cut can end right behind one.
+  const name = marked ? stripTrailingMarks(stripTrailingMarks(full).slice(0, room).trim()) : full.slice(0, room).trim();
+  const lower = name.toLowerCase();
+  if (name.length === 0 || lower === UNKNOWN_ACTOR || BOARD_OWN_ACTOR_NAMES.has(lower)) return UNKNOWN_ACTOR;
+  return marked ? name + SELF_REPORTED_MARK : name;
+}
+
+const SELF_REPORTED_MARK = " (self-reported)";
+
+function stripTrailingMarks(text) {
+  let out = text;
+  while (out.endsWith(SELF_REPORTED_MARK)) out = out.slice(0, -SELF_REPORTED_MARK.length).trimEnd();
+  return out;
+}
+
+/** Letters and digits only, case folded. */
+function alnumFold(text) {
+  return String(text).replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
 }
 
 /**

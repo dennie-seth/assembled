@@ -5,7 +5,9 @@
  * API directly). Run natively here, this has full git and API access, so it can implement every
  * vetting rule for real instead of coin-flipping on a browser-JS fallback.
  *
- *   node tools/board/ops/vetAndReady.js            # dry run (default): writes nothing
+ *   node tools/board/ops/vetAndReady.js            # dry run (default): changes no card. It still runs
+ *                                                   # `git fetch --prune origin`, which updates and prunes
+ *                                                   # this checkout's remote-tracking refs
  *   node tools/board/ops/vetAndReady.js --apply     # PATCHes status: ready on the readied cards
  *
  * It only ever writes `status: "ready"` on vetted cards -- never launches a run, never merges,
@@ -121,6 +123,74 @@ export function makeGitLogGrep({ repoRoot, baseBranch, execFileFn }) {
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
+  };
+}
+
+/**
+ * T-0487: the full messages (subject + body) of base-branch commits whose message matches the card
+ * id, so `classifyCommitForCard` can tell the card's own work from a bare mention. The `--grep`
+ * is a loose prefilter (`T-0480` also hits `T-04801`); the whole-id decision is the library's.
+ */
+export function makeGitCommitMessages({ repoRoot, baseBranch, execFileFn }) {
+  return async function gitCommitMessages(id) {
+    const { stdout } = await execFileFn("git", [
+      "-C", repoRoot, "log", baseBranch, "-i", `--grep=${id}`, "--format=%s%x1f%b%x1e"
+    ]);
+    return String(stdout)
+      .split("\x1e")
+      .map((record) => record.replace(/^\n/, ""))
+      .filter((record) => record.trim())
+      .map((record) => {
+        const [subject, body = ""] = record.split("\x1f");
+        return { subject: subject.trim(), body: body.trim() };
+      });
+  };
+}
+
+/**
+ * T-0487: `absent` | `merged` | `unmerged` for one branch on `origin` relative to the base branch.
+ * Refreshes the remote-tracking refs once per run (`git fetch --prune origin`) so a branch pushed
+ * since the last fetch is seen and a deleted one is not. Any git failure throws, which the library
+ * turns into a skip-as-uncertain.
+ */
+export const FETCH_TIMEOUT_MS = 60000;
+
+export function makeGitBranchState({ repoRoot, baseBranch, execFileFn }) {
+  let listing;
+  async function load() {
+    try {
+      await execFileFn("git", ["-C", repoRoot, "fetch", "--prune", "origin"], {
+        timeout: FETCH_TIMEOUT_MS,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+      });
+    } catch (err) {
+      if (err && (err.killed || err.code === "ETIMEDOUT" || err.signal === "SIGTERM")) {
+        throw new Error(`git fetch timed out after ${FETCH_TIMEOUT_MS / 1000} s`);
+      }
+      throw err;
+    }
+    const { stdout } = await execFileFn("git", [
+      "-C", repoRoot, "for-each-ref", "--format=%(objectname) %(refname)", "refs/remotes/origin"
+    ]);
+    const skip = new Set([baseBranch, "main", "HEAD"]);
+    const map = new Map();
+    for (const line of String(stdout).split("\n")) {
+      const m = /^(\S+) refs\/remotes\/origin\/(.+)$/.exec(line.trim());
+      if (m && !skip.has(m[2])) map.set(m[2], m[1]);
+    }
+    return map;
+  }
+  return async function gitBranchState(branch) {
+    listing ??= load();
+    const sha = (await listing).get(branch);
+    if (!sha) return "absent";
+    try {
+      await execFileFn("git", ["-C", repoRoot, "merge-base", "--is-ancestor", sha, baseBranch]);
+      return "merged";
+    } catch (err) {
+      if (err && err.code === 1) return "unmerged";
+      throw err;
+    }
   };
 }
 
@@ -307,7 +377,9 @@ export async function runVetAndReady({
 
   const poller = await fetchPollerState({ baseUrl: config.baseUrl, fetchImpl });
   const gitLogGrep = makeGitLogGrep({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
-  const result = await vetAndReady({ tasks, gitLogGrep, cap: config.cap });
+  const gitCommitMessages = makeGitCommitMessages({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
+  const gitBranchState = makeGitBranchState({ repoRoot: config.repoRoot, baseBranch: config.baseBranch, execFileFn });
+  const result = await vetAndReady({ tasks, gitLogGrep, gitCommitMessages, gitBranchState, cap: config.cap });
 
   let appliedSummary;
   let writeRefused = false;
@@ -316,7 +388,7 @@ export async function runVetAndReady({
     appliedSummary = applied.summary;
     writeRefused = applied.writeRefused;
   } else {
-    appliedSummary = "Dry run (default) -- nothing was written. Pass --apply to PATCH status: ready on the readied cards above.";
+    appliedSummary = "Dry run (default) -- no card was changed. Pass --apply to PATCH status: ready on the readied cards above.";
   }
 
   const report = formatReport({ result, poller, timestamp, appliedSummary });
