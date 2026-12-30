@@ -261,6 +261,108 @@ describe("copyBoardNodeModules — missing or empty source, odd worktrees", () =
   });
 });
 
+describe("copyBoardNodeModules — the source itself must be a real folder", () => {
+  async function nothingLeft() {
+    expect(await exists(dest)).toBe(false);
+    expect(await exists(stagingDir)).toBe(false);
+  }
+
+  it("throws and leaves nothing when the live node_modules is a relative link", async () => {
+    const real = path.join(repoRoot, "tools", "board", "real-nm");
+    await fs.rename(src, real);
+    await fs.symlink("real-nm", src);
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow(/link/i);
+    await nothingLeft();
+  });
+
+  it("throws and leaves nothing when the live node_modules is an absolute link", async () => {
+    const real = path.join(tmpDir, "real-nm");
+    await fs.rename(src, real);
+    await fs.symlink(real, src);
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow(/link/i);
+    await nothingLeft();
+  });
+
+  it("throws when the copy step leaves a link where the staged folder should be", async () => {
+    const cpFn = vi.fn(async (from, to) => {
+      await fs.symlink(from, to);
+    });
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger, cpFn })).rejects.toThrow(/real directory|link/i);
+    await nothingLeft();
+  });
+
+  it("throws, rather than warning, on an error other than ENOENT/ENOTDIR (EACCES)", async () => {
+    if (typeof process.getuid === "function" && process.getuid() === 0) return; // root ignores modes
+    await fs.chmod(src, 0o000);
+    try {
+      await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow(/EACCES/);
+      expect(logger.warn).not.toHaveBeenCalled();
+      await nothingLeft();
+    } finally {
+      await fs.chmod(src, 0o755);
+    }
+  });
+
+  it("treats ENOTDIR (source is a plain file) as missing: warns, creates nothing", async () => {
+    await fs.rm(src, { recursive: true });
+    await fs.writeFile(src, "not a folder");
+
+    await copyBoardNodeModules({ worktreeDir, repoRoot, logger });
+
+    await nothingLeft();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(src));
+  });
+});
+
+describe("copyBoardNodeModules — links are judged by where they really end", () => {
+  async function nothingLeft() {
+    expect(await exists(dest)).toBe(false);
+    expect(await exists(stagingDir)).toBe(false);
+  }
+
+  it("fails on pkg/up -> .. with escape -> pkg/up/../package.json", async () => {
+    await fs.writeFile(path.join(repoRoot, "tools", "board", "package.json"), "{}");
+    await fs.symlink("..", path.join(src, "pkg", "up"));
+    await fs.symlink("pkg/up/../package.json", path.join(src, "escape"));
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow();
+    await nothingLeft();
+  });
+
+  it("fails on a broken link", async () => {
+    await fs.symlink("../pkg/missing.js", path.join(src, ".bin", "broken"));
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow();
+    await nothingLeft();
+  });
+
+  it("fails on two links that point at each other", async () => {
+    await fs.symlink("b", path.join(src, "a"));
+    await fs.symlink("a", path.join(src, "b"));
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow();
+    await nothingLeft();
+  });
+
+  it("fails on an absolute link, also one into the staging folder", async () => {
+    await fs.symlink(path.join(stagingDir, "node_modules", "pkg"), path.join(src, ".bin", "abs"));
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow(/absolute/i);
+    await nothingLeft();
+  });
+
+  it("fails after the move for a relative link that goes through the name .node_modules-copy, leaving nothing", async () => {
+    // inside the staged folder this resolves to staged/pkg; after the move the name leads nowhere
+    await fs.symlink("../../.node_modules-copy/node_modules/pkg", path.join(src, "sneaky"));
+
+    await expect(copyBoardNodeModules({ worktreeDir, repoRoot, logger })).rejects.toThrow();
+    await nothingLeft();
+  });
+});
+
 describe("copyBoardNodeModules — with a real git repository", () => {
   let repo;
   let wt;
