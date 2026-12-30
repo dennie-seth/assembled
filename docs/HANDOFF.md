@@ -58,7 +58,7 @@ Condensed. Full reasoning is in the docs.
 | D-6 | **One live session per identity**, enforced by lease + heartbeat. New session evicts old. | `09` §3, INV-11 |
 | D-7 | **Rarity = hard instance-count cap**, not drop probability. Common `k_c·P`, rare `k_r·P`, unique fixed absolute. | `07` §2 |
 | D-8 | **Quit == death** for items — they scatter. Economy never drains. Supply shrinks via landing probability on bleed. | `07` §4 |
-| D-9 | **Four wall-clocks:** held bleed 60–90 min, world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
+| D-9 | **Four wall-clocks:** held bleed 60–75 min (DL-20), world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
 | D-10 | **Unlocks are per-`(variant_id, tag)`** and they decay. Vocabulary tiers are the only thing that never expires. | `01` §7, `10` §3 |
 | D-11 | **Vocabulary is tiered** — composition gated, comprehension never. Unique tier = broadcast petition. | `02` §5–6 |
 | D-12 | Rating requires **proof-of-play**; slows held bleed only, never collapse. | `02` §7 |

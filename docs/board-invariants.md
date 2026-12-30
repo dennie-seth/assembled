@@ -125,7 +125,7 @@ db mode — flows through before touching rendered state.
 | RUN-3 | The Run affordance must reflect actual readiness: a card whose own dependencies are unmet (DOT-1 shows 🔴) cannot be started via Run, matching LC-4's guard on manual `PATCH →in-progress`. | Same rule as LC-5 above — listed here too since "Run gating" was called out as its own area. The client doesn't hide the Run button based on the dependency dot (`boardView.js`'s Run button is gated only on `task.status === "ready"`), so the server-side check is the only enforcement point. | ❌ **Was NOT covered, and the code violated it.** Fixed in this PR (see LC-5). |
 | RUN-4 | Every automated card launch goes through the same guarded path as the Run button. `cardLaunch.js`'s `launchCardRun` is the single implementation of that path (runnable status, the `dispatch` sentinel, the already-running check, `assertCanMoveToInProgress`, then `orchestrator.runCard` with its acceptance/capability preflights); `POST .../run` and the auto-launch poller both call it. | RUN-3 above was a guard that existed on one entry point and not another. A second automated entry point (the poller) re-deriving those guards is the same failure waiting to recur -- so there is one function, not two agreeing implementations. | ✅ Covered — `cardLaunch.test.js` (each guard refuses with the endpoint's own status code; a card with an unmet dependency or a cycle never reaches `runCard`), `httpApi.test.js` (unchanged endpoint behaviour through the extracted path) and `autoLaunchPoller.test.js` ("does NOT start a card with an unmet dependency even if selection mistakenly offers it"). |
 | RUN-5 | The auto-launch poller (`autoLaunchPoller.js`, `AUTO_LAUNCH_ENABLED`, **default OFF**; `AUTO_LAUNCH_INTERVAL_MS`, default 5 hours — one tick per Anthropic usage window) starts at most **one** card per tick, and only when: usage telemetry reports a utilization strictly below `AUTO_LAUNCH_USAGE_MAX`; `orchestrator.hasActiveRuns()` is false **and** no card sits at `in-progress`/`validation`; and the card's status is exactly `ready` with every `depends_on` at `done`/`retired`. Any uncertainty — unreadable telemetry, an unreadable store, a refused launch — skips the tick. | An unattended loop that starts real agent runs has to fail toward doing nothing. A skipped tick costs one interval; a wrongly-launched card burns usage, may collide with a live run, and can start work whose dependencies aren't resolved. The idle gate deliberately uses two independent signals because the in-process orchestrator alone cannot see a run stranded by a previous board process. | ✅ Covered — `autoLaunchPoller.test.js` (enabled/disabled, over-threshold skip, rejected-status skip, undetermined-usage skip, unreadable-telemetry skip, orchestrator-busy skip, in-progress/validation skip, unreadable-store skip, no-eligible skip, priority selection with numeric-id tie-break, one launch per tick, refusal is not routed around, start/stop wiring, tick-failure isolation), `usageWindow.test.js` (status→utilization mapping, elapsed-window reset, tail reads, malformed/zero-byte logs) and `boardServer.test.js` "auto-launch poller wiring" (construction, OFF by default, `close()` stops it, enabled-end-to-end tick skips on a fresh board). |
-| RUN-6 | **Quiet hours (T-0485).** No automatic agent work starts, retries or continues between 00:00 and 10:00 Europe/Budapest (`BOARD_QUIET_HOURS`, default `00:00-10:00`, `off` disables, a malformed value falls back to the default and never to "no quiet hours"). `quietHours.js` is the single decision, using `Intl` with the Budapest zone (not a fixed offset, not the host zone). (a) The auto-launch poller launches nothing and reads no usage data inside the window, and skips any card whose first attempt (its agent's implementer budget plus the reviewer budget, from `resolvePhaseTimeoutMs`) cannot end before the next quiet start; a card that never fits is never started automatically. (b) Before **every** phase of an automatically launched run, including a retry, the orchestrator checks that the phase budget ends strictly before the next quiet start (a budget ending exactly at the start does not fit: work ends before midnight, not at it); if not it stops between phases, keeps and pushes committed work, returns the card to `ready` with a note naming the reason and resume time, and records no FAIL, round or escalation. The stop is the `quiet_stop` transition in `lifecycle.js`. A merge-conflict phase that does not fit follows the existing "sync failed" path. Push and PR creation start no agent and still complete. (c) A run launched with the manual trigger (Run button) is exempt: never refused or stopped, one log line says it is running in quiet hours. Out of scope: stopping a phase already running, the systemd timers (the 01:00 vet-and-ready job stays). | The laptop is audible at night. The poller started 15 runs between 00:00 and 10:00 on 2026-12-27, and an evening run can otherwise retry for hours (phase budgets are 40/90/240 min). A gate on launch alone leaves the retry loop and later phases open. | ✅ Covered — `quietHours.test.js` (boundaries 23:59:59.999/00:00/09:59:59.999/10:00, both clock changes, `TZ=UTC` and `TZ=America/New_York` child processes, env parsing, poller skip/fit/never-fits/restart, retry and second-phase stop, manual exemption, trigger passed on by `cardLaunch.js`). |
+| RUN-6 | **Quiet hours (T-0485).** No automatic agent work starts, retries or continues between 00:00 and 10:00 Europe/Budapest (`BOARD_QUIET_HOURS`, default `00:00-10:00`, `off` disables, a malformed value falls back to the default and never to "no quiet hours"). `quietHours.js` is the single decision, using `Intl` with the Budapest zone (not a fixed offset, not the host zone). A custom window edge at a clock change resolves by one rule (T-0500): a **start** in the repeated October hour means its **first** occurrence, an **end** in it means its **second**; an edge (start or end) in the hour skipped in March means the moment the clock jumps (01:00Z). A window left empty by that (end not after start, such as `02:10-02:50` on the skipped-hour day) does not exist on that day, and windows that overlap or touch count as one period, so a reported end is a moment at which work may really resume. The runner and the auto-launch poller are built together by `boardServer.js`'s `buildRunnerAndLauncher` from one read of `BOARD_QUIET_HOURS`. (a) The auto-launch poller launches nothing and reads no usage data inside the window, and skips any card whose first attempt (its agent's implementer budget plus the reviewer budget, from `resolvePhaseTimeoutMs`) cannot end before the next quiet start; a card that never fits is never started automatically. (b) Before **every** phase of an automatically launched run, including a retry, the orchestrator checks that the phase budget ends strictly before the next quiet start (a budget ending exactly at the start does not fit: work ends before midnight, not at it); if not it stops between phases, keeps and pushes committed work, returns the card to `ready` with a note naming the reason and resume time, and records no FAIL, round or escalation. The stop is the `quiet_stop` transition in `lifecycle.js`. A merge-conflict phase that does not fit follows the existing "sync failed" path. Push and PR creation start no agent and still complete. (c) A run launched with the manual trigger (Run button) is exempt: never refused or stopped, one log line says it is running in quiet hours. Out of scope: stopping a phase already running, the systemd timers (the 01:00 vet-and-ready job stays). | The laptop is audible at night. The poller started 15 runs between 00:00 and 10:00 on 2026-12-27, and an evening run can otherwise retry for hours (phase budgets are 40/90/240 min). A gate on launch alone leaves the retry loop and later phases open. | ✅ Covered — `quietHours.test.js` (boundaries 23:59:59.999/00:00/09:59:59.999/10:00, both clock changes, `TZ=UTC` and `TZ=America/New_York` child processes, env parsing, poller skip/fit/never-fits/restart, retry and second-phase stop, manual exemption, trigger passed on by `cardLaunch.js`); `quietHoursClockChange.test.js` (repeated/skipped-hour edges, `TZ=UTC` and `TZ=America/New_York`); `quietHoursWiring.test.js` (a custom window reaches runner and launcher through `buildRunnerAndLauncher` with one read; a merge conflict, at 23:30 or at 00:30 local, that does not fit starts no agent, aborts the merge and follows "sync failed", the test waiting on the stand-in runner's start; `startBoardServer` itself hands one object to runner and launcher). |
 
 ## 6. Deploy propagation (pull-on-done, pull-on-timer)
 
@@ -474,7 +474,7 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 
 ---
 
-## 14. Who a card event names (T-0507)
+## 16. Who a card event names (T-0507)
 
 Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
 (create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
@@ -503,6 +503,53 @@ tests pass unchanged:
 - `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
 - comment authors: `httpApi.comments.test.js`
 - `uploaded_by`: `httpApi.attachments.test.js`
+---
+
+## 14. Reviewer board-suite worker limit (T-0509)
+
+The reviewer's full run of the board suite is `cd tools/board && npx vitest run --maxWorkers=4 && npx eslint .`
+(`BOARD_SUITE_MAX_WORKERS` in `verifyRouter.js`).
+
+**Why.** Vitest starts one worker fewer than there are threads (19 on the dev PC). When another
+program needs the processor, tests that wait or have a time limit fail, a different set each time and
+in files the card did not touch. Measured from run logs, 24-28 December 2026:
+
+| PC | Workers | Full runs | Time | Result |
+|---|---|---|---|---|
+| Quiet | 19 | 50 | 15-20 s | 46 passed; the other four failed while cards were being worked on |
+| Busy, 28 Dec 14:00-14:36 | 19 | 7 | 36-50 s | none passed, 1-7 failed tests each |
+| Busy, same minutes | 4 | 1 | 77 s | all 4,907 passed |
+
+Four is the only limited value measured under load, so it is the start value. A higher one may replace
+it only with new measurements.
+
+**Cost.** About 77 s instead of about 40 s under load; slower than 15-20 s on a quiet PC (see the
+measurements below). Once per review. A wrong FAIL costs a whole attempt. The reviewer is told to give
+the command a ten-minute limit.
+
+**Not a way to hide failures.** The limit must not be used to hide a test that fails for another reason.
+It is the whole suite: no filter, no excluded test, no retry, no changed time limit. A test that fails
+in the limited run is named in the verdict, and the run is not repeated with other settings until green.
+The cross-check still accepts any `npx vitest` form as the suite and still turns a PASS into a FAIL
+when the run did not succeed. CI keeps its own command and worker count and is the last word on the
+final head.
+
+### Measurements (this card)
+
+Six full runs of `npx vitest run` in `tools/board`, one after the other, nothing else started
+(2026-12-28, 22:11-22:15, quiet PC, 242 files, 5,062 tests). Durations are Vitest's own.
+
+| Run | Workers | Time | Result |
+|---|---|---|---|
+| 1 | 4 | 40.64 s | 5,062 passed |
+| 2 | default (19) | 17.64 s | 5,062 passed |
+| 3 | 4 | 40.99 s | 5,062 passed |
+| 4 | default (19) | 18.30 s | 5,062 passed |
+| 5 | 4 | 42.34 s | 5,062 passed |
+| 6 | default (19) | 19.18 s | 5,062 passed |
+
+All three runs with four workers passed. On a quiet PC four workers cost about 41 s against about 18 s
+(roughly 2.3 times as long).
 
 ---
 

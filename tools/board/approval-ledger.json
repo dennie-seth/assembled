@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated_at": "2026-12-28T19:01:43.051Z",
+  "generated_at": "2026-12-29T23:01:43.553Z",
   "cards": [
     {
       "id": "T-0020",
@@ -2506,7 +2506,7 @@
     },
     {
       "id": "T-0483",
-      "requires_approval": true,
+      "requires_approval": false,
       "approved_by": null,
       "approved_at": null
     },
@@ -2692,6 +2692,108 @@
     },
     {
       "id": "T-0514",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0515",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0516",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0517",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0518",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0519",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0520",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0521",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0522",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0523",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0524",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0525",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0526",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0527",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0528",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0529",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0530",
+      "requires_approval": false,
+      "approved_by": null,
+      "approved_at": null
+    },
+    {
+      "id": "T-0531",
       "requires_approval": false,
       "approved_by": null,
       "approved_at": null

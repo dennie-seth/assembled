@@ -10,6 +10,7 @@ import { resolveAllowedTools } from "./toolAllowlist.js";
 import { createRunLog } from "./runLog.js";
 import { writeRunState, clearRunState } from "./runState.js";
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesystemLiveness.js";
+import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
 import {
@@ -19,7 +20,7 @@ import {
 } from "./approvalLedgerRegen.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
-import { buildPrTitle, buildPrBody } from "./prBuilder.js";
+import { buildPrTitle, buildPrBody, replaceBoardPart } from "./prBuilder.js";
 import {
   materializePlannerFileView,
   cleanupPlannerFileView,
@@ -50,6 +51,9 @@ import { TRANSITIONS } from "./lifecycle.js";
 import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, editorSourceOf, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
 import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
+
+/** T-0486: how long _runPhase waits, after an exit, for stdout/stderr to end before deciding why. */
+export const DEFAULT_STREAM_END_WAIT_MS = 3000;
 
 /**
  * Default hard cap on total implementer/reviewer runs a card can consume across its bounded
@@ -363,6 +367,7 @@ export class RunOrchestrator {
     inactivityTimeoutMs = inactivityTimeoutOverrideFromEnv(),
     inactivityTimeoutsByAgent = INACTIVITY_TIMEOUT_MS_BY_AGENT,
     livenessProbeIntervalMs = DEFAULT_LIVENESS_PROBE_INTERVAL_MS,
+    streamEndWaitMs = DEFAULT_STREAM_END_WAIT_MS,
     probeLivenessMtimeFn = probeLivenessMtime,
     repoRoot,
     worktreesDir = path.join(repoRoot, "worktrees"),
@@ -424,6 +429,7 @@ export class RunOrchestrator {
     this.inactivityTimeoutMs = inactivityTimeoutMs ?? null;
     this.inactivityTimeoutsByAgent = inactivityTimeoutsByAgent;
     this.livenessProbeIntervalMs = livenessProbeIntervalMs;
+    this.streamEndWaitMs = streamEndWaitMs;
     this.probeLivenessMtimeFn = probeLivenessMtimeFn;
     this.repoRoot = repoRoot;
     this.worktreesDir = worktreesDir;
@@ -1112,8 +1118,8 @@ export class RunOrchestrator {
    * no-delete guardrails `plannerDiffGuard.js` enforces via git diff in fs mode, just applied to
    * two in-memory snapshots instead) and deletes the scratch directory before returning -- the
    * implementer phase that follows must never see it. In fs mode this whole block is a no-op:
-   * the planner edits the real tasks/*.md file and commits it as part of the card's own branch,
-   * unchanged from before this refactor.
+   * the planner edits the real tasks/*.md file in the card's worktree. The planner has no git, so
+   * it does not commit; the file is left as the planner saved it.
    */
   async _planUnassignedCard(taskId, task, worktreeDir, runLog) {
     this.hub.broadcast({
@@ -1451,9 +1457,20 @@ export class RunOrchestrator {
       armInactivityTimer();
       parser.push(chunk);
     };
-    if (child && child.stdout && typeof child.stdout.on === "function") {
+    let unsubscribeStdout = null;
+    if (typeof run.onStdout === "function") {
+      // The runner has held stdout since the spawn tick (T-0486); this replays it.
+      unsubscribeStdout = run.onStdout(onStdoutData);
+    } else if (child && child.stdout && typeof child.stdout.on === "function") {
       child.stdout.on("data", onStdoutData);
     }
+    const detachStdout = () => {
+      if (unsubscribeStdout) {
+        unsubscribeStdout();
+      } else if (child && child.stdout && typeof child.stdout.off === "function") {
+        child.stdout.off("data", onStdoutData);
+      }
+    };
 
     // Filesystem-progress companion to the stdout-only watchdog above (T-0308): a subagent-owned
     // tool call doesn't forward the CLI's `tool_progress` heartbeat up the parent stream, so a
@@ -1522,6 +1539,11 @@ export class RunOrchestrator {
         resolve({ exitCode: null, signal: null, spawnError: run.spawnError, timedOut: false });
         return;
       }
+      // Same for the exit: the runner records it in the tick of the spawn (T-0486).
+      if (run.exitInfo) {
+        resolve({ exitCode: run.exitInfo.code, signal: run.exitInfo.signal, spawnError: null, timedOut: false });
+        return;
+      }
       child.once("exit", (code, sig) => resolve({ exitCode: code, signal: sig, spawnError: null, timedOut: false }));
       child.once("error", (err) => resolve({ exitCode: null, signal: null, spawnError: err, timedOut: false }));
     });
@@ -1542,17 +1564,50 @@ export class RunOrchestrator {
       // Stop streaming further output into an event log for a phase that's already being
       // treated as over -- the kill below may take a moment (TERM-then-KILL escalation, see
       // ClaudeCliRunner.kill) and the child can keep writing to stdout in the meantime.
-      if (child && child.stdout && typeof child.stdout.off === "function") {
-        child.stdout.off("data", onStdoutData);
-      }
+      detachStdout();
       if (result.timeoutKind === "inactivity") {
         await this._logLivenessAtKill(taskId, runLog, phase, lastLiveness);
       }
       this.runner.kill(run);
     }
 
+    // T-0486: a child started through `systemd-run` that exited non-zero may be a failed scope
+    // start rather than an agent crash. Decide only after stdout and stderr have ended, so a fast
+    // exit hides neither the last events nor the error line; the wait is bounded so a surviving
+    // grandchild that keeps a stream open cannot hold the run up.
+    const maybeScopeFailure =
+      run.scoped &&
+      !result.timedOut &&
+      !result.spawnError &&
+      result.exitCode !== null &&
+      result.exitCode !== 0 &&
+      !entry.cancelled;
+    if (!result.timedOut && run.closed) {
+      let waitTimer;
+      await Promise.race([
+        run.closed,
+        new Promise((resolve) => {
+          waitTimer = setTimeout(resolve, this.streamEndWaitMs);
+          if (typeof waitTimer.unref === "function") waitTimer.unref();
+        })
+      ]);
+      clearTimeout(waitTimer);
+    }
+
+    // The phase is over: nothing a surviving grandchild writes later may reach it (no event, no log
+    // line) or re-arm the inactivity timer.
+    detachStdout();
+    clearTimeout(inactivityTimer);
     parser.end();
     await appendChain;
+
+    if (maybeScopeFailure && events.length === 0 && typeof run.stderrTail === "function") {
+      const line = run
+        .stderrTail()
+        .split("\n")
+        .find((l) => l.includes(SCOPE_START_FAILURE_MARKER));
+      if (line) result.spawnError = new Error(line.trim());
+    }
 
     this.activeRuns.delete(taskId);
 
@@ -1675,7 +1730,9 @@ export class RunOrchestrator {
     const child = entry.run.child;
 
     const exited = new Promise((resolve) => {
-      if (child.exitCode !== null && child.exitCode !== undefined) {
+      // A claude that a signal ended has exitCode null: the recorded exit (or signalCode) says the
+      // 'exit' event already fired and will not come again.
+      if ((child.exitCode !== null && child.exitCode !== undefined) || entry.run.exitInfo || child.signalCode) {
         resolve();
         return;
       }
@@ -2582,19 +2639,26 @@ export class RunOrchestrator {
     const existing = await this.github.findExistingPr({ worktreeDir, branch });
     if (existing) {
       await this._logFinalize(taskId, runLog, `PR already exists, reusing: ${existing}`);
+      await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: existing });
       return existing;
     }
 
     const title = buildPrTitle({ task });
     const body = buildPrBody({ task, verdict });
     const createArgs = { worktreeDir, base: this.baseBranch, head: branch, title, body };
+    // Wraps _resolveAlreadyExists so an "already exists" answer refreshes the description too.
+    const resolveExisting = async (err) => {
+      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err });
+      if (resolved) await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: resolved });
+      return resolved;
+    };
 
     try {
       const url = await this._createPrWithRetry({ taskId, runLog, ...createArgs });
       await this._logFinalize(taskId, runLog, `Opened PR: ${url}`);
       return url;
     } catch (graphqlErr) {
-      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: graphqlErr });
+      const resolved = await resolveExisting(graphqlErr);
       if (resolved !== undefined) return resolved;
 
       if (graphqlErr.ghClassification !== "transient") {
@@ -2612,7 +2676,7 @@ export class RunOrchestrator {
         await this._logFinalize(taskId, runLog, `Opened PR via REST fallback: ${url}`);
         return url;
       } catch (restErr) {
-        const resolvedRest = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: restErr });
+        const resolvedRest = await resolveExisting(restErr);
         if (resolvedRest !== undefined) return resolvedRest;
 
         return this._recordPrOpenFailure({
@@ -2623,6 +2687,28 @@ export class RunOrchestrator {
           reason: `GraphQL failed (${graphqlErr.message}); REST fallback also failed (${restErr.message})`
         });
       }
+    }
+  }
+
+  /**
+   * After a PASS on a card whose PR is already open, rewrites the board-written part of the
+   * description (T-0501). Description only: no commit, no push. Refuses (and logs why) when the
+   * board's heading or closing line is missing; any failure is logged, never thrown.
+   */
+  async _refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl }) {
+    try {
+      const current = await this.github.getPrBody({ worktreeDir, prUrl });
+      const next = buildPrBody({ task, verdict });
+      const r = replaceBoardPart({ current, next, taskId });
+      if (!r.ok) {
+        await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${r.reason}`);
+        return;
+      }
+      if (r.body === current) return;
+      await this.github.updatePrBody({ worktreeDir, prUrl, body: r.body });
+      await this._logFinalize(taskId, runLog, `Refreshed PR description: ${prUrl}`);
+    } catch (err) {
+      await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${err.message}`);
     }
   }
 
