@@ -353,15 +353,6 @@ export async function startBoardServer({
     async close() {
       mergeReconciler.stop();
       approvalLedgerWatch.stop();
-      // A write that has begun must end before the database closes. A running git fetch is not waited for.
-      let ledgerDrainTimer;
-      await Promise.race([
-        approvalLedgerWatch.drain({ timeoutMs: ledgerWatchDrainTimeoutMs }),
-        new Promise((resolve) => {
-          ledgerDrainTimer = setTimeout(resolve, ledgerWatchDrainTimeoutMs);
-        })
-      ]).catch(() => {});
-      clearTimeout(ledgerDrainTimer);
       autoLaunchPoller.stop();
       autoPullPoller.stop();
       selfImprovementLoop.stop();
@@ -371,6 +362,15 @@ export async function startBoardServer({
       } catch (err) {
         console.error("[board] error while stopping active runs:", err);
       }
+      // A write that has begun must end before the database closes. A running git fetch is not waited for.
+      let ledgerDrainTimer;
+      await Promise.race([
+        approvalLedgerWatch.drain({ timeoutMs: ledgerWatchDrainTimeoutMs }),
+        new Promise((resolve) => {
+          ledgerDrainTimer = setTimeout(resolve, ledgerWatchDrainTimeoutMs);
+        })
+      ]).catch(() => {});
+      clearTimeout(ledgerDrainTimer);
       hub.close();
       ptyBridge.close();
       if (watcher) await watcher.close();
