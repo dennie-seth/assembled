@@ -122,7 +122,7 @@ describe("copyBoardNodeModules — a real, independent copy", () => {
     await fs.rm(path.join(dest, "pkg", "index.js"));
     await fs.writeFile(path.join(dest, "pkg", "bin", "cli.js"), "changed\n");
     await fs.writeFile(path.join(dest, "new.js"), "new\n");
-    await fs.rm(path.join(dest, "pkg"), { recursive: true, force: true });
+    await rmTemp(path.join(dest, "pkg"));
 
     expect(await snapshot(src)).toEqual(before);
   });
