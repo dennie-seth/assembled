@@ -997,6 +997,83 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 stopped, DB unreachable, push refused), then run `npm run export:ledger:scheduled` in `tools/board`
 to refresh now. The card retires itself within the hour.
 
+### Publishing the snapshot to `board/approval-data` (T-0520)
+
+Each timer run now does two independent things: it publishes the approval snapshot to the data
+branch `board/approval-data`, and it pushes to develop exactly as before. CI still reads develop's
+copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, called from
+`runScheduledExport` in `exportApprovalLedgerScheduled.js`. Decision: DL-37.
+
+- **One branch.** The only ref the new code pushes to is `board/approval-data` (the exported constant
+  `APPROVAL_DATA_BRANCH`). It has its own history, not develop's, and holds three files:
+  `approval-ledger.json`, a short `README.md` saying the file is generated, and
+  `.github/workflows/verify-approval-snapshot.yml`.
+- **Append-only.** One new commit on top of origin's head per run, pushed plainly, also when no card
+  changed (so the date stays fresh). A refused push is fetched and tried once more, then the job exits
+  with an error. No force push, amend, history rewrite or branch deletion exists in the code.
+- **The snapshot** is the ledger plus `card_count` and `removed_ids`. Nothing is published when the
+  store returns no cards, when `approvalLedgerProblems` reports a problem (the exit error names it), or
+  when the snapshot already on the branch cannot be read.
+- **Every missing card is checked.** For each card in the previous snapshot and not in the new export,
+  the job asks the task store for that card by id, separately from the export's list. Only a clear
+  "does not exist" puts it in `removed_ids`. If the card exists, or the question fails, nothing is
+  published.
+- **Many deletions stop the job.** More than 5 cards gone since the previous snapshot publish nothing,
+  even when each is confirmed deleted.
+- **The checkout is not touched.** The job works in a temporary directory and removes it, also after a
+  failure; the checkout is only asked for its remote URL.
+- **Independent results.** A failed publication does not stop the push to develop, and the reverse.
+  Either failing gives a non-zero exit code (3 for the publication, the existing codes for develop) and
+  the log says which one failed (`publication to board/approval-data FAILED` / `push to develop FAILED`).
+- **Each publication starts a check.** The workflow runs on a push to the branch with read-only
+  permissions. It takes the snapshot from the triggering commit (`github.sha`), never the branch's
+  current head; it compares it with its parent (each card missing since the parent is in `removed_ids`,
+  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js` with it.
+
+- **The first publication is made by hand.** The timer never creates the branch. While it does not
+  exist, every run publishes nothing and writes a `WAITING for the first publication by hand` line with
+  the command to use into the console output and `history.log`. That is not a failure (exit 0), and the
+  line never says the publication is ok.
+- **The old tree is never written to disk.** Each attempt fetches the branch, exports anew, and builds
+  the new commit's tree from the three files alone (in a throw-away index), with the fetched commit as
+  its parent. The old tree is not checked out, so a symlink on the branch cannot send a write outside
+  the temporary directory. A snapshot file that is not a regular file counts as unreadable.
+- **No secret in a message.** User names, passwords and tokens are removed from URLs before an error
+  reaches a result, the console or a log file, for the publication and the push to develop.
+- Snapshots are read and exported with a fixed 64 MB buffer, also in the workflow's check, which also
+  rejects a repeated id in `removed_ids`.
+
+**Publish by hand:** `npm run publish:approval-snapshot` in `tools/board` (same settings as the timer,
+`BOARD_TASK_STORE` defaults to `db`).
+
+**The first publication:** `npm run publish:approval-snapshot -- --first-publication` creates the
+branch, with an empty `removed_ids`. With the flag and an existing branch it publishes nothing
+(`branch-exists`); this is checked again on every attempt, so of two first publications at the same
+time exactly one succeeds. A branch deleted between the fetch and the push is not covered: handling
+it would need a forced push, which stays forbidden.
+
+**The permission the first publication needs.** The push adds a workflow file
+(`.github/workflows/verify-approval-snapshot.yml`). Over HTTPS with a classic token that needs the
+`workflow` scope; with a fine-grained token it needs write access to workflows (the "Workflows"
+permission). The board's checkout pushes over SSH, where this permission does not apply.
+
+**Recover from an unreadable snapshot.** When the snapshot on the branch is unreadable (not JSON, not a
+regular file, no cards list) the job publishes nothing and says so. Do not rewrite history: a person
+fixes it with a new commit on top. Fetch the branch, restore `approval-ledger.json` from the last good
+commit (`git show <good-commit>:approval-ledger.json`, see below) or write a valid snapshot, commit it
+on top of the head and push it plainly. The workflow's check of that repairing commit may fail, because
+its parent is unreadable; that is expected for this one commit. The next timer run reads the repaired
+snapshot and carries on.
+
+**After a deliberate bulk delete** (more than 5 cards removed on purpose), publish once with
+`npm run publish:approval-snapshot -- --allow-bulk-deletions=<N>`, where `N` is the exact number of
+cards that are gone. It still checks every card against the store, and refuses if the real number is
+not `N`. The timer never uses it.
+
+**Read an older snapshot:** `git fetch origin board/approval-data`, then
+`git log FETCH_HEAD -- approval-ledger.json` to find the commit and
+`git show <commit>:approval-ledger.json` to read it.
+
 ## Deploying changes
 
 The copies under this directory are byte-identical snapshots of what is

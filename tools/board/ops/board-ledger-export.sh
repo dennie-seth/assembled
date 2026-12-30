@@ -36,6 +36,15 @@
 #                                   against a human push in the gap between the sync check and
 #                                   this job's own push; the commit stays local and the next run's
 #                                   sync check will keep skipping until a human resolves it).
+#   3 (EXIT_CODE_PUBLISH_FAILED) -- T-0520: the publication of the approval snapshot to the data
+#                                   branch `board/approval-data` failed (refused, unreachable, the
+#                                   export or the store check failed, the snapshot on the branch is
+#                                   unreadable, or too many cards are gone). Every run first does
+#                                   that publication, then the push to develop above; neither stops
+#                                   the other, and the log names which one failed. If develop's push
+#                                   failed too, its code (1 or 2) is the one returned. While the
+#                                   branch does not exist yet the run only logs WAITING for the
+#                                   first publication by hand; that is not a failure (exit 0).
 set -uo pipefail
 
 LOCKFILE="/tmp/board-ledger-export.lock"
