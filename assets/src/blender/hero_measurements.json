@@ -1,0 +1,60 @@
+{
+ "note": "Read by eye from the approved picture; metres, floor = 0. Heights assume a hero 1.85 m tall: z = (sole row - row) * 1.85 / (sole row - top row). basis says which values are measured, estimated or chosen. Parts hidden under the coat and all depths are estimates.",
+ "source": "assets/src/blender/reference/front_32.png",
+ "pixel_rows": {
+  "top": 24,
+  "chin": 222,
+  "shoulder": 300,
+  "wrist": 625,
+  "fingertip": 745,
+  "hem": 925,
+  "boot_top": 1015,
+  "sole": 1192
+ },
+ "chin_z": 1.5364,
+ "shoulder_z": 1.4128,
+ "shoulder_x": 0.185,
+ "arm_x": 0.245,
+ "arm_x_z": 1.08,
+ "arm_length": 0.7,
+ "hand_length": 0.16,
+ "hip_z": 0.93,
+ "hip_x": 0.095,
+ "knee_z": 0.51,
+ "ankle_z": 0.108,
+ "torso_width": 0.425,
+ "hem_z": 0.423,
+ "foot_length": 0.243,
+ "foot_scale": 0.7839,
+ "ball_y": -0.089,
+ "toe_y": -0.135,
+ "foot_note": "foot_length is an estimate and was taken from an earlier reading of the picture (143 px). The left boot spans columns 261-409 (148 px); with the sole 0.115 m wide and turned about 32 degrees to the camera, both estimates, that reading gives 0.258 m. The model keeps 0.243 m because the sheet was made with it. foot_scale is 0.243 / 0.310, the length of the unscaled sole mesh. ball_y and toe_y are joint positions on the model's Y axis; the ankle sits at 0.012, so the joints lie 0.101 m and 0.147 m in front of it.",
+ "head_scale": 1.3,
+ "basis": {
+  "measured": [
+   "chin_z",
+   "shoulder_z",
+   "hem_z"
+  ],
+  "estimate": [
+   "shoulder_x",
+   "arm_x",
+   "arm_x_z",
+   "arm_length",
+   "hand_length",
+   "hip_z",
+   "hip_x",
+   "knee_z",
+   "ankle_z",
+   "torso_width",
+   "foot_length",
+   "ball_y",
+   "toe_y",
+   "foot_scale (from foot_length)"
+  ],
+  "design": [
+   "head_scale: head enlarged 30% when animated, so that goggles and mask read at 40 px",
+   "coat: profile first modelled after an MIT picture (coat_3d in the sheet's record), fitted to these heights"
+  ]
+ }
+}
