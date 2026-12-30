@@ -36,7 +36,7 @@ P-1 is the demanding one. It relocates all quality burden onto the validation ga
 
 > **Authorship rule (DL-30, `docs/decision-log.md`).** P-1's "ships as-is, no hand editing"
 > is about editing pixels a sampler already produced — it is not a ban on scripted steps in
-> the pipeline itself. **Every shipped pixel originates from a diffusion sample.**
+> the pipeline itself. **On the diffusion route, every shipped pixel originates from a diffusion sample.**
 > Arrangement, transformation, cutout, descent and compositing by script are allowed and are
 > exactly what the descent chain (§3.1) and the multi-frame character derivation (§3.5,
 > DL-25) already do. What is forbidden is a script *inventing* pixels no sampler produced —
@@ -248,7 +248,7 @@ Generated references are made in ComfyUI with SDXL and a LoRA trained for this p
 | Ancestry of every image fed into generation | `asset-gate palette-sweep` follows each record's input chain to a prompt, an accepted drawing or an accepted picture | People, for a reference left out of the record |
 | Workflow contents | `asset-gate palette-sweep` compares each recorded ComfyUI workflow (API format) with the record's model file names, image inputs, positive prompt and seed. Unsupported node types and models that are not accepted fail. | People, for whether the recorded workflow was really used. Another model needs its own decision and a gate change. |
 | Character checks | `asset-gate character-gate` checks character-class records: CHR-1, the idle frame-delta cap and the motion checks that apply. Sheets of other classes do not get these checks. | A later card: the gate does not yet support Blender's non-square cells, its rig data or its `palette_source` record. No threshold is waived. People, for whether the character is the game's. |
-| Lens material | Lens green only on the goggle lens; `#7ff0b0` only on its allowed uses. `asset-gate palette-sweep` checks colours against the register and the record | People: the gate cannot see what a green pixel shows or whether a locker is occupied |
+| Lens green only on the goggle lens; `#7ff0b0` only on its allowed uses | `asset-gate palette-sweep` checks colours against the register and the record | People: the gate cannot see what a green pixel shows or whether a locker is occupied |
 | Committed generator, scripts, complete record and file hashes | `asset-gate palette-sweep` checks the record structure, required files and their applicable hashes. Missing generated reference pictures and LoRA weights are reported without failing, except that the required DL-34 hero picture must be present. | People, for completeness and any inputs the record omits. |
 | Accepted references, drawings and training licences | `asset-gate palette-sweep`, which reads what the records and the LoRA manifest declare | People, for the real rights, references that were only looked at, and images that closely copy one training picture |
 | Motion source and body proportions | `asset-gate palette-sweep`, for a recorded motion source only | People, for proportions measured from accepted references |

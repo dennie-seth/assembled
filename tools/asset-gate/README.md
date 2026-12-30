@@ -106,8 +106,10 @@ workflow contents, palette) and `character-gate`. Both run in CI. `character-gat
 checks character-class records only (CHR-1, the idle frame-delta cap and the motion
 checks that apply); it does not yet support Blender's non-square cells, its rig data or
 its `palette_source` record, and no threshold is waived.
-It cannot run Blender, so a clean rebuild, the lens material, the `ASSET_PROVENANCE.md`
-row and human approval are left to people. Cell fit is left to people or a later card:
+It cannot run Blender, so a clean rebuild, the `ASSET_PROVENANCE.md` row and human
+approval are left to people. `palette-sweep` checks both greens against the register and
+the record. People check that `#00b004` appears only on the goggle lens and that
+`#7ff0b0` appears only in its permitted uses, including whether a locker is occupied. Cell fit is left to people or a later card:
 no command checks shipped sheets, although `check_cell_fit` exists. `13` §3.8 has the
 full table.
 The hero's palette and goggle green are for hero sheets only (DL-34); `home_palette.json`
