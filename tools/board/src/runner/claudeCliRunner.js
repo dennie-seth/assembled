@@ -531,9 +531,17 @@ export class ClaudeCliRunner extends AgentRunner {
         if (!(await stillThere())) return;
         await this._signalTarget(target, "SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for it to disappear, never indefinitely.
-        for (let i = 0, n = Math.ceil(1000 / step); i < n && !over(); i += 1) {
-          await sleep(step);
-          if (!(await stillThere())) return;
+        // One second by the clock from the moment the SIGKILL call returned; a look still under
+        // way (a scope look can take seconds) is cut off at that point, not waited for.
+        const until = Date.now() + 1000;
+        while (!over()) {
+          const left = until - Date.now();
+          if (left <= 0) break;
+          await sleep(Math.min(step, left));
+          const left2 = until - Date.now();
+          if (left2 <= 0) break;
+          const look = await Promise.race([stillThere(), sleep(left2).then(() => "timeout")]);
+          if (look === "timeout" || look === false) return;
         }
       } finally {
         this.endingGroups.delete(key);
@@ -737,9 +745,11 @@ export class ClaudeCliRunner extends AgentRunner {
       if (pid !== null) {
         if (leaderEnded) {
           // Only grandchildren can be left, and only a group we are ending is known to be ours.
-          // Anything else (never had members, or already gone) is never signalled: its number may
-          // belong to another program by now.
-          if (!this.endingTargets.has(pid) || !groupAlive(pid)) {
+          // Anything else (never had members, already gone, or an entry that is another run's under
+          // the same number) is never signalled: its number may belong to another program by now.
+          // A group that _endGroup() already tried SIGKILL on and gave up on loses nothing here:
+          // that attempt was the last one, and nothing proves any more that the number is ours.
+          if (this.endingTargets.get(pid) !== target || !groupAlive(pid)) {
             target.gone = true;
             return;
           }
