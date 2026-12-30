@@ -294,6 +294,98 @@ describe("a run with a scope is stopped through its scope", () => {
   });
 });
 
+describe("a scoped run never falls back to a number that may be reused", () => {
+  function scopedRunner(opts = {}) {
+    const child = fakeChild(7301);
+    const r = makeRunner({
+      spawnFn: vi.fn(() => child),
+      scopeAvailable: () => true,
+      groupGraceMs: 100,
+      ...opts
+    });
+    return { r, child };
+  }
+  const hung = () => {
+    const h = {};
+    h.fn = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          h.fail = () => resolve({ state: "failed", error: new Error("hung") });
+        })
+    );
+    return h;
+  };
+
+  it("the leader exits while stopScope is pending and then fails: no signal to -pgid", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const h = hung();
+      const { r, child } = scopedRunner({ stopScope: h.fn, scopeActive: vi.fn(async () => null) });
+      const run = await r.start(BASE);
+      r.kill(run, { escalationMs: 100000 });
+      child.exitCode = 0; // reaped during the hung call
+      h.fail();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(spy.mock.calls.filter(([t]) => t < 0)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a halted runner does not fall back either", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const h = hung();
+      const { r } = scopedRunner({ stopScope: h.fn });
+      const run = await r.start(BASE);
+      r.kill(run, { escalationMs: 100000 });
+      r.halted = true;
+      h.fail();
+      await vi.advanceTimersByTimeAsync(50);
+      expect(spy.mock.calls.filter(([t]) => t < 0)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("an unreadable scope state in the wait loop is logged once, naming the run", async () => {
+    vi.useFakeTimers();
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const logger = { warn: vi.fn() };
+      const { r, child } = scopedRunner({
+        stopScope: vi.fn(async () => ({ state: "sent" })),
+        scopeActive: vi.fn(async () => null),
+        logger
+      });
+      await r.start(BASE);
+      child.exitCode = 0;
+      child.emit("exit", 0, null);
+      await vi.advanceTimersByTimeAsync(3000);
+      const lines = logger.warn.mock.calls.filter(([m]) => /scope/.test(m) && /T-0099/.test(m));
+      expect(lines).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("a normal exit does not wait for any scope call", async () => {
+    const never = () => new Promise(() => {});
+    const { r, child } = scopedRunner({ stopScope: vi.fn(never), scopeActive: vi.fn(never) });
+    const run = await r.start(BASE);
+    child.exitCode = 0;
+    child.emit("exit", 0, null);
+    child.emit("close");
+    await expect(run.closed).resolves.toBeUndefined();
+    r.halted = true;
+  });
+});
+
 describe("stopRunScope / isScopeActive", () => {
   const ok = () => vi.fn(async () => ({ stdout: "", stderr: "" }));
 
