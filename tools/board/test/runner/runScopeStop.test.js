@@ -3,6 +3,7 @@ import { spawn as nodeSpawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { ClaudeCliRunner } from "../../src/runner/claudeCliRunner.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 import { stopRunScope, isScopeActive, scopeUnitName } from "../../src/runner/runScope.js";
 
 // T-0527: a run is stopped through its own systemd scope, never through a number that may be reused.
@@ -373,7 +374,7 @@ describe.skipIf(!hasUserSession)("real scope (needs a systemd user session)", ()
     } catch {
       alive = false;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    await rmTemp(dir);
     expect(alive).toBe(false);
   }, 20000);
 });

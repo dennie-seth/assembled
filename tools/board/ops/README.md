@@ -623,6 +623,22 @@ no hard barrier: a process of the same Linux user can still find the session
   the unit's cgroup). From the first moment of shutdown no new child starts,
   then the board waits (up to 10 s) until every child and its process group
   are gone, with SIGKILL to the group after the grace period.
+- **Stopping a run (T-0527):** each scope has a unique name,
+  `assembled-run-<card>-<random>.scope` (`--unit=`), known before `claude`
+  starts. A cancel, a timeout, a shutdown and the leftovers of a finished run
+  send SIGTERM, then SIGKILL after the grace period, with
+  `systemctl --user kill --signal=… --kill-whom=all <unit>` (`runScope.js`,
+  `stopRunScope`). Only that run's processes are in the scope, so no other
+  program can be hit, and a child that started a process group of its own is
+  reached too. A scope that no longer exists is "gone" and nothing is done. A
+  `systemctl` call that fails or hangs is logged once, with the run's name, and
+  is cut off after 3 s. Whatever part of the runner first sees a run is gone
+  marks it, and none of `kill()`, the end-of-run cleanup or the limit of
+  `stopAll()` signals it afterwards.
+- **What is left, without a scope:** a run started without `systemd-run`
+  (CI, no user session) is still stopped by process group number, with the
+  shared "gone" mark. The one gap is a number that Linux gives to another group
+  within a single look of 50 ms.
 - **Recognise a run that hit the limit:** the reliable sign is the scope's
   out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
   `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
