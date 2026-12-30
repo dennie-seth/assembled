@@ -15,6 +15,7 @@ import {
 } from "../../ops/publishApprovalSnapshot.js";
 import { runScheduledExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
 import { serializeTask } from "../../src/lib/taskParser.js";
+import { rmTemp } from "../helpers/rmTemp.js";
 
 /**
  * T-0520: the board publishes the approval snapshot to its own data branch, `board/approval-data`.
@@ -28,8 +29,8 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OPS_DIR = path.resolve(HERE, "../../ops");
 
 const cleanups = [];
-afterEach(() => {
-  while (cleanups.length) fs.rmSync(cleanups.pop(), { recursive: true, force: true });
+afterEach(async () => {
+  while (cleanups.length) await rmTemp(cleanups.pop());
 });
 
 function tmp(prefix) {
@@ -144,6 +145,47 @@ describe("one branch", () => {
     results.push(await publish(ledgerOf(ids(1, 50)))); // 8 removed
     expect(results.map((r) => r.ok)).toEqual([true, true, false, false, false, true, false]);
     expect(otherRefs(remote)).toBe(before);
+  });
+
+  it("moves no other branch on the ledger-problem, bulk, unreachable-remote and unreadable-snapshot paths", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(10)));
+    const before = otherRefs(remote);
+    const results = [];
+    const bad = ledgerOf(ids(2));
+    bad.cards[0].approved_by = "claude-agent-x";
+    results.push(await publish(bad));
+    results.push(await publish(ledgerOf(ids(4, 7)), { allowBulkDeletions: 5 }));
+    results.push(await publish(ledgerOf(ids(4, 7)), { allowBulkDeletions: 6 }));
+    results.push(await publish(ledgerOf(ids(4, 7)), { remoteUrl: path.join(tmp("nowhere"), "gone.git") }));
+    const vandal = tmp("vandal");
+    git(vandal, "clone", "-b", APPROVAL_DATA_BRANCH, remote, ".");
+    fs.writeFileSync(path.join(vandal, "approval-ledger.json"), "{ not json");
+    git(vandal, "commit", "-am", "break it");
+    git(vandal, "push", "origin", APPROVAL_DATA_BRANCH);
+    results.push(await publish(ledgerOf(ids(4, 7))));
+    expect(results.map((r) => r.reason)).toEqual([
+      "ledger-problems",
+      "bulk-count-mismatch",
+      "published",
+      "remote-unreachable",
+      "previous-snapshot-unreadable"
+    ]);
+    expect(otherRefs(remote)).toBe(before);
+  });
+
+  it("moves no other branch when the export itself fails", async () => {
+    const { remote, checkout, tmpRoot } = setup();
+    const before = otherRefs(remote);
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs", BOARD_TASKS_DIR: path.join(tmp("none"), "missing") };
+    const failingExec = async (cmd, args, opts) => {
+      if (cmd !== "git") throw Object.assign(new Error("export exploded"), { stderr: "export exploded" });
+      return execFileAsync(cmd, args, opts);
+    };
+    const result = await runPublication({ env, execFileFn: failingExec, repoRoot: checkout, tmpRoot });
+    expect(result.ok).toBe(false);
+    expect(otherRefs(remote)).toBe(before);
+    expect(branchHead(remote)).toBeNull();
   });
 
   it("leaves other branches alone even when the push is refused twice", async () => {
@@ -621,7 +663,7 @@ function racingExec(remote, { times }) {
         git(clone, "commit", "-m", "competitor");
         git(clone, "push", "origin", APPROVAL_DATA_BRANCH);
       } finally {
-        fs.rmSync(clone, { recursive: true, force: true });
+        await rmTemp(clone);
       }
     }
     if (cmd === "git" && args.includes("push")) fn.pushes += 1;
