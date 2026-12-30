@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { compareInventory, scanModels } from "../../src/lib/modelInventoryDrift.js";
+import { compareInventory, describeDrift, scanModels } from "../../src/lib/modelInventoryDrift.js";
 import { INSTALLED_MODELS } from "../../src/runner/capabilityInventory.js";
 import { checkCapabilityPreflight } from "../../src/runner/capabilityPreflight.js";
 import { rmTemp } from "../helpers/rmTemp.js";
@@ -26,46 +26,89 @@ async function put(...names) {
   }
 }
 
-const compare = async (listed) => compareInventory(listed, await scanModels(dir));
+const compare = async (listed) => {
+  const { files, unreadable } = await scanModels(dir);
+  return compareInventory(listed, files, unreadable);
+};
+const NONE = { unlisted: [], stale: [], misplaced: [], caseOnly: [], unreadable: [] };
 
 describe("model inventory drift", () => {
   it("reports nothing when the list and the disk agree, ignoring placeholder files", async () => {
     await put("loras/a.safetensors", "loras/put_loras_here");
-    expect(await compare(["a.safetensors"])).toEqual({ unlisted: [], stale: [], misplaced: [] });
+    expect(await compare(["a.safetensors"])).toEqual(NONE);
   });
 
   it("reports both gaps", async () => {
     await put("loras/new.safetensors", "checkpoints/sub/base.safetensors");
     expect(await compare(["base.safetensors", "deleted.safetensors"])).toEqual({
+      ...NONE,
       unlisted: ["loras/new.safetensors"],
-      stale: ["deleted.safetensors"],
-      misplaced: []
+      stale: ["deleted.safetensors"]
     });
   });
 
-  it("does not count a difference in case as a gap", async () => {
-    await put("loras/Player.SAFETENSORS");
-    expect(await compare(["player.safetensors"])).toEqual({ unlisted: [], stale: [], misplaced: [] });
+  it("reports a difference in case on its own: neither unlisted nor stale", async () => {
+    await put("loras/Player.safetensors");
+    expect(await compare(["player.safetensors"])).toEqual({
+      ...NONE,
+      caseOnly: [{ listed: "player.safetensors", installed: "loras/Player.safetensors" }]
+    });
+  });
+
+  it("reports nothing about case when a second file has the exact spelling", async () => {
+    await put("loras/Player.safetensors", "loras/player.safetensors");
+    expect(await compare(["player.safetensors"])).toEqual(NONE);
   });
 
   it("reports a file in a folder no loader reads as misplaced, listed or not", async () => {
     await put("detection/sam3.safetensors", "detection/other.safetensors", "loras/a.safetensors");
     expect(await compare(["a.safetensors", "sam3.safetensors"])).toEqual({
-      unlisted: [],
-      stale: [],
+      ...NONE,
       misplaced: ["detection/other.safetensors", "detection/sam3.safetensors"]
     });
   });
 
   it("does not call a model misplaced when a second copy is where a loader looks", async () => {
     await put("detection/sam3.safetensors", "diffusion_models/sam3.safetensors");
-    expect(await compare(["sam3.safetensors"])).toEqual({ unlisted: [], stale: [], misplaced: [] });
+    expect(await compare(["sam3.safetensors"])).toEqual(NONE);
   });
 
   it("treats a dangling link as not installed", async () => {
     await put("loras/a.safetensors");
     await fs.symlink(path.join(dir, "gone"), path.join(dir, "loras/b.safetensors"));
     expect((await compare(["a.safetensors", "b.safetensors"])).stale).toEqual(["b.safetensors"]);
+  });
+
+  it.each(["EACCES", "EIO"])("reports a %s on a file by itself and does not call the model stale", async (code) => {
+    await put("loras/a.safetensors", "loras/b.safetensors");
+    const stat = async (file) => {
+      if (file.endsWith("b.safetensors")) throw Object.assign(new Error(code), { code });
+      return fs.stat(file);
+    };
+    const { files, unreadable } = await scanModels(dir, { stat });
+    expect(files).toEqual(["loras/a.safetensors"]);
+    expect(unreadable).toEqual([{ file: "loras/b.safetensors", code }]);
+    const drift = compareInventory(["a.safetensors", "b.safetensors"], files, unreadable);
+    expect(drift.stale).toEqual([]);
+    expect(drift.unreadable).toEqual(unreadable);
+    expect(describeDrift(drift).join("\n")).toMatch(new RegExp(`loras/b.safetensors.*${code}`));
+  });
+
+  it("only claims cards are refused for file types the preflight checks", () => {
+    const lines = describeDrift({ ...NONE, unlisted: ["loras/a.safetensors", "loras/b.gguf", "loras/c.bin", "loras/d.pth"] });
+    expect(lines).toHaveLength(4);
+    expect(lines[0]).toMatch(/cards naming it are refused/);
+    for (const line of lines.slice(1)) {
+      expect(line).toMatch(/preflight does not check/);
+      expect(line).not.toMatch(/cards naming it are refused/);
+    }
+  });
+
+  it("says the preflight refuses the installed spelling of a case-only difference", () => {
+    const [line] = describeDrift({ ...NONE, caseOnly: [{ listed: "player.safetensors", installed: "loras/Player.safetensors" }] });
+    expect(line).toContain("player.safetensors");
+    expect(line).toContain("Player.safetensors");
+    expect(line).toMatch(/preflight refuses/);
   });
 
   it.each(["missing", "empty"])("says it cannot tell when the models folder is %s", async (state) => {
@@ -91,6 +134,11 @@ describe("checkModelInventory.js", () => {
     const report = JSON.parse(stdout);
     expect(report.status).toBe("SKIP");
     for (const name of INSTALLED_MODELS) expect(stdout).not.toContain(name);
+  });
+
+  it("warns about a case-only difference", async () => {
+    await put(...INSTALLED_MODELS.map((name, i) => `loras/${i === 0 ? name.toUpperCase() : name}`));
+    expect((await run(dir)).stdout).toMatch(/^WARN/);
   });
 
   it("passes when every listed model is on disk", async () => {
