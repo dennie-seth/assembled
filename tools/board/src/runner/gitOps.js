@@ -832,32 +832,94 @@ export async function commitTaskFile({
   return commitPaths({ repoRoot, filePaths: [filePath], message, author, autoPush, pushBranch, logger });
 }
 
+async function lstatOrNull(p) {
+  try {
+    return await fs.lstat(p);
+  } catch (err) {
+    if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+    throw err;
+  }
+}
+
+/** Throws unless every symlink under `root` resolves (lexically) to a path inside `root`. */
+async function assertLinksStayInside(root) {
+  async function walk(dir) {
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        const target = await fs.readlink(full);
+        const resolved = path.resolve(path.dirname(full), target);
+        const rel = path.relative(root, resolved);
+        if (rel.startsWith("..") || path.isAbsolute(rel)) {
+          throw new Error(`link ${full} -> ${target} would lead outside the copy`);
+        }
+      } else if (entry.isDirectory()) {
+        await walk(full);
+      }
+    }
+  }
+  await walk(root);
+}
+
 /**
- * Creates a symlink at `<worktreeDir>/tools/board/node_modules` pointing to
- * `<repoRoot>/tools/board/node_modules` so that verification agents can run
- * `npm test` in a fresh worktree without first running `npm install`.
+ * Gives a run its OWN copy of the live board's packages at
+ * `<worktreeDir>/tools/board/node_modules` (T-0538). It used to be a symlink to the live folder,
+ * and `npm ci` in a worktree emptied the live folder behind it (2026-12-30).
  *
- * Best-effort: if the source doesn't exist yet (e.g. the main worktree hasn't
- * had `npm install` run yet) the call silently returns without creating the link.
- * Idempotent: if the destination already exists (symlink or real dir) it returns
- * without error.
+ * - No `tools/board` in the worktree: nothing happens. If `tools` or `tools/board` is itself a
+ *   link, throws (nothing is written through it).
+ * - Whatever is at the destination is removed first, before the source is even looked at: a link
+ *   only as the link (its target is untouched), a real folder without following any link in it.
+ * - A missing or empty source: nothing is created, a warning names the live folder.
+ * - The copy is made in `tools/board/.node_modules-copy/node_modules` (covered by the
+ *   `node_modules` rule in .gitignore), checked, moved into place, and the staging folder removed.
+ *   On any failure neither folder is left behind and the error is thrown.
+ * - Links are copied verbatim; any link ending outside the copy fails it.
+ * Async throughout so a 240 MB copy never blocks the server or its heartbeat.
  */
-export async function linkBoardNodeModules({ worktreeDir, repoRoot }) {
+export async function copyBoardNodeModules({ worktreeDir, repoRoot, logger = console, cpFn = fs.cp }) {
+  const toolsDir = path.join(worktreeDir, "tools");
+  const boardDir = path.join(toolsDir, "board");
+  for (const dir of [toolsDir, boardDir]) {
+    const st = await lstatOrNull(dir);
+    if (!st) return;
+    if (st.isSymbolicLink()) {
+      throw new Error(`${dir} is a link; refusing to write node_modules through it`);
+    }
+  }
+
   const src = path.join(repoRoot, "tools", "board", "node_modules");
-  const dest = path.join(worktreeDir, "tools", "board", "node_modules");
+  const dest = path.join(boardDir, "node_modules");
+  const stagingDir = path.join(boardDir, ".node_modules-copy");
+  const staged = path.join(stagingDir, "node_modules");
 
+  const existing = await lstatOrNull(dest);
+  if (existing) {
+    if (existing.isSymbolicLink()) await fs.unlink(dest);
+    else await fs.rm(dest, { recursive: true, force: true });
+  }
+  await fs.rm(stagingDir, { recursive: true, force: true });
+
+  let entries;
   try {
-    await fs.stat(src);
+    entries = await fs.readdir(src);
   } catch {
+    entries = [];
+  }
+  if (entries.length === 0) {
+    logger.warn(`copyBoardNodeModules: live node_modules at ${src} is missing or empty; the run gets none`);
     return;
   }
 
   try {
-    await fs.lstat(dest);
-    return;
-  } catch {
-    // dest doesn't exist — proceed to create symlink
+    await fs.mkdir(stagingDir, { recursive: true });
+    await cpFn(src, staged, { recursive: true, verbatimSymlinks: true, dereference: false });
+    await assertLinksStayInside(staged);
+    await fs.rename(staged, dest);
+  } catch (err) {
+    await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  } finally {
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
   }
-
-  await fs.symlink(src, dest);
 }
