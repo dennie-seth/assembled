@@ -395,7 +395,7 @@ metadata describing a card's status/fields/comments/attachments.
 | `TaskWatcher`/chokidar (`taskWatcher.js`) | **Removed** | Existed as a secondary "the board must not depend solely on the file watcher" signal (`runOrchestrator.js:132-136`'s own docstring) alongside the WS broadcast every write already does; with no `tasks/*.md` to watch, `_updateAndBroadcast`'s WS push is the only (and sufficient) channel |
 | `plannerDiffGuard.js` (git-diff mechanism) | **Removed**, logic ported to an app-level guard (see "The planner problem") | No git diff of `tasks/**` exists once cards aren't committed files |
 | `checkPlannerDiffGuard.js` / `validateBacklog.js` (scripts) | **Reworked** to query the DB instead of `fs.readdir`/git diff | Same checks (cycle, dangling ref, guardrails), different data source; "filename matches id" check is dropped — there's no filename |
-| `addWorktree`/`removeWorktree`/`commitAll`/`diffNames`/`push`/`getHeadCommit`/`linkBoardNodeModules` (`gitOps.js`) | **Kept, unchanged** | This is the *code* worktree/branch/PR machinery — completely orthogonal to card storage |
+| `addWorktree`/`removeWorktree`/`commitAll`/`diffNames`/`push`/`getHeadCommit`/`copyBoardNodeModules` (`gitOps.js`) | **Kept, unchanged** | This is the *code* worktree/branch/PR machinery — completely orthogonal to card storage |
 | `deploy.sh` | **Kept, unchanged** | Deploys board tool *code*; outage #2's rationale (line 13-20) — "the board commits runtime data to develop" — no longer applies once cards aren't committed, which makes this script's job strictly simpler (though its `--no-ff` merge stays correct/harmless regardless) |
 | "Refreshing the board" (`git pull`/checkout on the live worktree) | **Becomes safe** | With no card files in the working tree, a code pull can never touch, conflict with, or lose in-flight card state — this is the direct fix for the user's stated goal |
 
@@ -522,7 +522,7 @@ stays green throughout — a phase that would break it is split further, not shi
   fully superseded), `serviceRestart.js`'s `notifyPulled`/restart-coordinator path (dead per the table
   above), `commitTaskFile`/`commitPaths`/`pullDevelop`/`autoCommitCardsOnCreateFromEnv` from `gitOps.js`
   (keep `addWorktree`/`removeWorktree`/`commitAll`/`diffNames`/`push`/`getHeadCommit`/`mergeNoFF`/
-  `linkBoardNodeModules` — all still needed for code branches).
+  `copyBoardNodeModules` — all still needed for code branches).
 - `git rm -r tasks/` as its own isolated commit (easy to revert independently of the code-machinery
   removal commits in the same PR, if needed).
 - Rewrite `.claude/rules/js.md:12-13` and `.claude/agents/infra.md:30-31`'s file-per-card convention to

@@ -655,7 +655,7 @@ export class RunOrchestrator {
       await this._updateAndBroadcast(taskId, { attempts: 0 });
 
       // Fix-plan item #4: the status write comes BEFORE worktree setup. It used to sit after
-      // addWorktree + linkBoardNodeModules, so a run that was already tracked in activeCardIds
+      // addWorktree + copyBoardNodeModules, so a run that was already tracked in activeCardIds
       // still displayed as `ready` for the whole of a cold worktree creation -- and `ready` is
       // exactly what the auto-launch poller selects, which is what defeated its second idle
       // condition. The card must never be launchable-looking once this run owns it.
@@ -671,7 +671,14 @@ export class RunOrchestrator {
         return;
       }
 
-      await this.git.linkBoardNodeModules({ worktreeDir, repoRoot: this.repoRoot });
+      // T-0538: a per-run COPY, never a link to the live folder (a link let `npm ci` in a
+      // worktree empty the live board's packages). A failed copy stops the run before any agent.
+      try {
+        await this.git.copyBoardNodeModules({ worktreeDir, repoRoot: this.repoRoot });
+      } catch (err) {
+        await this._blocked(taskId, `node_modules copy failed: ${err.message}`);
+        return;
+      }
 
       const runLog = await this.createRunLogFn({ runsDir: this.runsDir, taskId, now: this.now });
       try {
