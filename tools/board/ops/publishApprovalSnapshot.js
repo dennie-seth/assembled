@@ -21,7 +21,13 @@
  * - More than `MAX_REMOVED_WITHOUT_OVERRIDE` removals publish nothing, unless a person runs this
  *   module by hand with `--allow-bulk-deletions=<exact number>`. The timer never does.
  *
- *   node tools/board/ops/publishApprovalSnapshot.js [--allow-bulk-deletions=N]
+ * - The first publication is made by hand. The timer never creates the branch: when it is missing
+ *   the publication does nothing and reports WAITING. A person creates it with `--first-publication`,
+ *   which refuses once the branch exists (checked again on every attempt).
+ * - Every attempt exports anew after its own fetch. The new tree is built from the three files alone
+ *   in a throw-away index with the fetched commit as parent; the old tree is never checked out.
+ *
+ *   node tools/board/ops/publishApprovalSnapshot.js [--first-publication | --allow-bulk-deletions=N]
  */
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -47,6 +53,20 @@ const BRANCH_REF = `refs/heads/${APPROVAL_DATA_BRANCH}`;
 const EXPORTER_PATH = path.resolve(HERE, "../scripts/exportApprovalLedger.js");
 const DEFAULT_TASKS_DIR = path.resolve(HERE, "../../../tasks");
 const MAX_PUSH_ATTEMPTS = 2;
+/** Fixed buffer for everything read from git or the exporter: a snapshot can be well over 1 MB. */
+const MAX_BUFFER = 64 * 1024 * 1024;
+
+/** What a person runs to create the branch. The timer never does. */
+export const FIRST_PUBLICATION_COMMAND = "cd tools/board && npm run publish:approval-snapshot -- --first-publication";
+
+/**
+ * Removes user names, passwords and tokens from every URL in a text (`scheme://user:pass@host` becomes
+ * `scheme://***@host`). Everything that can reach a result, the console or a log goes through this,
+ * because git copies the remote's URL into its error messages.
+ */
+export function redactSecrets(text) {
+  return String(text ?? "").replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s'"]*@/gi, "$1***@");
+}
 
 const GIT_IDENTITY = {
   GIT_AUTHOR_NAME: "board-approval-publisher",
@@ -80,7 +100,7 @@ if (!/^[0-9a-f]{40,64}$/.test(sha)) {
   process.exit(1);
 }
 function show(rev) {
-  return JSON.parse(execFileSync("git", ["show", rev + ":${SNAPSHOT_FILE}"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  return JSON.parse(execFileSync("git", ["show", rev + ":${SNAPSHOT_FILE}"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
 }
 let hasParent = true;
 try {
@@ -101,6 +121,13 @@ if (!Array.isArray(snapshot.removed_ids)) {
   problems.push("removed_ids is not a list");
 } else {
   const removed = new Set(snapshot.removed_ids);
+  if (removed.size !== snapshot.removed_ids.length) {
+    const seen = new Set();
+    for (const id of snapshot.removed_ids) {
+      if (seen.has(id)) problems.push(id + " is repeated in removed_ids");
+      seen.add(id);
+    }
+  }
   if (!hasParent) {
     if (removed.size > 0) problems.push("a first snapshot has removed_ids: " + [...removed].join(", "));
   } else {
@@ -190,12 +217,13 @@ ${script}
 async function run(execFileFn, cwd, args, env) {
   return execFileFn("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
+    maxBuffer: MAX_BUFFER,
     env: { ...process.env, ...GIT_IDENTITY, ...env }
   });
 }
 
 function fail(reason, message) {
-  return { ok: false, reason, message };
+  return { ok: false, reason, message: redactSecrets(message) };
 }
 
 function validateLedger(ledger) {
@@ -210,9 +238,12 @@ function validateLedger(ledger) {
 }
 
 /** Previous snapshot's card ids, or a failure result when it cannot be read. */
-async function readPreviousIds(execFileFn, dir) {
+async function readPreviousIds(execFileFn, dir, commit) {
   try {
-    const { stdout } = await run(execFileFn, dir, ["show", `FETCH_HEAD:${SNAPSHOT_FILE}`]);
+    // Only a regular file counts: a link on the branch is never followed.
+    const { stdout: entry } = await run(execFileFn, dir, ["ls-tree", commit, "--", SNAPSHOT_FILE]);
+    if (!/^100(644|755) blob /.test(entry)) throw new Error(`${SNAPSHOT_FILE} is not a regular file`);
+    const { stdout } = await run(execFileFn, dir, ["show", `${commit}:${SNAPSHOT_FILE}`]);
     const parsed = JSON.parse(stdout);
     if (!parsed || !Array.isArray(parsed.cards) || parsed.cards.some((c) => !c || typeof c.id !== "string")) {
       throw new Error("no cards list");
@@ -267,22 +298,23 @@ function checkDeletionCount(removed, allowBulkDeletions) {
  * One publication. Never throws for an expected failure; returns `{ ok, reason, message, ... }`.
  *
  * @param {object} p
- * @param {object} p.ledger exported ledger (`buildApprovalLedger` shape)
+ * @param {object} [p.ledger] exported ledger (`buildApprovalLedger` shape), used when no `exportLedger`
+ * @param {() => Promise<object>} [p.exportLedger] exports anew; called once per attempt, after its fetch
  * @param {{get: (id: string) => Promise<object|null>}} p.store asked for each missing card by id
  * @param {string} p.remoteUrl where the data branch lives
  * @param {number} [p.allowBulkDeletions] the exact number of removals a person accepts (manual only)
+ * @param {boolean} [p.firstPublication] manual only: create the branch; refused once it exists
  */
 export async function publishApprovalSnapshot({
   ledger,
+  exportLedger = async () => ledger,
   store,
   remoteUrl,
   allowBulkDeletions,
+  firstPublication = false,
   tmpRoot = os.tmpdir(),
   execFileFn = execFileAsync
 }) {
-  const invalid = validateLedger(ledger);
-  if (invalid) return invalid;
-
   const work = await fs.mkdtemp(path.join(tmpRoot, "approval-publish-"));
   try {
     let lastRefusal = "";
@@ -299,6 +331,20 @@ export async function publishApprovalSnapshot({
         return fail("remote-unreachable", `could not list ${APPROVAL_DATA_BRANCH} on the remote: ${err.message}`);
       }
 
+      // Checked on every attempt: the branch may have appeared (or not) since the last one.
+      if (head && firstPublication) {
+        return fail("branch-exists", `${APPROVAL_DATA_BRANCH} already exists -- --first-publication publishes nothing`);
+      }
+      if (!head && !firstPublication) {
+        return {
+          ok: true,
+          waiting: true,
+          reason: "waiting-for-first-publication",
+          message: `${APPROVAL_DATA_BRANCH} does not exist yet; a person creates it with: ${FIRST_PUBLICATION_COMMAND}`
+        };
+      }
+
+      let parent = null;
       let previousIds = [];
       if (head) {
         try {
@@ -306,13 +352,23 @@ export async function publishApprovalSnapshot({
         } catch (err) {
           return fail("fetch-failed", `could not fetch ${APPROVAL_DATA_BRANCH}: ${err.message}`);
         }
-        const previous = await readPreviousIds(execFileFn, dir);
+        parent = (await run(execFileFn, dir, ["rev-parse", "FETCH_HEAD^{commit}"])).stdout.trim();
+        const previous = await readPreviousIds(execFileFn, dir, parent);
         if (previous.failure) return previous.failure;
         previousIds = previous.ids;
-        await run(execFileFn, dir, ["checkout", "-q", "-B", "publish", "FETCH_HEAD"]);
       }
 
-      const exportedIds = new Set(ledger.cards.map((c) => c.id));
+      // Export only now, so the data put on top is never older than the parent it sits on.
+      let exported;
+      try {
+        exported = await exportLedger();
+      } catch (err) {
+        return fail("export-failed", `the export failed: ${err.stderr || err.message}`);
+      }
+      const invalid = validateLedger(exported);
+      if (invalid) return invalid;
+
+      const exportedIds = new Set(exported.cards.map((c) => c.id));
       const missing = previousIds.filter((id) => !exportedIds.has(id)).sort();
       const confirmed = await confirmRemoved(store, missing);
       if (confirmed.failure) return confirmed.failure;
@@ -320,35 +376,36 @@ export async function publishApprovalSnapshot({
       const countProblem = checkDeletionCount(removedIds, allowBulkDeletions);
       if (countProblem) return countProblem;
 
-      const snapshot = { ...ledger, card_count: ledger.cards.length, removed_ids: removedIds };
-      const keep = new Set([SNAPSHOT_FILE, README_FILE, WORKFLOW_FILE]);
-      if (head) {
-        const { stdout } = await run(execFileFn, dir, ["ls-files"]);
-        for (const tracked of stdout.split("\n").filter(Boolean)) {
-          if (!keep.has(tracked)) await fs.rm(path.join(dir, tracked), { force: true });
-        }
-      }
-      await fs.mkdir(path.join(dir, path.dirname(WORKFLOW_FILE)), { recursive: true });
-      await fs.writeFile(path.join(dir, SNAPSHOT_FILE), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-      await fs.writeFile(path.join(dir, README_FILE), README_TEXT, "utf8");
-      await fs.writeFile(path.join(dir, WORKFLOW_FILE), renderWorkflow(), "utf8");
-      await run(execFileFn, dir, ["add", "-A"]);
-      await run(execFileFn, dir, [
-        "commit",
-        "-q",
-        "--allow-empty",
-        "-m",
-        `[auto] approval snapshot (${snapshot.card_count} card(s), ${removedIds.length} removed)\n\nAutomated-by: publishApprovalSnapshot.js`
+      // The new tree holds three regular files and nothing else. It is built in a throw-away index, so
+      // neither the old tree nor anything from it is ever written to disk.
+      const snapshot = { ...exported, card_count: exported.cards.length, removed_ids: removedIds };
+      const files = new Map([
+        [SNAPSHOT_FILE, `${JSON.stringify(snapshot, null, 2)}\n`],
+        [README_FILE, README_TEXT],
+        [WORKFLOW_FILE, renderWorkflow()]
       ]);
+      const blobDir = path.join(work, `blobs-${attempt}`);
+      await fs.mkdir(blobDir);
+      const indexEnv = { GIT_INDEX_FILE: path.join(work, `index-${attempt}`) };
+      let n = 0;
+      for (const [name, content] of files) {
+        const blobPath = path.join(blobDir, `${(n += 1)}.blob`);
+        await fs.writeFile(blobPath, content, "utf8");
+        const { stdout: blob } = await run(execFileFn, dir, ["hash-object", "-w", "--", blobPath]);
+        await run(execFileFn, dir, ["update-index", "--add", "--cacheinfo", `100644,${blob.trim()},${name}`], indexEnv);
+      }
+      const tree = (await run(execFileFn, dir, ["write-tree"], indexEnv)).stdout.trim();
+      const message = `[auto] approval snapshot (${snapshot.card_count} card(s), ${removedIds.length} removed)\n\nAutomated-by: publishApprovalSnapshot.js`;
+      const commitArgs = ["commit-tree", tree, ...(parent ? ["-p", parent] : []), "-m", message];
+      const commit = (await run(execFileFn, dir, commitArgs)).stdout.trim();
 
       try {
-        await run(execFileFn, dir, ["push", "-q", remoteUrl, `publish:${BRANCH_REF}`]);
+        await run(execFileFn, dir, ["push", "-q", remoteUrl, `${commit}:${BRANCH_REF}`]);
       } catch (err) {
         lastRefusal = err.stderr || err.message;
         continue; // the branch moved under us: fetch it again and build on top of it
       }
-      const { stdout: commit } = await run(execFileFn, dir, ["rev-parse", "HEAD"]);
-      return { ok: true, reason: "published", commit: commit.trim(), removedIds, cardCount: snapshot.card_count };
+      return { ok: true, reason: "published", commit, removedIds, cardCount: snapshot.card_count };
     }
     return fail("push-refused", `the push to ${APPROVAL_DATA_BRANCH} was refused twice: ${String(lastRefusal).trim()}`);
   } finally {
@@ -378,7 +435,8 @@ export async function runPublication({
   execFileFn = execFileAsync,
   repoRoot = env.BOARD_REPO_ROOT ? path.resolve(env.BOARD_REPO_ROOT) : path.resolve(HERE, "../../.."),
   tmpRoot = os.tmpdir(),
-  allowBulkDeletions
+  allowBulkDeletions,
+  firstPublication = false
 } = {}) {
   const remote = env.BOARD_LEDGER_EXPORT_REMOTE || "origin";
   const storeKind = env.BOARD_TASK_STORE || "db";
@@ -393,20 +451,18 @@ export async function runPublication({
     }
 
     const out = path.join(exportDir, "ledger.json");
-    let ledger;
-    try {
-      await execFileFn("node", [EXPORTER_PATH, out], { cwd: repoRoot, env: { ...env, BOARD_TASK_STORE: storeKind } });
-      ledger = JSON.parse(await fs.readFile(out, "utf8"));
-    } catch (err) {
-      return fail("export-failed", `the export failed: ${err.stderr || err.message}`);
-    }
+    // Runs once per attempt, after that attempt's fetch (see publishApprovalSnapshot).
+    const exportLedger = async () => {
+      await execFileFn("node", [EXPORTER_PATH, out], { cwd: repoRoot, maxBuffer: MAX_BUFFER, env: { ...env, BOARD_TASK_STORE: storeKind } });
+      return JSON.parse(await fs.readFile(out, "utf8"));
+    };
 
     try {
       store = await openTaskStore({ ...env, BOARD_TASK_STORE: storeKind });
     } catch (err) {
       return fail("store-check-failed", `could not open the task store: ${err.message}`);
     }
-    return await publishApprovalSnapshot({ ledger, store, remoteUrl, allowBulkDeletions, tmpRoot, execFileFn });
+    return await publishApprovalSnapshot({ exportLedger, store, remoteUrl, allowBulkDeletions, firstPublication, tmpRoot, execFileFn });
   } finally {
     try {
       store?.close();
@@ -429,8 +485,13 @@ if (isMainModule) {
     }
     allowBulkDeletions = Number(value);
   }
-  runPublication({ allowBulkDeletions }).then((result) => {
-    console.log(result.ok ? `published ${result.commit} (${result.cardCount} cards, ${result.removedIds.length} removed)` : `${result.reason}: ${result.message}`);
-    process.exitCode = result.ok ? 0 : 1;
+  const firstPublication = process.argv.slice(2).includes("--first-publication");
+  runPublication({ allowBulkDeletions, firstPublication }).then((result) => {
+    const line = !result.ok || result.waiting
+      ? `${result.reason}: ${result.message}`
+      : `published ${result.commit} (${result.cardCount} cards, ${result.removedIds.length} removed)`;
+    console.log(redactSecrets(line));
+    // WAITING is not a published snapshot: by hand it is an error, the person asked for a publication.
+    process.exitCode = result.ok && !result.waiting ? 0 : 1;
   });
 }

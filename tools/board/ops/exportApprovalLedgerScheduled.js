@@ -33,7 +33,7 @@ import { execFile as execFileCb } from "node:child_process";
 import { promisify } from "node:util";
 import { decideLedgerExport, DEFAULT_REFRESH_THRESHOLD_HOURS } from "../src/lib/approvalLedgerScheduleDecision.js";
 import { APPROVAL_LEDGER_RELATIVE_PATH } from "../src/runner/approvalLedgerRegen.js";
-import { APPROVAL_DATA_BRANCH, runPublication } from "./publishApprovalSnapshot.js";
+import { APPROVAL_DATA_BRANCH, FIRST_PUBLICATION_COMMAND, redactSecrets, runPublication } from "./publishApprovalSnapshot.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -179,7 +179,8 @@ export async function runLedgerExport({
   const ledgerAbsPath = path.join(config.repoRoot, config.ledgerRelativePath);
 
   async function finish(exitCode, reason, extraLines = []) {
-    const summary = [`board-ledger-export ${timestamp}: ${reason}`, ...extraLines].join("\n");
+    // git copies the remote's URL into its errors; no user name or password reaches the log.
+    const summary = redactSecrets([`board-ledger-export ${timestamp}: ${reason}`, ...extraLines].join("\n"));
     await writeSummary({ mkdirFn, writeFileFn, appendFileFn, logDir: config.logDir, timestamp, summary, logFn });
     return { exitCode, reason, config, timestamp };
   }
@@ -321,23 +322,27 @@ export async function runScheduledExport({
   try {
     publish = await publishFn();
   } catch (err) {
-    publish = { ok: false, reason: "unexpected-error", message: err.message };
+    publish = { ok: false, reason: "unexpected-error", message: redactSecrets(err.message) };
   }
   let develop;
   try {
     develop = await developFn();
   } catch (err) {
-    develop = { exitCode: EXIT_CODE_GIT_FAILED, reason: "unexpected-error", message: err.message };
+    develop = { exitCode: EXIT_CODE_GIT_FAILED, reason: "unexpected-error", message: redactSecrets(err.message) };
   }
 
-  const lines = [
-    publish.ok
+  // A missing branch is waiting for a person, not a failure -- and never reported as "ok".
+  const publishLine = publish.waiting
+    ? `board-ledger-export: WAITING for the first publication by hand, nothing published to ${APPROVAL_DATA_BRANCH}: run ${FIRST_PUBLICATION_COMMAND}`
+    : publish.ok
       ? `board-ledger-export: publication to ${APPROVAL_DATA_BRANCH} ok (${publish.reason})`
-      : `board-ledger-export: publication to ${APPROVAL_DATA_BRANCH} FAILED: ${publish.reason}: ${publish.message ?? ""}`,
+      : `board-ledger-export: publication to ${APPROVAL_DATA_BRANCH} FAILED: ${publish.reason}: ${publish.message ?? ""}`;
+  const lines = [
+    publishLine,
     develop.exitCode === EXIT_CODE_OK
       ? `board-ledger-export: push to develop ok (${develop.reason})`
       : `board-ledger-export: push to develop FAILED: ${develop.reason}${develop.message ? `: ${develop.message}` : ""}`
-  ];
+  ].map(redactSecrets);
   for (const line of lines) logFn(line);
   const logDir = resolveConfig(env).logDir;
   try {

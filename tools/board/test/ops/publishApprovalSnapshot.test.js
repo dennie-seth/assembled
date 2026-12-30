@@ -44,6 +44,7 @@ function git(cwd, ...args) {
   return execFileSync("git", args, {
     cwd,
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: "t",
@@ -183,7 +184,7 @@ describe("one branch", () => {
       if (cmd !== "git") throw Object.assign(new Error("export exploded"), { stderr: "export exploded" });
       return execFileAsync(cmd, args, opts);
     };
-    const result = await runPublication({ env, execFileFn: failingExec, repoRoot: checkout, tmpRoot });
+    const result = await runPublication({ env, execFileFn: failingExec, repoRoot: checkout, tmpRoot, firstPublication: true });
     expect(result.ok).toBe(false);
     expect(otherRefs(remote)).toBe(before);
     expect(branchHead(remote)).toBeNull();
