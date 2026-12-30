@@ -112,7 +112,30 @@ function altKeydownOnActive(key) {
   return altKeydown(document.activeElement ?? document.body, key);
 }
 
+// happy-dom answers getModifierState("AltGraph") with `altKey`, so every plain Alt press would
+// look like AltGr. A real browser reports AltGraph only when that key is down. Make the test
+// environment spec-correct; the AltGr test stubs it per event.
+const happyDomGetModifierState = KeyboardEvent.prototype.getModifierState;
+
+// createApp registers a document-level keydown listener and has no teardown, so apps from earlier
+// tests would keep answering key events in later ones. Track and remove them after each test.
+const realAddEventListener = document.addEventListener.bind(document);
+let keydownListeners = [];
+beforeEach(() => {
+  document.addEventListener = (type, listener, options) => {
+    if (type === "keydown") keydownListeners.push(listener);
+    return realAddEventListener(type, listener, options);
+  };
+  KeyboardEvent.prototype.getModifierState = function (name) {
+    return String(name) === "AltGraph" ? false : happyDomGetModifierState.call(this, name);
+  };
+});
+
 afterEach(() => {
+  KeyboardEvent.prototype.getModifierState = happyDomGetModifierState;
+  for (const listener of keydownListeners) document.removeEventListener("keydown", listener);
+  keydownListeners = [];
+  document.addEventListener = realAddEventListener;
   document.body.innerHTML = "";
 });
 
@@ -395,7 +418,7 @@ describe("keys do nothing without a visible card", () => {
     const before = document.activeElement;
     for (const key of ["ArrowDown", "ArrowUp", "c", "a"]) {
       const event = altKeydown(document.body, key);
-      expect(event.defaultPrevented).toBe(false);
+      expect(event.defaultPrevented, key).toBe(false);
     }
     expect(document.activeElement).toBe(before);
 
