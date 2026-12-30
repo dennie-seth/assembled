@@ -841,16 +841,30 @@ async function lstatOrNull(p) {
   }
 }
 
-/** Throws unless every symlink under `root` resolves (lexically) to a path inside `root`. */
+/**
+ * Throws unless `root` is a real directory and every symlink under it, resolved through the file
+ * system (`realpath`), ends inside the real `root`. Absolute, broken and circular links all fail.
+ */
 async function assertLinksStayInside(root) {
+  const rootStat = await fs.lstat(root);
+  if (!rootStat.isDirectory()) throw new Error(`${root} is not a real directory (link or file)`);
+  const realRoot = await fs.realpath(root);
   async function walk(dir) {
     for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isSymbolicLink()) {
         const target = await fs.readlink(full);
-        const resolved = path.resolve(path.dirname(full), target);
-        const rel = path.relative(root, resolved);
-        if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        if (path.isAbsolute(target)) {
+          throw new Error(`link ${full} -> ${target} is absolute; it would lead outside the copy`);
+        }
+        let real;
+        try {
+          real = await fs.realpath(full);
+        } catch (err) {
+          throw new Error(`link ${full} -> ${target} is broken or circular (${err.code})`);
+        }
+        const rel = path.relative(realRoot, real);
+        if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
           throw new Error(`link ${full} -> ${target} would lead outside the copy`);
         }
       } else if (entry.isDirectory()) {
@@ -874,7 +888,10 @@ async function assertLinksStayInside(root) {
  * - The copy is made in `tools/board/.node_modules-copy/node_modules` (covered by the
  *   `node_modules` rule in .gitignore), checked, moved into place, and the staging folder removed.
  *   On any failure neither folder is left behind and the error is thrown.
- * - Links are copied verbatim; any link ending outside the copy fails it.
+ * - The source must be a real directory (a link throws). Only ENOENT/ENOTDIR count as missing;
+ *   any other read error throws.
+ * - Links are copied verbatim; each is resolved with realpath and must end inside the copy, both
+ *   before and after the move. Absolute, broken and circular links fail it.
  * Async throughout so a 240 MB copy never blocks the server or its heartbeat.
  */
 export async function copyBoardNodeModules({ worktreeDir, repoRoot, logger = console, cpFn = fs.cp }) {
@@ -902,9 +919,14 @@ export async function copyBoardNodeModules({ worktreeDir, repoRoot, logger = con
 
   let entries;
   try {
+    const srcStat = await fs.lstat(src);
+    if (srcStat.isSymbolicLink()) {
+      throw new Error(`live node_modules at ${src} is a link; refusing to copy it (the run would share the packages)`);
+    }
     entries = await fs.readdir(src);
-  } catch {
-    entries = [];
+  } catch (err) {
+    if (err.code === "ENOENT" || err.code === "ENOTDIR") entries = [];
+    else throw err;
   }
   if (entries.length === 0) {
     logger.warn(`copyBoardNodeModules: live node_modules at ${src} is missing or empty; the run gets none`);
@@ -914,8 +936,10 @@ export async function copyBoardNodeModules({ worktreeDir, repoRoot, logger = con
   try {
     await fs.mkdir(stagingDir, { recursive: true });
     await cpFn(src, staged, { recursive: true, verbatimSymlinks: true, dereference: false });
-    await assertLinksStayInside(staged);
+    await assertLinksStayInside(staged); // also checks the staged folder is a real directory
     await fs.rename(staged, dest);
+    // a relative link can leave the staging folder by its name and come back in: judge again
+    await assertLinksStayInside(dest);
   } catch (err) {
     await fs.rm(dest, { recursive: true, force: true }).catch(() => {});
     throw err;
