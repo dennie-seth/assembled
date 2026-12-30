@@ -66,7 +66,7 @@ Since nothing is fixed by hand, acceptance must be machine-checkable. These are 
 | **Indexed preservation** | Packed atlas is still PIL mode `P` with the expected palette. Pillow silently converts to RGB on several operations. |
 | **Background transparency** | Every sprite declares a transparent background: mode `P` + a tRNS chunk on the background index, or real alpha. An opaque sprite fails. See P-6. |
 
-Sheets rendered by Blender under DL-33 (§3.8) pass the same gate: palette, index meaning, transparency, cell fit, visibility and character checks. They also need a complete Blender provenance record, whose files, credits and palette the gate reads. §3.8 lists which DL-33 requirement is checked by which command.
+Sheets rendered by Blender under DL-33 (§3.8) must meet the same requirements: palette, index meaning, transparency, cell fit, visibility and character checks. They also need a complete Blender provenance record. §3.8 lists what a command checks and what is left to people or a later card.
 
 **Human review remains the terminal gate.** The agent takes a set to `review`; a person accepts or rejects. `done` stays human-only (`PLAN.md` Phase 2). The automated checks decide whether a set is *eligible* for review, not whether it is good.
 
@@ -82,7 +82,7 @@ The chroma mechanic (`01` §8) renders foreign objects by swapping the palette L
 
 Build-time check: every asset's index histogram falls inside the canonical slot set. Same class of check as INV-12, same place in CI.
 
-**Blender art (DL-33, DL-34).** In Signal Tower Blender art, the hero's palette is used by the hero's sheets only; all other Signal Tower Blender art uses `home_palette.json`. Whether the hero's palette satisfies P-4, how the hero's colours change in a swap, and the palettes of other levels and worlds are open. The gate checks that each slot has its registered colour; it says nothing about P-4 between palettes.
+**Blender art (DL-33, DL-34).** In Signal Tower Blender art, the hero's palette is used by the hero's sheets only; all other Signal Tower Blender art uses `home_palette.json`. Whether the hero's palette satisfies P-4, how the hero's colours change in a swap, and the palettes of other levels and worlds are open (DL-34). The gate checks that each slot has its registered colour; it says nothing about P-4 between palettes.
 
 **Consequence for storage:** assets are indexed PNGs. The palette is a separate 1D LUT texture, not baked into the image.
 
@@ -97,7 +97,7 @@ generate (SDXL + style LoRA, integer multiple of target)
   -> commit sprite to assets/final/
 ```
 
-This chain is the diffusion route (DL-30). Sheets rendered by Blender under DL-33 do not start from a diffusion sample: committed scripts build, animate, render and reduce them (§3.8), and they then pass the same gate (§2).
+This chain is the diffusion route (DL-30). Sheets rendered by Blender under DL-33 do not start from a diffusion sample: committed scripts build, animate, render and reduce them (§3.8), and they must meet the same requirements (§2).
 
 **Downscale is box/area averaging.** Nearest-neighbour discards ~99% of pixels and aliases badly; Lanczos rings and its halos quantize into visible garbage. Box averaging preserves the most information for the quantizer to work with.
 
@@ -225,6 +225,8 @@ A script drawing a shape, silhouette or colour directly into a sprite is still f
 
 These licence rules do not extend to the 2D pipeline. The diffusion route's model licences stay as `.claude/rules/assets.md` lists them.
 
+Generated references are made in ComfyUI with SDXL and a LoRA trained for this purpose, except for the named material sheet below. Every image fed into generation must itself be an accepted reference and be recorded.
+
 **Exceptions, as DL-33 has them. They are not general permissions.**
 
 - `signal_tower_material_sheet.png` was made with SDXL and without a LoRA. DL-33 accepts it by name, as the source of the colours of `home_palette.json`. It is not a precedent for any other picture.
@@ -234,8 +236,8 @@ These licence rules do not extend to the 2D pipeline. The diffusion route's mode
 **Palettes.**
 
 - In Signal Tower Blender art, the hero's palette and the goggle green are for hero sheets only (DL-34), and within those sheets only the goggle lens may use the green. All other Signal Tower Blender art uses `home_palette.json`, and `home_palette.json` stays at 16 slots.
-- The green `#7ff0b0` is outside the 16 slots. It is allowed for the lamps, the tear and the resonance key (DL-35), and for the slot of an occupied locker (DL-36), and for nothing else. The picture's record names it in `palette_exception`.
-- Open: whether the hero's palette satisfies P-4, how the hero's colours change in a palette swap, the palettes of other levels and worlds, and whether foreign palettes may use the lens green.
+- The green `#7ff0b0` is outside the 16 slots. It applies to Signal Tower Blender pictures that use the home palette and are not indexed. It is allowed for the lamps, the tear (including its emitted light and reflections) and the resonance key (DL-35), and for the slot of an occupied locker (DL-36), and for nothing else. The picture's record names it in `palette_exception`. The record cites DL-36 when its uses include the occupied locker slot, and DL-35 otherwise.
+- Open (DL-34): whether the hero's palette satisfies P-4, how the hero's colours change in a palette swap, the palettes of other levels and worlds, and whether foreign palettes may use the lens green.
 
 **Which DL-33 requirement is checked by what.** Each requirement is checked by a named command, or left to people or to a later card.
 
@@ -244,9 +246,16 @@ These licence rules do not extend to the 2D pipeline. The diffusion route's mode
 | Clean rebuild gives identical pixels | No command. The gate reads records and files; it does not run Blender. | People (the reviewer rebuilds with the recorded version) |
 | Credits for CC-BY and CC-BY-SA training pictures | `asset-gate palette-sweep` (CI job "Blender palette sweep") reads the LoRA manifest against `CREDITS.md` | People, for pictures left out of the manifest |
 | Ancestry of every image fed into generation | `asset-gate palette-sweep` follows each record's input chain to a prompt, an accepted drawing or an accepted picture | People, for a reference left out of the record |
-| Workflow contents (models, inputs) | `asset-gate palette-sweep` reads each recorded workflow file | A later card, for models beyond what it recognises |
-| Character checks (CHR-1, frame delta, motion fidelity) | `asset-gate character-gate` | People, for whether the character is the game's |
-| Lens material (green only on the goggle lens, and `#7ff0b0` only on its allowed uses) | `asset-gate palette-sweep` checks colours against the register and the record | People: the gate cannot see what a green pixel shows or whether a locker is occupied |
+| Workflow contents | `asset-gate palette-sweep` compares each recorded ComfyUI workflow (API format) with the record's model file names, image inputs, positive prompt and seed. Unsupported node types and models that are not accepted fail. | People, for whether the recorded workflow was really used. Another model needs its own decision and a gate change. |
+| Character checks | `asset-gate character-gate` checks character-class records: CHR-1, the idle frame-delta cap and the motion checks that apply. Sheets of other classes do not get these checks. | A later card: the gate does not yet support Blender's non-square cells, its rig data or its `palette_source` record. No threshold is waived. People, for whether the character is the game's. |
+| Lens material | Lens green only on the goggle lens; `#7ff0b0` only on its allowed uses. `asset-gate palette-sweep` checks colours against the register and the record | People: the gate cannot see what a green pixel shows or whether a locker is occupied |
+| Committed generator, scripts, complete record and file hashes | `asset-gate palette-sweep` checks the record structure, required files and their applicable hashes. Missing generated reference pictures and LoRA weights are reported without failing, except that the required DL-34 hero picture must be present. | People, for completeness and any inputs the record omits. |
+| Accepted references, drawings and training licences | `asset-gate palette-sweep`, which reads what the records and the LoRA manifest declare | People, for the real rights, references that were only looked at, and images that closely copy one training picture |
+| Motion source and body proportions | `asset-gate palette-sweep`, for a recorded motion source only | People, for proportions measured from accepted references |
+| Palette and index meaning | `asset-gate palette-sweep` checks visible colours against the registered palette and recorded exceptions. It checks slot meaning for indexed pictures only. | The P-4 row below stays separate. |
+| Transparency | `asset-gate transparency-sweep`, with its documented exemptions | People, for what the exemptions cover |
+| Visibility | `asset-gate visibility-sweep` | People |
+| Cell fit | No command checks shipped sheets, although the function `check_cell_fit` exists | People or a later card |
 | P-4 for the hero's palette | No command. Slot meaning inside one palette is checked; P-4 across palettes is open (DL-34). | A later card, after a decision |
 | Human approval | No command. The board parks the card in `review`. | People (@DennieSeth) |
 | `ASSET_PROVENANCE.md` row | No command checks the row | People (the reviewer); the sidecar record is checked by `asset-gate palette-sweep` |

@@ -48,8 +48,8 @@ Derived from the reference, not invented:
 Blender renders under DL-33 are a second permitted origin of shipped 2D art, beside diffusion samples; `13-asset-pipeline.md` §3.8 describes the route. The palette rules for the Signal Tower:
 
 - **The hero's palette and goggle green are for hero sheets only (DL-34).** Other Signal Tower Blender art uses `home_palette.json`; `home_palette.json` stays at 16 slots. Within hero sheets only the goggle lens may use the green.
-- **The green `#7ff0b0`** is outside the 16 slots. It is allowed for the lamps, the tear and the resonance key (DL-35), and, by DL-36, for the slot of an occupied locker. The slot of an empty locker does not show it. These four uses are **accepted exceptions** to the colour signal below: `#7ff0b0` has a chroma of 113, far above the home greens, so they can weaken the difference between home and foreign objects. In any palette, being pale is never by itself a reason to refuse a colour.
-- **Still open:** whether the hero's palette satisfies P-4, the palettes of other worlds and levels, and whether foreign palettes may use the lens green.
+- **The green `#7ff0b0`** applies to Signal Tower Blender pictures that use the home palette and are not indexed. It is outside the 16 slots. It is allowed for the lamps, the tear (including its emitted light and reflections) and the resonance key (DL-35), and, by DL-36, for the slot of an occupied locker. The slot of an empty locker does not show it. These four uses are **accepted exceptions** to the colour signal below: `#7ff0b0` has a chroma of 113, far above the home greens, so they can weaken the difference between home and foreign objects. In any palette, being pale is never by itself a reason to refuse a colour.
+- **Still open (DL-34):** whether the hero's palette satisfies P-4, the palettes of other worlds and levels, and whether foreign palettes may use the lens green.
 
 ### Foreign universes — chroma
 
