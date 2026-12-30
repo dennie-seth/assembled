@@ -211,6 +211,10 @@ export async function launchCardRun({
   acquireGpuLeaseFn = acquireGpuLease
 }) {
   const isManualOverride = trigger === LAUNCH_TRIGGERS.MANUAL;
+  // T-0485: the trigger travels on to the orchestrator -- a manual (Run button) launch is exempt
+  // from quiet hours, an automatic one is not. Auto launches keep the one-argument call shape.
+  const startRun = () =>
+    isManualOverride ? orchestrator.runCard(id, { trigger: LAUNCH_TRIGGERS.MANUAL }) : orchestrator.runCard(id);
   if (!orchestrator) {
     throw new CardLaunchError("Agent Runner is not configured on this server", 501);
   }
@@ -476,7 +480,7 @@ export async function launchCardRun({
           // launch, so no cleanup is needed for the checks above it -- they either already threw
           // (nothing to release here) or passed.
           await acquireGpuLeaseGate();
-          runCardPromise = orchestrator.runCard(id);
+          runCardPromise = startRun();
           return task;
         }
       });
@@ -497,7 +501,7 @@ export async function launchCardRun({
           // (FIX ROUND 1).
           logger.log(`wip-gate enforcement: manual override for ${id} -- advisory/admission pipeline failed, launch proceeds unaffected: ${err.message}`);
           await acquireGpuLeaseGate();
-          runCardPromise = orchestrator.runCard(id);
+          runCardPromise = startRun();
         } else {
           if (runsDir && executionId !== null && invocationId !== null) {
             await releaseReservationFn({
@@ -519,7 +523,7 @@ export async function launchCardRun({
         // the GPU lease (when required) is never bypassable by ANY of this pipeline's own
         // fail-open conditions, enforcement included.
         await acquireGpuLeaseGate();
-        runCardPromise = orchestrator.runCard(id);
+        runCardPromise = startRun();
       }
     }
   }
@@ -530,7 +534,7 @@ export async function launchCardRun({
   // (via `acquireGpuLeaseGate` + `orchestrator.runCard`) or throws before reaching here.
   if (!runCardPromise) {
     await acquireGpuLeaseGate();
-    runCardPromise = orchestrator.runCard(id);
+    runCardPromise = startRun();
   }
 
   if (runsDir && executionId !== null && invocationId !== null) {

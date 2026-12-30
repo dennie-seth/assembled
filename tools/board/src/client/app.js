@@ -24,6 +24,7 @@ import { renderCreateForm } from "./createForm.js";
 import { renderGitStatusBar } from "./gitStatusBar.js";
 
 export function createApp({
+  drafts = null,
   boardRoot,
   detailRoot,
   consoleRoot,
@@ -100,6 +101,7 @@ export function createApp({
     }
     if (detailRoot) {
       renderDetailPanel(detailRoot, selected, {
+        drafts,
         onSave: handleSave,
         onClose: handleClose,
         onDelete: handleDelete,
@@ -139,7 +141,21 @@ export function createApp({
   const renderGate = createRenderGate({ render, roots: renderRoots });
 
   async function applyPatch(taskId, patch) {
-    const updated = await patchTaskImpl(taskId, patch);
+    const current = tasks.find((task) => task.id === taskId);
+    const base = current && drafts?.expected(current, patch);
+    let updated;
+    if (base) {
+      if (drafts.pending.has(taskId)) throw new Error("Already saving this text. Try again shortly.");
+      drafts.pending.add(taskId);
+      try {
+        updated = await patchTaskImpl(taskId, patch, base);
+        drafts.acknowledge(updated, patch, base);
+      } finally {
+        drafts.pending.delete(taskId);
+      }
+    } else {
+      updated = await patchTaskImpl(taskId, patch);
+    }
     tasks = tasks.map((task) => (task.id === updated.id ? updated : task));
     error = null;
     render();

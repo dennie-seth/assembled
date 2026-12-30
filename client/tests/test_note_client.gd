@@ -12,9 +12,9 @@ extends SceneTree
 ## from client/. Exit 0 on PASS, 1 on any failure.
 
 ## Local port for the in-process HTTP mock server.
-const MOCK_PORT: int = 19994
+const MOCK_PORT: int = 19968
 ## Port with nothing listening — used to trigger a connect timeout.
-const TIMEOUT_PORT: int = 19993
+const TIMEOUT_PORT: int = 19967
 ## Short connect+transfer timeout so the timeout test completes quickly.
 const SHORT_TIMEOUT_MS: int = 200
 
@@ -71,6 +71,8 @@ class MockHttpServer:
 	var _pending: Array = []
 	## Queued {status: int, body: String} responses to send.
 	var _queue: Array = []
+	var _incoming: Dictionary = {}
+	var last_request_line: String = ""
 
 	func listen(port: int) -> bool:
 		return _tcp.listen(port, "127.0.0.1") == OK
@@ -91,8 +93,16 @@ class MockHttpServer:
 		for conn: StreamPeerTCP in _pending:
 			conn.poll()
 			if conn.get_available_bytes() > 0 and _queue.size() > 0:
-				# Drain the incoming request (content irrelevant for mocking).
-				var _discard = conn.get_data(conn.get_available_bytes())
+				# TCP can split even a short request across reads.
+				var chunk: Array = conn.get_data(conn.get_available_bytes())
+				if chunk[0] != OK:
+					continue
+				var text: String = _incoming.get(conn, "") + chunk[1].get_string_from_ascii()
+				if not text.contains("\r\n\r\n"):
+					_incoming[conn] = text
+					continue
+				last_request_line = text.get_slice("\r\n", 0)
+				_incoming.erase(conn)
 				var r: Dictionary = _queue.pop_front()
 				_send(conn, r.status, r.body)
 				done.append(conn)
@@ -312,13 +322,21 @@ func _test_fetch_success(mock: MockHttpServer) -> Array[String]:
 	client.notes_fetched.connect(cap.on_notes_fetched)
 
 	mock.queue(200, "[]")
-	client.fetch_notes(1, 1, 10)
+	client.fetch_notes(3, 2, 7)
 	var completed: bool = _drive(client, cap, mock, 5000.0)
 	client.free()
 
 	if not completed:
 		failures.append("fetch_success: no notes_fetched signal received")
 		return failures
+
+	# GET uses the server query names. POST uses shorter JSON keys.
+	var target := mock.last_request_line.get_slice(" ", 1)
+	var pairs := target.get_slice("?", 1).split("&")
+	pairs.sort()
+	if (not mock.last_request_line.begins_with("GET /v1/notes?")
+			or pairs != PackedStringArray(["anchor_tag=2", "archetype_id=3", "limit=7"])):
+		failures.append("fetch_success: incorrect request " + mock.last_request_line)
 
 	var ev: Dictionary = cap.events[0]
 	if ev.state != NoteClient.STATE_OK:

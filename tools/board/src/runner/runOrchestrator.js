@@ -10,12 +10,18 @@ import { resolveAllowedTools } from "./toolAllowlist.js";
 import { createRunLog } from "./runLog.js";
 import { writeRunState, clearRunState } from "./runState.js";
 import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesystemLiveness.js";
+import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
-import { regenerateApprovalLedgerIfChanged } from "./approvalLedgerRegen.js";
+import {
+  APPROVAL_LEDGER_RELATIVE_PATH,
+  regenerateApprovalLedgerIfChanged,
+  classifyBranchForLedger,
+  restoreLedgerToMergeBase
+} from "./approvalLedgerRegen.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
-import { buildPrTitle, buildPrBody } from "./prBuilder.js";
+import { buildPrTitle, buildPrBody, replaceBoardPart } from "./prBuilder.js";
 import {
   materializePlannerFileView,
   cleanupPlannerFileView,
@@ -42,6 +48,13 @@ import { checkHostStatePreflight } from "./hostStatePreflight.js";
 import { KNOWN_HOST_ISSUES } from "./knownHostIssues.js";
 import { assertRunnerMayApply, needsApproval, parkedForApprovalComment } from "../lib/approvalGate.js";
 import { roundsSinceDeliverable, roundCapParkedComment, ROUND_CAP } from "../lib/roundCap.js";
+import { TRANSITIONS } from "./lifecycle.js";
+import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
+import { findAcceptanceSection, freezeAcceptance, substituteAcceptance, readAcceptanceEdit, editorSourceOf, acceptanceHash as acceptanceHashOf } from "./acceptanceFreeze.js";
+import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
+
+/** T-0486: how long _runPhase waits, after an exit, for stdout/stderr to end before deciding why. */
+export const DEFAULT_STREAM_END_WAIT_MS = 3000;
 
 /**
  * Default hard cap on total implementer/reviewer runs a card can consume across its bounded
@@ -177,7 +190,7 @@ export function resolvePhaseTimeoutMs(
 }
 
 /** PHASE_TIMEOUT_MS env var: a global override across every agent, or null when unset/invalid. */
-function phaseTimeoutOverrideFromEnv() {
+export function phaseTimeoutOverrideFromEnv() {
   const raw = process.env[PHASE_TIMEOUT_ENV_VAR];
   const parsed = Number(raw);
   return raw && Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -355,6 +368,7 @@ export class RunOrchestrator {
     inactivityTimeoutMs = inactivityTimeoutOverrideFromEnv(),
     inactivityTimeoutsByAgent = INACTIVITY_TIMEOUT_MS_BY_AGENT,
     livenessProbeIntervalMs = DEFAULT_LIVENESS_PROBE_INTERVAL_MS,
+    streamEndWaitMs = DEFAULT_STREAM_END_WAIT_MS,
     probeLivenessMtimeFn = probeLivenessMtime,
     repoRoot,
     worktreesDir = path.join(repoRoot, "worktrees"),
@@ -389,9 +403,19 @@ export class RunOrchestrator {
     createCardFn = createCardDefault,
     hostIssueRegistry = KNOWN_HOST_ISSUES,
     now = () => new Date(),
+    quietHours = quietHoursFromEnv(),
     sleepFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    readAcceptanceEditFn = readAcceptanceEdit,
     onIdle = () => {}
   }) {
+    /** T-0449: who/when edited the live Acceptance text (db card_events); null when unknown. */
+    this.readAcceptanceEditFn = readAcceptanceEditFn;
+    /** T-0449: taskId -> the Acceptance section frozen for the run in flight (memory only). */
+    this._freezes = new Map();
+    /** T-0485: the 00:00-10:00 Europe/Budapest window; see quietHours.js. */
+    this.quietHours = quietHours;
+    /** taskId -> launch trigger of the run in flight ("auto" unless the Run button started it). */
+    this._runTriggers = new Map();
     this.store = store;
     this.hub = hub;
     this.runner = runner;
@@ -406,6 +430,7 @@ export class RunOrchestrator {
     this.inactivityTimeoutMs = inactivityTimeoutMs ?? null;
     this.inactivityTimeoutsByAgent = inactivityTimeoutsByAgent;
     this.livenessProbeIntervalMs = livenessProbeIntervalMs;
+    this.streamEndWaitMs = streamEndWaitMs;
     this.probeLivenessMtimeFn = probeLivenessMtimeFn;
     this.repoRoot = repoRoot;
     this.worktreesDir = worktreesDir;
@@ -442,6 +467,10 @@ export class RunOrchestrator {
     this._lastRunMarker = new Map();
     /** taskIds whose branch a successful PASS already pushed, so the finally block does not re-push. */
     this._branchPushed = new Set();
+    /** taskIds whose PR branch must not be pushed by the finally block: a refused ledger step sent the work to a recovery branch (T-0504). */
+    this._recoveryHeld = new Set();
+    /** T-0508: taskId -> { head, developCommit } the reviewer last tested (memory only). */
+    this._reviewedStates = new Map();
     this.clearRunStateFn = clearRunStateFn;
     this.createCardFn = createCardFn;
     this.hostIssueRegistry = hostIssueRegistry;
@@ -557,6 +586,12 @@ export class RunOrchestrator {
    * them here.
    */
   async _preserveBranch(taskId, worktreeDir, branch) {
+    // T-0504: a card with a PR whose PASS was refused already put its work on a recovery branch.
+    // The PR's own branch on origin must not move, so nothing is pushed here.
+    if (this._recoveryHeld?.delete(taskId)) {
+      console.log(`assembled-board: not pushing ${branch} for ${taskId} -- its work went to a recovery branch`);
+      return;
+    }
     try {
       const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch });
       if (changedPaths.length === 0) {
@@ -570,7 +605,7 @@ export class RunOrchestrator {
     }
   }
 
-  async runCard(taskId) {
+  async runCard(taskId, { trigger = "auto" } = {}) {
     const task = await this.store.get(taskId);
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
@@ -598,6 +633,11 @@ export class RunOrchestrator {
     const worktreeDir = path.join(this.worktreesDir, taskId);
 
     this.activeCardIds.add(taskId);
+    // T-0485: a run started by the Run button is exempt from quiet hours (a person pressed it).
+    this._runTriggers.set(taskId, trigger);
+    if (trigger === "manual" && quietState(this.now().getTime(), this.quietHours).quiet) {
+      console.log(`assembled-board: ${taskId} is running in quiet hours (manual trigger -- exempt)`);
+    }
     // T-0367 fix round (Codex review 2026-09-12, P1): minted/persisted before ANY process is
     // spawned (worktree setup, planner, implementer, reviewer, merge-conflict all follow this),
     // so every usage-ledger entry this run produces carries the SAME id -- a rerun of this same
@@ -657,6 +697,9 @@ export class RunOrchestrator {
         await this._preserveBranch(taskId, worktreeDir, branch);
       }
       this.activeCardIds.delete(taskId);
+      this._freezes.delete(taskId);
+      this._runTriggers.delete(taskId);
+      this._reviewedStates.delete(taskId);
       // Best-effort: the orphan reaper only ever trusts a *present* runstate file, so once
       // there's no more span of runCard() left to protect, clearing it (rather than leaving a
       // stale pid behind) keeps a future restart's liveness check from having to reason about
@@ -701,6 +744,7 @@ export class RunOrchestrator {
   async _runCardInWorktree(taskId, task, worktreeDir, branch, runLog, reused = false) {
     // Unassigned cards run planner first to expand the spec, then a generic implementer.
     if (task.agent === null) {
+      if (await this._stopForQuietHours(taskId, "planning", "planner", runLog)) return;
       const plannerOk = await this._planUnassignedCard(taskId, task, worktreeDir, runLog);
       if (!plannerOk) return;
     }
@@ -717,8 +761,10 @@ export class RunOrchestrator {
     // missing Acceptance section would prevent legitimate recovery runs (the Blocked note
     // appended to the body doesn't add an Acceptance section, so a previously-valid card
     // that was blocked mid-run would be permanently un-runnable).
+    let startCopy = null;
     if (task.status !== "blocked") {
       const preFlightTask = await this.store.get(taskId);
+      startCopy = preFlightTask;
       const preflight = checkAcceptancePreflight(preFlightTask);
       if (!preflight.ok) {
         await this._blocked(taskId, preflight.message);
@@ -789,6 +835,10 @@ export class RunOrchestrator {
       }
     }
 
+    // T-0449: freeze the Acceptance section from the same copy the start checks passed (or, for a
+    // blocked card that skipped them, a copy read now, after planning). Never later than this.
+    if (!(await this._freezeAcceptance(taskId, startCopy ?? (await this.store.get(taskId)), runLog))) return;
+
     let currentReused = reused;
     const attemptRecords = [];
     // T-0343: this card's own attempt budget, falling back to MAX_AUTO_RETRY_ATTEMPTS when the
@@ -805,7 +855,7 @@ export class RunOrchestrator {
       const liveTask = await this.store.get(taskId);
       await this._updateAndBroadcast(taskId, { attempts: attempt });
 
-      const { stop, verdict, events } = await this._runAttempt(
+      const attemptResult = await this._runAttempt(
         taskId,
         liveTask,
         effectiveAgent,
@@ -815,7 +865,10 @@ export class RunOrchestrator {
         currentReused,
         attempt
       );
-      if (stop) return;
+      if (attemptResult.stop) return;
+      const { events } = attemptResult;
+      // T-0449: attach what was judged to the verdict before any branch below handles it.
+      const verdict = this._withJudgment(taskId, attemptResult.verdict);
 
       if (verdict.verdict === "PASS") {
         await this._handlePass(taskId, liveTask, worktreeDir, branch, verdict, runLog, currentReused, effectiveAgent);
@@ -880,12 +933,226 @@ export class RunOrchestrator {
     }
   }
 
+  /**
+   * T-0508: merges `origin/<base>` into the worktree just before the reviewer starts, with a normal
+   * merge and no push, so the reviewer tests the branch together with current develop.
+   *
+   * Returns `{ stop: true }` when the run was cancelled meanwhile (nothing further may start), else
+   * `{ contains, merged }`: `contains` is whether the branch now holds origin's develop (merged, or
+   * already level), `merged` whether a merge commit was made. Never throws and never blocks the
+   * card: a fetch failure, uncommitted changes or a conflict only skip the step, with a line in the
+   * run log, and the review goes on as before (after a PASS, `_syncBranchWithDevelop` resolves a
+   * conflict). A conflicting merge is aborted, so the worktree is as it was.
+   *
+   * The merge registers in `activeRuns` (no child process) so `cancelRun` waits for it to finish
+   * instead of removing the worktree under it.
+   */
+  async _mergeDevelopBeforeReview({ taskId, worktreeDir, runLog }) {
+    const g = this.git;
+    if (typeof g.fetch !== "function" || typeof g.mergeDevelop !== "function") {
+      return { contains: false, merged: false, skipReason: "the merge before the review is not available" };
+    }
+    const entry = { phase: "merge-before-review", run: null, worktreeDir, cancelled: false };
+    let settle;
+    entry.settled = new Promise((resolve) => {
+      settle = resolve;
+    });
+    this.activeRuns.set(taskId, entry);
+    try {
+      let outcome;
+      try {
+        outcome = await this._mergeDevelopStep({ taskId, worktreeDir, runLog, entry });
+      } catch (err) {
+        await this._abortMergeBestEffort(worktreeDir);
+        outcome = await this._skipMergeBeforeReview(taskId, runLog, err.message);
+      }
+      // One check for every way out, after the last log entry: a cancel that arrived while a log
+      // entry was written (or during any git call) must not let the reviewer start.
+      return entry.cancelled ? { stop: true } : outcome;
+    } finally {
+      if (this.activeRuns.get(taskId) === entry) this.activeRuns.delete(taskId);
+      settle();
+    }
+  }
+
+  /** A log entry that must not change what the step decided: an error from it is swallowed. */
+  async _logFinalizeQuietly(taskId, runLog, message) {
+    try {
+      await this._logFinalize(taskId, runLog, message);
+    } catch {
+      // The log is a record, not part of the merge.
+    }
+  }
+
+  async _skipMergeBeforeReview(taskId, runLog, why) {
+    await this._logFinalizeQuietly(taskId, runLog, `merge before review skipped: ${why}; the review goes on without develop merged in.`);
+    return { contains: false, merged: false, skipReason: why };
+  }
+
+  /** The body of the step; `_mergeDevelopBeforeReview` adds the single cancel check around it. */
+  async _mergeDevelopStep({ taskId, worktreeDir, runLog, entry }) {
+    const g = this.git;
+    const base = this.baseBranch;
+    if (await g.hasUncommittedChanges({ worktreeDir })) {
+      return this._skipMergeBeforeReview(taskId, runLog, "the worktree still has uncommitted changes");
+    }
+    try {
+      await g.fetch({ worktreeDir });
+    } catch (err) {
+      return this._skipMergeBeforeReview(taskId, runLog, `git fetch failed: ${err.message}`);
+    }
+    if (entry.cancelled) return { stop: true };
+    // The commit is worked out once, here, and that commit is merged: another worktree's fetch can
+    // move the shared origin ref at any moment.
+    let developCommit;
+    if (typeof g.resolveRef === "function") {
+      try {
+        developCommit = await g.resolveRef({ worktreeDir, ref: `origin/${base}` });
+      } catch (err) {
+        return this._skipMergeBeforeReview(taskId, runLog, `origin/${base} could not be resolved: ${err.message}`);
+      }
+    }
+    const headBefore = await g.getHeadCommit({ worktreeDir });
+    let result;
+    try {
+      result = await g.mergeDevelop({ worktreeDir, baseBranch: base, ...(developCommit ? { commit: developCommit } : {}) });
+    } catch (err) {
+      const bad = await this._abortAndVerify(worktreeDir, headBefore);
+      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry, runLog);
+      return this._skipMergeBeforeReview(taskId, runLog, `git merge failed: ${err.message}`);
+    }
+    if (result.conflicted) {
+      const bad = await this._abortAndVerify(worktreeDir, headBefore);
+      if (bad) return this._blockAfterFailedAbort(taskId, worktreeDir, headBefore, bad, entry, runLog);
+      const files = result.conflictedFiles.join(", ");
+      await this._logFinalizeQuietly(
+        taskId,
+        runLog,
+        `merge before review: origin/${base} conflicts in ${files}; merge aborted, worktree unchanged, the review goes on without develop merged in.`
+      );
+      return { contains: false, merged: false, skipReason: `origin/${base} conflicts in ${files}` };
+    }
+    if (result.changed) {
+      await this._logFinalizeQuietly(taskId, runLog, `merge before review: merged origin/${base} into the branch (not pushed).`);
+    }
+    return { contains: true, merged: Boolean(result.changed), developCommit: result.commit ?? developCommit };
+  }
+
+  /**
+   * Aborts a merge and checks the worktree itself, not git's answer: an error from `merge --abort`
+   * alone is no problem (there may have been nothing to abort). Returns null when the state is the
+   * one before the merge (same head, no `MERGE_HEAD`, nothing uncommitted), else what is wrong.
+   */
+  async _abortAndVerify(worktreeDir, headBefore) {
+    await this._abortMergeBestEffort(worktreeDir);
+    try {
+      const problems = [];
+      const head = await this.git.getHeadCommit({ worktreeDir });
+      if (head !== headBefore) problems.push(`the head is ${head}, not ${headBefore}`);
+      if (typeof this.git.mergeInProgress === "function" && (await this.git.mergeInProgress({ worktreeDir }))) {
+        problems.push("a merge is still in progress (MERGE_HEAD exists)");
+      }
+      if (await this.git.hasUncommittedChanges({ worktreeDir })) problems.push("there are uncommitted changes");
+      return problems.length > 0 ? problems.join("; ") : null;
+    } catch (err) {
+      return `the state could not be checked: ${err.message}`;
+    }
+  }
+
+  /** The abort did not restore the worktree: block the card with what to do there, and start no reviewer. */
+  async _blockAfterFailedAbort(taskId, worktreeDir, headBefore, problem, entry, runLog) {
+    if (!entry.cancelled) {
+      try {
+        await this._blocked(
+          taskId,
+          `merge before review: the merge of origin/${this.baseBranch} was aborted but the worktree is not as before (${problem}). ` +
+            `No reviewer was started. Open ${worktreeDir}, run \`git merge --abort\` (or \`git reset --hard ${headBefore}\` once nothing there is needed), ` +
+            `check \`git status\`, then start the card again.`
+        );
+      } catch (err) {
+        // The worktree is known to be bad, so no reviewer starts whether or not the block was recorded.
+        // No repair and no second try: the reaper blocks a card that is left without a run.
+        const line = `merge before review: ${taskId}: the worktree ${worktreeDir} is not as before the merge (${problem}); the card could not be recorded as blocked: ${err.message}`;
+        console.error(line);
+        await this._logFinalizeQuietly(taskId, runLog, line);
+      }
+    }
+    return { stop: true };
+  }
+
+  /**
+   * T-0508: the base ref the reviewer's prompt and cross-check use (`origin/<base>` when it exists),
+   * plus -- when the branch holds origin's develop -- the note for the prompt. Also remembers which
+   * head the reviewer is about to test, for the comment `_handlePass` may post.
+   */
+  async _noteReviewedState(taskId, worktreeDir, developStep) {
+    let baseRef = this.baseBranch;
+    let developMerge = null;
+    try {
+      if (typeof this.git.resolveBaseRef === "function") baseRef = await this.git.resolveBaseRef({ worktreeDir, baseBranch: this.baseBranch });
+      if (baseRef.startsWith("origin/")) {
+        if (developStep.contains) {
+          const commit = developStep.developCommit ?? (await this.git.resolveRef({ worktreeDir, ref: baseRef }));
+          developMerge = { ref: baseRef, commit };
+        }
+        const head = await this.git.getHeadCommit({ worktreeDir });
+        this._reviewedStates.set(taskId, {
+          head,
+          developCommit: developMerge ? developMerge.commit : null,
+          skipReason: developMerge ? null : developStep.skipReason ?? "the merge before the review did not happen"
+        });
+      }
+    } catch {
+      // Instrumentation only: without it the prompt names no merged commit and no comment is posted.
+    }
+    return { baseRef, developMerge };
+  }
+
+  /**
+   * T-0508: after a PASS pushed a newer develop (clean or resolved), the text of the one comment
+   * saying the reviewer has not tested that combination -- or null when there is nothing to say (the
+   * review state is unknown, or only the approval ledger came in, which T-0504 ended as a source of
+   * surprise). Two texts: develop moved during the review, or the reviewer tested without develop
+   * because the merge before the review was skipped. `developCommit` is the commit that was merged.
+   */
+  async _untestedMergeComment(worktreeDir, reviewed, headBeforeSync, developCommit) {
+    if (!reviewed || typeof this.git.diffNamesBetween !== "function") return null;
+    try {
+      const pushedHead = await this.git.getHeadCommit({ worktreeDir });
+      if (!pushedHead || pushedHead === headBeforeSync) return null;
+      const brought = await this.git.diffNamesBetween({ worktreeDir, from: headBeforeSync, to: pushedHead });
+      const ledger = APPROVAL_LEDGER_RELATIVE_PATH.split(path.sep).join("/");
+      if (brought.every((file) => file === ledger)) return null;
+      const merged = developCommit ?? (await this.git.resolveRef({ worktreeDir, ref: `origin/${this.baseBranch}` }));
+      const base = this.baseBranch;
+      const tail = "The reviewer has not tested this combination; CI on the pull request must be green for it.";
+      if (reviewed.developCommit) {
+        return (
+          `develop moved during the review. The reviewer tested \`${reviewed.head}\` (with origin/${base} at \`${reviewed.developCommit}\`); ` +
+          `the pushed head is \`${pushedHead}\`, which also contains origin/${base} at \`${merged}\`. ${tail}`
+        );
+      }
+      return (
+        `The reviewer tested \`${reviewed.head}\` without develop merged in, because ${reviewed.skipReason}. ` +
+        `The pushed head is \`${pushedHead}\`, which contains origin/${base} at \`${merged}\`. ${tail}`
+      );
+    } catch {
+      return null;
+    }
+  }
+
   /** Runs one implementer+reviewer cycle. Returns `{stop: true}` once the card has already been left in a terminal state (crash/blocked/cancelled) -- the caller must not act further -- or `{stop: false, verdict}` for the caller to grade. */
   async _runAttempt(taskId, task, effectiveAgent, worktreeDir, branch, runLog, reused, attempt) {
+    // T-0508: what an earlier attempt's reviewer tested says nothing about this one.
+    this._reviewedStates.delete(taskId);
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
     const rules = this.loadRulesFn({ rulesDir: this.rulesDir });
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
     const verdictEntries = await this.readVerdictEntriesFn(this.tasksDir, taskId);
+    // T-0449: the card as the agents see it (frozen section, plus a notice if the live one was edited).
+    const view = await this._acceptanceView(taskId, task, runLog);
+    if (view.stop) return { stop: true };
+    task = view.promptTask;
     const prompt = this.buildPromptFn({
       task: { ...task, agent: effectiveAgent },
       agentDef,
@@ -897,6 +1164,10 @@ export class RunOrchestrator {
       // attemptRecorder.js's BOARD_RUN_ID-driven mechanism instead of re-deriving it.
       runId: runLog.runId
     });
+
+    if (await this._stopForQuietHours(taskId, "implementer", effectiveAgent, runLog)) {
+      return { stop: true };
+    }
 
     const implementerResult = await this._runPhase({
       taskId,
@@ -948,6 +1219,10 @@ export class RunOrchestrator {
       await this._captureUncommittedImplementerWork(taskId, worktreeDir, runLog);
     }
 
+    // T-0508: the reviewer tests the branch together with current develop. Nothing is pushed here.
+    const developStep = await this._mergeDevelopBeforeReview({ taskId, worktreeDir, runLog });
+    if (developStep.stop) return { stop: true };
+
     const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch }).catch(() => []);
 
     if (changedPaths.length === 0) {
@@ -958,21 +1233,30 @@ export class RunOrchestrator {
       return { stop: true };
     }
 
+    if (await this._stopForQuietHours(taskId, "reviewer", "reviewer", runLog)) {
+      return { stop: true };
+    }
+
     await this._updateAndBroadcast(taskId, { status: "validation" });
     const reviewerAgentDef = this.loadAgentDefFn("reviewer", { agentsDir: this.agentsDir });
     const reviewerRules = resolveRulesForPaths(changedPaths, this.loadRulesFn({ rulesDir: this.rulesDir }));
     const reviewerAllowedTools = this.resolveAllowedToolsFn("reviewer", { agentsDir: this.agentsDir });
+    // T-0508: the base is origin/develop (the local develop can be older), and the reviewer is told
+    // which develop commit is in the branch it tests; remembered for the note after the PASS.
+    const review = await this._noteReviewedState(taskId, worktreeDir, developStep);
     const reviewerPrompt = this.buildReviewerPromptFn({
       task,
       agentDef: reviewerAgentDef,
       rules: reviewerRules,
       changedPaths,
-      baseBranch: this.baseBranch,
+      baseBranch: review.baseRef,
+      ...(review.developMerge ? { developMerge: review.developMerge } : {}),
       // T-0409: which agent's actions the reviewer is auditing, and in which task-store mode --
       // structuralUnsatisfiability.js's classifier needs both to tell a genuinely unsatisfiable
       // acceptance item from an ordinary unmet one.
       implementerAgent: effectiveAgent,
-      taskStoreKind: this.taskStoreKind
+      taskStoreKind: this.taskStoreKind,
+      ...(view.frozenSection === undefined ? {} : { frozenAcceptance: view.frozenSection })
     });
 
     const reviewerResult = await this._runPhase({
@@ -1017,7 +1301,7 @@ export class RunOrchestrator {
       events: reviewerResult.events,
       changedPaths,
       task,
-      baseBranch: this.baseBranch
+      baseBranch: review.baseRef
     });
     if (verdict.downgraded) {
       await this._logCrossCheck(taskId, runLog, verdict.notes);
@@ -1056,8 +1340,8 @@ export class RunOrchestrator {
    * no-delete guardrails `plannerDiffGuard.js` enforces via git diff in fs mode, just applied to
    * two in-memory snapshots instead) and deletes the scratch directory before returning -- the
    * implementer phase that follows must never see it. In fs mode this whole block is a no-op:
-   * the planner edits the real tasks/*.md file and commits it as part of the card's own branch,
-   * unchanged from before this refactor.
+   * the planner edits the real tasks/*.md file in the card's worktree. The planner has no git, so
+   * it does not commit; the file is left as the planner saved it.
    */
   async _planUnassignedCard(taskId, task, worktreeDir, runLog) {
     this.hub.broadcast({
@@ -1395,9 +1679,20 @@ export class RunOrchestrator {
       armInactivityTimer();
       parser.push(chunk);
     };
-    if (child && child.stdout && typeof child.stdout.on === "function") {
+    let unsubscribeStdout = null;
+    if (typeof run.onStdout === "function") {
+      // The runner has held stdout since the spawn tick (T-0486); this replays it.
+      unsubscribeStdout = run.onStdout(onStdoutData);
+    } else if (child && child.stdout && typeof child.stdout.on === "function") {
       child.stdout.on("data", onStdoutData);
     }
+    const detachStdout = () => {
+      if (unsubscribeStdout) {
+        unsubscribeStdout();
+      } else if (child && child.stdout && typeof child.stdout.off === "function") {
+        child.stdout.off("data", onStdoutData);
+      }
+    };
 
     // Filesystem-progress companion to the stdout-only watchdog above (T-0308): a subagent-owned
     // tool call doesn't forward the CLI's `tool_progress` heartbeat up the parent stream, so a
@@ -1466,6 +1761,11 @@ export class RunOrchestrator {
         resolve({ exitCode: null, signal: null, spawnError: run.spawnError, timedOut: false });
         return;
       }
+      // Same for the exit: the runner records it in the tick of the spawn (T-0486).
+      if (run.exitInfo) {
+        resolve({ exitCode: run.exitInfo.code, signal: run.exitInfo.signal, spawnError: null, timedOut: false });
+        return;
+      }
       child.once("exit", (code, sig) => resolve({ exitCode: code, signal: sig, spawnError: null, timedOut: false }));
       child.once("error", (err) => resolve({ exitCode: null, signal: null, spawnError: err, timedOut: false }));
     });
@@ -1486,17 +1786,50 @@ export class RunOrchestrator {
       // Stop streaming further output into an event log for a phase that's already being
       // treated as over -- the kill below may take a moment (TERM-then-KILL escalation, see
       // ClaudeCliRunner.kill) and the child can keep writing to stdout in the meantime.
-      if (child && child.stdout && typeof child.stdout.off === "function") {
-        child.stdout.off("data", onStdoutData);
-      }
+      detachStdout();
       if (result.timeoutKind === "inactivity") {
         await this._logLivenessAtKill(taskId, runLog, phase, lastLiveness);
       }
       this.runner.kill(run);
     }
 
+    // T-0486: a child started through `systemd-run` that exited non-zero may be a failed scope
+    // start rather than an agent crash. Decide only after stdout and stderr have ended, so a fast
+    // exit hides neither the last events nor the error line; the wait is bounded so a surviving
+    // grandchild that keeps a stream open cannot hold the run up.
+    const maybeScopeFailure =
+      run.scoped &&
+      !result.timedOut &&
+      !result.spawnError &&
+      result.exitCode !== null &&
+      result.exitCode !== 0 &&
+      !entry.cancelled;
+    if (!result.timedOut && run.closed) {
+      let waitTimer;
+      await Promise.race([
+        run.closed,
+        new Promise((resolve) => {
+          waitTimer = setTimeout(resolve, this.streamEndWaitMs);
+          if (typeof waitTimer.unref === "function") waitTimer.unref();
+        })
+      ]);
+      clearTimeout(waitTimer);
+    }
+
+    // The phase is over: nothing a surviving grandchild writes later may reach it (no event, no log
+    // line) or re-arm the inactivity timer.
+    detachStdout();
+    clearTimeout(inactivityTimer);
     parser.end();
     await appendChain;
+
+    if (maybeScopeFailure && events.length === 0 && typeof run.stderrTail === "function") {
+      const line = run
+        .stderrTail()
+        .split("\n")
+        .find((l) => l.includes(SCOPE_START_FAILURE_MARKER));
+      if (line) result.spawnError = new Error(line.trim());
+    }
 
     this.activeRuns.delete(taskId);
 
@@ -1518,6 +1851,48 @@ export class RunOrchestrator {
     }
 
     return { ...result, events, cancelled: entry.cancelled, invocationId };
+  }
+
+  /** Public phase budget lookup -- the auto-launch poller sums these to decide whether a card fits before quiet hours. */
+  phaseTimeoutMsFor(agent) {
+    return this._phaseTimeoutMsFor(agent);
+  }
+
+  /**
+   * T-0485: null when `agent`'s next phase may start now, else the `checkPhaseFits` result
+   * explaining why not. A manually launched run is always exempt.
+   */
+  _quietBlock(taskId, agent) {
+    if (this._runTriggers.get(taskId) === "manual") return null;
+    const fit = checkPhaseFits(this.now().getTime(), this._phaseTimeoutMsFor(agent), this.quietHours);
+    return fit.fits ? null : fit;
+  }
+
+  _quietReason(phase, agent, fit) {
+    const mins = Math.round(this._phaseTimeoutMsFor(agent) / 60_000);
+    const why = fit.quiet
+      ? `it is inside quiet hours (until ${formatBudapest(fit.resumeMs)})`
+      : `its ${mins}-minute budget would end at or after the quiet start at ${formatBudapest(fit.nextStartMs)}`;
+    return `quiet hours: the ${phase} phase was not started because ${why}; automatic runs resume after ${formatBudapest(fit.resumeMs)}`;
+  }
+
+  /**
+   * T-0485: if the next phase of an automatic run cannot finish before quiet hours, stop the run
+   * between phases -- committed work is kept (runCard's finally pushes it), the card goes back to
+   * `ready` with a note naming the reason and resume time. Deliberately NOT a FAIL: no round, no
+   * escalation, no verdict. Returns true when the caller must stop.
+   */
+  async _stopForQuietHours(taskId, phase, agent, runLog) {
+    const fit = this._quietBlock(taskId, agent);
+    if (!fit) return false;
+    const reason = this._quietReason(phase, agent, fit);
+    const current = await this.store.get(taskId);
+    await this._updateAndBroadcast(taskId, {
+      status: TRANSITIONS["in-progress"].quiet_stop,
+      body: appendNote(current?.body ?? "", "Quiet Hours", reason)
+    });
+    await this._logFinalize(taskId, runLog, reason);
+    return true;
   }
 
   /** Phase budget for the agent this phase runs as -- see resolvePhaseTimeoutMs for precedence. */
@@ -1574,18 +1949,26 @@ export class RunOrchestrator {
       throw new Error(`No active run for ${taskId}`);
     }
     entry.cancelled = true;
-    const child = entry.run.child;
+    if (entry.run) {
+      const child = entry.run.child;
 
-    const exited = new Promise((resolve) => {
-      if (child.exitCode !== null && child.exitCode !== undefined) {
-        resolve();
-        return;
-      }
-      child.once("exit", () => resolve());
-    });
+      const exited = new Promise((resolve) => {
+        // A claude that a signal ended has exitCode null: the recorded exit (or signalCode) says the
+        // 'exit' event already fired and will not come again.
+        if ((child.exitCode !== null && child.exitCode !== undefined) || entry.run.exitInfo || child.signalCode) {
+          resolve();
+          return;
+        }
+        child.once("exit", () => resolve());
+      });
 
-    this.runner.kill(entry.run);
-    await exited;
+      this.runner.kill(entry.run);
+      await exited;
+    } else {
+      // T-0508: the merge before the review has no child process; wait until it has finished (or
+      // aborted itself) so the worktree is not removed from under a running git command.
+      await entry.settled;
+    }
 
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir: entry.worktreeDir });
@@ -1598,6 +1981,119 @@ export class RunOrchestrator {
       status: "blocked",
       body: appendNote(current.body, "Cancelled", "Run cancelled by user; worktree removed, branch left intact for investigation.")
     });
+  }
+
+  /**
+   * T-0449: freezes the card's Acceptance section for this run and records it as the run log's
+   * first entry. Returns false (card blocked, no implementer starts) when that entry cannot be
+   * written; true otherwise, including for a card with no Acceptance section (handled as before).
+   */
+  async _freezeAcceptance(taskId, card, runLog) {
+    const frozen = freezeAcceptance(card?.body);
+    if (!frozen) {
+      // No section to freeze. A card without any items is handled as on develop; a card whose
+      // items the shared parser finds but whose section cannot be frozen must never run unfrozen.
+      if (parseAcceptanceCriteria(card?.body).length === 0) return true;
+      await this._blocked(
+        taskId,
+        "no Acceptance section could be frozen although the card has acceptance items " +
+          "(its only Acceptance heading is probably inside a code block); fix the card and start it again"
+      );
+      return false;
+    }
+    if (frozen.unclosedFence) {
+      await this._blocked(
+        taskId,
+        "a code block inside the Acceptance section is never closed, so the items after it would silently " +
+          "not be judged; close the code block and start the card again"
+      );
+      return false;
+    }
+    try {
+      await runLog.append({
+        type: "acceptance-frozen",
+        runId: runLog.runId,
+        section: frozen.section,
+        hash: frozen.hash,
+        at: this.now().toISOString()
+      });
+    } catch (err) {
+      await this._blocked(taskId, `acceptance freeze could not be recorded in the run log: ${err.message}`);
+      return false;
+    }
+    this._freezes.set(taskId, {
+      runId: runLog.runId,
+      section: frozen.section,
+      hash: frozen.hash,
+      lastSeen: frozen.section,
+      editor: "unknown",
+      differed: false
+    });
+    return true;
+  }
+
+  /**
+   * T-0449: what this attempt's agents see. The card as it is now with the frozen section in
+   * place of the live one (and a quoted notice after it when the live one differs), plus the
+   * frozen section alone for the judged list. Never writes to the store. Every change of the live
+   * section seen here, including a change back, gets its own run-log entry.
+   */
+  async _acceptanceView(taskId, task, runLog) {
+    const freeze = this._freezes.get(taskId);
+    if (!freeze) return { promptTask: task, frozenSection: undefined };
+    const live = findAcceptanceSection(task.body)?.text ?? "";
+    if (live !== freeze.lastSeen) {
+      let edit = null;
+      try {
+        edit = await this.readAcceptanceEditFn(this.store, taskId, live);
+      } catch {
+        edit = null;
+      }
+      const editor = edit?.actor ?? "unknown";
+      try {
+        await runLog.append({
+          type: "acceptance-edit",
+          seenAt: this.now().toISOString(),
+          editor,
+          editorSource: editorSourceOf(editor),
+          editedAt: edit?.at ?? null,
+          text: live,
+          hash: live === "" ? null : acceptanceHashOf(live)
+        });
+      } catch (err) {
+        // An edit missing from the log is not acceptable, and retrying next attempt could miss it
+        // (the card may have been changed back by then): stop the run here.
+        await this._blocked(taskId, `acceptance edit could not be recorded in the run log: ${err.message}`);
+        return { stop: true };
+      }
+      freeze.editor = editor;
+      freeze.editorSource = editorSourceOf(editor);
+      freeze.lastSeen = live;
+    }
+    freeze.differed = live !== freeze.section;
+    const promptTask = freeze.differed
+      ? { ...task, body: substituteAcceptance(task.body, freeze, { editor: freeze.editor, editorSource: freeze.editorSource }) }
+      : task;
+    return { promptTask, frozenSection: freeze.section };
+  }
+
+  /** T-0449: attaches the run id and acceptance hash this verdict was judged against. */
+  _withJudgment(taskId, verdict) {
+    const freeze = this._freezes.get(taskId);
+    if (!freeze) return verdict;
+    return { ...verdict, judgedAgainst: { runId: freeze.runId, hash: freeze.hash, differed: freeze.differed } };
+  }
+
+  /** The stored-text line naming what was judged -- recorded by the runner, not the reviewer. */
+  _judgedSuffix(verdict) {
+    const j = verdict?.judgedAgainst;
+    if (!j) return "";
+    return (
+      `\n\n(Recorded by the runner, not stated by the reviewer: judged against run ${j.runId}, ` +
+      `acceptance hash ${j.hash}.` +
+      (j.differed ? " The live Acceptance section differed from the frozen one at this attempt." : "") +
+      ")"
+    );
   }
 
   async _blocked(taskId, reason) {
@@ -1628,7 +2124,7 @@ export class RunOrchestrator {
       body: appendNote(
         current.body,
         "Needs Human Decision",
-        `${verdict.notes}\n\n(run ${attempt} of ${maxAttempts}) Reviewer verdict: NEEDS_HUMAN_DECISION -- this is a scope or design question for a human, not a fixable FAIL. Auto-retry loop halted immediately; no further attempt was made.`
+        `${verdict.notes}\n\n(run ${attempt} of ${maxAttempts}) Reviewer verdict: NEEDS_HUMAN_DECISION -- this is a scope or design question for a human, not a fixable FAIL. Auto-retry loop halted immediately; no further attempt was made.${this._judgedSuffix(verdict)}`
       )
     });
     await this._recordRoundWithoutDeliverable(taskId);
@@ -1693,7 +2189,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: FAIL",
       timestamp: this.now().toISOString(),
-      text: this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts })
+      text: this._failNoteText(verdict, attempt, !retrying, { noProgress, signature, maxAttempts }) + this._judgedSuffix(verdict)
     });
     await this._updateAndBroadcast(taskId, { status: retrying ? "in-progress" : "blocked" });
     if (!retrying) {
@@ -1893,8 +2389,12 @@ export class RunOrchestrator {
     this.hub.broadcast({ type: "run-event", id: taskId, phase: "escalation", event });
   }
 
-  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, reused = false, effectiveAgent = task.agent ?? "generic") {
-    await this._regenerateApprovalLedger(taskId, worktreeDir);
+  async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, _reused = false, effectiveAgent = task.agent ?? "generic") {
+    const ledgerStep = await this._scopeApprovalLedger(taskId, worktreeDir, branch);
+    if (!ledgerStep.ok) {
+      await this._refuseLedgerStep(taskId, task, worktreeDir, branch, ledgerStep.reason);
+      return;
+    }
     await this._promoteEvidence(taskId, worktreeDir);
 
     let commit;
@@ -1903,10 +2403,10 @@ export class RunOrchestrator {
         worktreeDir,
         message: `feat: ${taskId} ${task.title}\n\nCo-authored-by: Claude <noreply@anthropic.com>`
       });
-      // A continued run (reused branch) may not fast-forward from what's already on origin
-      // (e.g. the implementer amended a commit while fixing an issue) -- force-with-lease it.
-      const pushOptions = reused ? { worktreeDir, branch, force: true } : { worktreeDir, branch };
-      await this.git.push(pushOptions);
+      // T-0488: always a plain push, reused branch or not. If the implementer rewrote history
+      // already on origin, gitOps.push throws a PushRefusedError and the card blocks with the
+      // reason -- the board never forces. (`reused` stays in the signature for callers.)
+      await this.git.push({ worktreeDir, branch });
       // Tells runCard's finally that the work is already on origin, so the terminal-outcome
       // preservation push below does not repeat it.
       this._branchPushed.add(taskId);
@@ -1916,7 +2416,9 @@ export class RunOrchestrator {
       return;
     }
 
-    const prUrl = await this._openPullRequest({ taskId, task, worktreeDir, branch, verdict, runLog, commit });
+    const freeze = this._freezes?.get(taskId);
+    const prTask = freeze ? { ...task, body: substituteAcceptance(task.body, freeze, { notice: false }) } : task;
+    const prUrl = await this._openPullRequest({ taskId, task: prTask, worktreeDir, branch, verdict, runLog, commit });
 
     // Persist the PASS verdict, PR link, commit and branch NOW -- before the develop-sync step
     // below, which spawns yet another agent process and can fail for reasons that have nothing
@@ -1932,7 +2434,7 @@ export class RunOrchestrator {
     await this.appendVerdictEntryFn(this.tasksDir, taskId, {
       heading: "Validation: PASS",
       timestamp: this.now().toISOString(),
-      text: verdict.notes
+      text: verdict.notes + this._judgedSuffix(verdict)
     });
     // PASS clears the auto-retry counter -- the card is starting a clean slate for review,
     // not carrying over how many attempts a previous round of FAILs consumed. It also clears the
@@ -1956,9 +2458,10 @@ export class RunOrchestrator {
     // call (T-0243's actual failure) -- so it can only ever downgrade the PASS state just
     // persisted above, never discard it by escaping this method uncaught.
     let syncOutcome;
+    const pushState = { pushed: false }; // set as soon as the develop merge has reached origin
     try {
       syncOutcome = prUrl
-        ? await this._syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog })
+        ? await this._syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog, pushState })
         : { ok: true };
     } catch (err) {
       await this._abortMergeBestEffort(worktreeDir);
@@ -1971,13 +2474,34 @@ export class RunOrchestrator {
       return;
     }
 
+    // T-0504: merging develop can add a commit (clean, or resolved after a conflict). The card's
+    // `commit` is the head of the branch on origin, so record the head as it is now.
+    // Also when the sync reports a failure: the merge may have been pushed and only a later step
+    // (the log entry) failed, and then origin has moved on all the same.
+    let headFailure = null;
+    // Only when the merge was pushed: a local merge commit that never reached origin is not the head.
+    if (prUrl && pushState.pushed) headFailure = await this._recordFinalHead(taskId, worktreeDir, commit);
+
+    // T-0508: develop moved after the reviewer started and the step above brought it in -- the
+    // combination pushed is one the reviewer has not tested. Said once on the card, below.
+    const reviewed = this._reviewedStates.get(taskId);
+    this._reviewedStates.delete(taskId);
+    const untestedComment =
+      prUrl && pushState.pushed ? await this._untestedMergeComment(worktreeDir, reviewed, commit, pushState.developCommit) : null;
+
     try {
       await this.git.removeWorktree({ repoRoot: this.repoRoot, worktreeDir });
     } catch {
       // best-effort cleanup -- the branch is already pushed, review can proceed regardless
     }
 
+    if (syncOutcome.ok && headFailure) {
+      await this._blocked(taskId, headFailure);
+      return;
+    }
+
     if (!syncOutcome.ok) {
+      if (headFailure) syncOutcome = { ...syncOutcome, reason: `${syncOutcome.reason} (${headFailure})` };
       // The PR exists but the branch could not be brought in sync with develop -- surface it
       // explicitly rather than silently settling the card into review with a stale/conflicted
       // branch (see docs/design and the "many cards bounce back stale" motivation for this step).
@@ -1993,6 +2517,14 @@ export class RunOrchestrator {
           `The PR (${prUrl ?? "n/a"}) is still open but its branch has unresolved conflicts against origin/${this.baseBranch} -- manual resolution required before this card can proceed to review.`
       );
       return;
+    }
+
+    if (untestedComment) {
+      try {
+        await this._appendComment(taskId, "assembled-board", untestedComment);
+      } catch (err) {
+        console.error(`Board: could not post the untested-merge comment for ${taskId}: ${err.message}`);
+      }
     }
 
     // Human direction-approval gate (approvalGate.js, docs/board-invariants.md AP-1/AP-3): a
@@ -2011,30 +2543,126 @@ export class RunOrchestrator {
   }
 
   /**
-   * Refreshes the committed approval ledger from the live store before this card's branch is
-   * pushed (T-0313) -- see approvalLedgerRegen.js for the write-skip and merge-conflict rules.
-   * `_handlePass` calls this before `commitAll`, so a changed ledger simply rides along in the
-   * same commit; nothing here pushes or commits on its own.
-   *
-   * A failure here (a locked db, a full disk, a malformed existing ledger) must never cost an
-   * otherwise-good PASS: logged loudly and swallowed, same fail-safe posture as
-   * `_abortMergeBestEffort`. The freshness gate in checkApprovalProvenanceDrift.js is what
-   * actually catches a ledger that silently stops getting refreshed.
+   * T-0504: the card's `commit` is the head of the branch on origin. Reads the head and records it
+   * when it differs from `commit`; each of the two steps is tried at most three times in all.
+   * Returns null on success, or the reason to block the card with.
    */
-  async _regenerateApprovalLedger(taskId, worktreeDir) {
+  async _recordFinalHead(taskId, worktreeDir, commit) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const finalHead = await this.git.getHeadCommit({ worktreeDir });
+        if (finalHead && finalHead !== commit) await this._updateAndBroadcast(taskId, { commit: finalHead });
+        return null;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    return (
+      `could not record the head of the branch after the develop merge (${lastError.message}); ` +
+      `the card still shows commit ${commit}, but origin has moved on.`
+    );
+  }
+
+  /**
+   * The approval-ledger step of a PASS (T-0313, narrowed by T-0504). See approvalLedgerRegen.js.
+   *
+   * - exempt branch (`LEDGER_REFRESH_BRANCH`): nothing is done.
+   * - provenance branch (`ASSET_PROVENANCE.md` differs from its merge base with origin/develop,
+   *   uncommitted work included): the ledger is refreshed from the live store, as before.
+   *   A failed refresh or a store with no cards is a refusal -- develop's copy can be hours old,
+   *   so a provenance PR must never go out without a good refresh.
+   * - every other branch: the ledger is put back to its merge-base version, so the branch carries
+   *   no change to it. Whether the store has cards is irrelevant here.
+   *
+   * Nothing here commits or pushes; `_handlePass` commits afterwards (a restore equal to HEAD
+   * makes no commit). Returns `{ ok: true }` or `{ ok: false, reason }` -- a refusal.
+   */
+  async _scopeApprovalLedger(taskId, worktreeDir, branch) {
+    let classified;
+    try {
+      // A short network problem must not cost a PASS: three tries, a short wait in between.
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await this.git.fetch({ worktreeDir });
+          break;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+          await this.sleepFn(1000 * attempt);
+        }
+      }
+      classified = await classifyBranchForLedger({
+        git: this.git,
+        worktreeDir,
+        branch,
+        baseRef: `origin/${this.baseBranch}`
+      });
+    } catch (err) {
+      return { ok: false, reason: `approval ledger step: could not work out whether ${branch} is a provenance branch: ${err.message}` };
+    }
+
+    if (classified.kind === "exempt") return { ok: true };
+
+    if (classified.kind === "ordinary") {
+      try {
+        await restoreLedgerToMergeBase({ git: this.git, worktreeDir, mergeBase: classified.mergeBase });
+      } catch (err) {
+        return { ok: false, reason: `approval ledger step: restoring the ledger to its merge-base version failed: ${err.message}` };
+      }
+      return { ok: true };
+    }
+
     try {
       const tasks = await this.store.list();
       const result = await regenerateApprovalLedgerIfChanged({ worktreeDir, tasks });
-      if (result.changed) {
-        console.log(`Board: regenerated approval ledger for ${taskId} (${result.path})`);
-      } else if (result.skipped) {
-        console.error(
-          `Board: approval ledger regeneration skipped for ${taskId} -- live store returned no tasks; ` +
-            `leaving the committed ledger untouched.`
-        );
+      if (result.skipped) {
+        return { ok: false, reason: "approval ledger step: the refresh failed -- the live store returned no cards" };
       }
+      if (result.changed) console.log(`Board: regenerated approval ledger for ${taskId} (${result.path})`);
     } catch (err) {
-      console.error(`Board: approval ledger regeneration failed for ${taskId}, pushing without it: ${err.message}`);
+      return { ok: false, reason: `approval ledger step: the refresh failed: ${err.message}` };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * A refused ledger step blocks the card and pushes nothing from this PASS: no push of the card
+   * branch, no PR. When the card already has a PR, its committed work goes to a new branch
+   * `recovery/<card id>-<short head>` instead, so the PR's branch on origin does not move; the
+   * local card branch is kept and the next run continues from it. Without a PR, preserving work
+   * stays as it is (`_preserveBranch` in the run's finally block).
+   */
+  async _refuseLedgerStep(taskId, task, worktreeDir, branch, reason) {
+    // The hold comes first: nothing below may let `_preserveBranch` push the PR's branch. A card
+    // that cannot be read is treated as one with a PR -- a recovery branch too many does no harm.
+    this._recoveryHeld.add(taskId);
+    let hasPr = true;
+    try {
+      const live = await this.store.get(taskId);
+      hasPr = Boolean(live?.pr ?? task.pr);
+    } catch (err) {
+      console.error(`assembled-board: could not read ${taskId} to see whether it has a PR (${err.message}); treating it as having one`);
+    }
+    if (!hasPr) this._recoveryHeld.delete(taskId);
+    let message = `PASS not pushed: ${reason}.`;
+    if (hasPr) {
+      let recovery = null;
+      try {
+        const head = await this.git.getHeadCommit({ worktreeDir });
+        recovery = `recovery/${taskId}-${head.slice(0, 7)}`;
+        await this.git.pushRef({ worktreeDir, localRef: "HEAD", remoteBranch: recovery });
+        message += ` The committed work is on origin as ${recovery}; ${branch} on origin was not moved, and the local ${branch} is kept.`;
+      } catch (err) {
+        message +=
+          ` Pushing the recovery branch${recovery ? ` ${recovery}` : ""} failed (${err.message}), so the work is only on this machine, in the local ${branch}.` +
+          ` ${branch} on origin was not moved.`;
+      }
+    }
+    try {
+      await this._blocked(taskId, message);
+    } catch (err) {
+      // The hold and the recovery push stand; the reason at least goes to the board's log.
+      console.error(`assembled-board: could not block ${taskId} (${err.message}). Reason: ${message}`);
     }
   }
 
@@ -2048,7 +2676,7 @@ export class RunOrchestrator {
    * `assets/src/` and no `assets/out/` tree to find), so gating on `task.agent` would only add a second thing that
    * could drift out of sync with the discovery convention.
    *
-   * Best-effort, matching `_regenerateApprovalLedger`'s posture immediately above: a discovery or
+   * Best-effort, unlike the approval-ledger step above (which refuses): a discovery or
    * copy failure (a locked file, a full disk, a malformed log) is logged and swallowed rather
    * than costing an otherwise-good PASS -- evidence that fails to promote is exactly the T-0272
    * data loss this exists to prevent, not a reason to add a new one.
@@ -2108,15 +2736,19 @@ export class RunOrchestrator {
    * commit step and `_openPullRequest` already take -- only a genuine, detected conflict (or a
    * failure to resolve one) is a reason to hold the card back.
    */
-  async _syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog }) {
+  async _syncBranchWithDevelop({ taskId, task, effectiveAgent, worktreeDir, branch, runLog, pushState = {} }) {
     let mergeResult;
     try {
       await this.git.fetch({ worktreeDir });
-      mergeResult = await this.git.mergeDevelop({ worktreeDir, baseBranch: this.baseBranch });
+      // T-0508: the commit is worked out once after the fetch and that commit is merged.
+      const commit =
+        typeof this.git.resolveRef === "function" ? await this.git.resolveRef({ worktreeDir, ref: `origin/${this.baseBranch}` }) : undefined;
+      mergeResult = await this.git.mergeDevelop({ worktreeDir, baseBranch: this.baseBranch, ...(commit ? { commit } : {}) });
     } catch (err) {
       await this._logFinalize(taskId, runLog, `develop sync skipped: git fetch/merge failed: ${err.message}`);
       return { ok: true };
     }
+    pushState.developCommit = mergeResult.commit;
 
     if (!mergeResult.conflicted) {
       if (!mergeResult.changed) {
@@ -2128,6 +2760,7 @@ export class RunOrchestrator {
       } catch (err) {
         return { ok: false, reason: `merged origin/${this.baseBranch} cleanly but push failed: ${err.message}` };
       }
+      pushState.pushed = true;
       await this._logFinalize(taskId, runLog, `Merged origin/${this.baseBranch} into ${branch} (clean) and pushed.`);
       return { ok: true };
     }
@@ -2137,6 +2770,14 @@ export class RunOrchestrator {
       runLog,
       `Merge conflicts against origin/${this.baseBranch} in: ${mergeResult.conflictedFiles.join(", ")} -- handing back to ${effectiveAgent} for resolution.`
     );
+
+    // T-0485: a conflict resolution needs an agent phase. If it does not fit before quiet hours,
+    // follow the existing "sync failed" path instead of starting it.
+    const quietFit = this._quietBlock(taskId, effectiveAgent);
+    if (quietFit) {
+      await this._abortMergeBestEffort(worktreeDir);
+      return { ok: false, reason: this._quietReason("merge-conflict resolution", effectiveAgent, quietFit) };
+    }
 
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
     const allowedTools = this.resolveAllowedToolsFn(effectiveAgent, { agentsDir: this.agentsDir });
@@ -2209,6 +2850,7 @@ export class RunOrchestrator {
     } catch (err) {
       return { ok: false, reason: `merge conflicts resolved but push failed: ${err.message}` };
     }
+    pushState.pushed = true;
     await this._logFinalize(taskId, runLog, `Resolved merge conflicts against origin/${this.baseBranch} and pushed.`);
     return { ok: true };
   }
@@ -2244,19 +2886,26 @@ export class RunOrchestrator {
     const existing = await this.github.findExistingPr({ worktreeDir, branch });
     if (existing) {
       await this._logFinalize(taskId, runLog, `PR already exists, reusing: ${existing}`);
+      await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: existing });
       return existing;
     }
 
     const title = buildPrTitle({ task });
     const body = buildPrBody({ task, verdict });
     const createArgs = { worktreeDir, base: this.baseBranch, head: branch, title, body };
+    // Wraps _resolveAlreadyExists so an "already exists" answer refreshes the description too.
+    const resolveExisting = async (err) => {
+      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err });
+      if (resolved) await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: resolved });
+      return resolved;
+    };
 
     try {
       const url = await this._createPrWithRetry({ taskId, runLog, ...createArgs });
       await this._logFinalize(taskId, runLog, `Opened PR: ${url}`);
       return url;
     } catch (graphqlErr) {
-      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: graphqlErr });
+      const resolved = await resolveExisting(graphqlErr);
       if (resolved !== undefined) return resolved;
 
       if (graphqlErr.ghClassification !== "transient") {
@@ -2274,7 +2923,7 @@ export class RunOrchestrator {
         await this._logFinalize(taskId, runLog, `Opened PR via REST fallback: ${url}`);
         return url;
       } catch (restErr) {
-        const resolvedRest = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: restErr });
+        const resolvedRest = await resolveExisting(restErr);
         if (resolvedRest !== undefined) return resolvedRest;
 
         return this._recordPrOpenFailure({
@@ -2285,6 +2934,28 @@ export class RunOrchestrator {
           reason: `GraphQL failed (${graphqlErr.message}); REST fallback also failed (${restErr.message})`
         });
       }
+    }
+  }
+
+  /**
+   * After a PASS on a card whose PR is already open, rewrites the board-written part of the
+   * description (T-0501). Description only: no commit, no push. Refuses (and logs why) when the
+   * board's heading or closing line is missing; any failure is logged, never thrown.
+   */
+  async _refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl }) {
+    try {
+      const current = await this.github.getPrBody({ worktreeDir, prUrl });
+      const next = buildPrBody({ task, verdict });
+      const r = replaceBoardPart({ current, next, taskId });
+      if (!r.ok) {
+        await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${r.reason}`);
+        return;
+      }
+      if (r.body === current) return;
+      await this.github.updatePrBody({ worktreeDir, prUrl, body: r.body });
+      await this._logFinalize(taskId, runLog, `Refreshed PR description: ${prUrl}`);
+    } catch (err) {
+      await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${err.message}`);
     }
   }
 

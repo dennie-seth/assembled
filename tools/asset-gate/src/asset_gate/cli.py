@@ -52,6 +52,12 @@ def _cmd_art_palette(args: argparse.Namespace) -> int:
     return _report_and_exit(results)
 
 
+def _cmd_palette_sweep(args: argparse.Namespace) -> int:
+    from asset_gate import palette_sweep as palette_sweep_mod
+
+    return _report_and_exit(palette_sweep_mod.sweep_palettes(args.root, repo_root=args.repo_root))
+
+
 def _cmd_art_tile_seam(args: argparse.Namespace) -> int:
     image = Image.open(args.image)
     return _report_and_exit([art.check_tile_seamlessness(image)])
@@ -70,8 +76,15 @@ def _cmd_art_indexed_preservation(args: argparse.Namespace) -> int:
 
 
 def _cmd_provenance_model_hash(args: argparse.Namespace) -> int:
-    prov = json.loads(args.provenance.read())
-    return _report_and_exit([provenance_mod.check_provenance_model_hash(prov)])
+    name = getattr(args.provenance, "name", "<provenance>")
+    try:
+        prov = json.loads(args.provenance.read())
+    except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+        return _report_and_exit([provenance_mod.invalid_json_result(str(name), exc)])
+    # The asset class comes from the real file when it sits under assets/final/;
+    # --path is only for a file that does not (and never overrides one that does).
+    rel = provenance_mod.rel_under_assets_final(str(name)) or getattr(args, "path", None)
+    return _report_and_exit([provenance_mod.check_provenance_model_hash(prov, rel)])
 
 
 def _cmd_provenance_sweep(args: argparse.Namespace) -> int:
@@ -217,6 +230,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="validate model_hash is present and non-null in a provenance sidecar (T-0151)",
     )
     p.add_argument("provenance", type=argparse.FileType("r"), help=".provenance.json path")
+    p.add_argument(
+        "--path",
+        default=None,
+        help=(
+            "the sidecar's path relative to assets/final (e.g. character/x.provenance.json); "
+            "a Blender record under character/ must then carry the character-gate fields"
+        ),
+    )
     p.set_defaults(func=_cmd_provenance_model_hash)
 
     p = sub.add_parser(
@@ -233,7 +254,8 @@ def build_parser() -> argparse.ArgumentParser:
         "generator-sweep",
         help=(
             "recursively validate that the generator field in every *.provenance.json "
-            "resolves to a committed repo file (T-0219/HANDOFF §22-c)"
+            "resolves to a committed repo file (T-0219/HANDOFF §22-c). A Blender "
+            "record gets every file it names checked, not only the generator (T-0478)"
         ),
     )
     p.add_argument("root", help="directory to search recursively (e.g. assets/)")
@@ -249,7 +271,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "recursively validate that the generator_hash field in every "
             "*.provenance.json (where present) matches the actual sha256 of its "
-            "generator file (T-0238 -- catches fabricated/stale hashes)"
+            "generator file (T-0238 -- catches fabricated/stale hashes). A Blender "
+            "record must carry the hash and gets every file it names checked (T-0478)"
         ),
     )
     p.add_argument("root", help="directory to search recursively (e.g. assets/)")
@@ -362,6 +385,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("image")
     p.add_argument("--palette", required=True)
     p.set_defaults(func=_cmd_art_palette)
+
+    p = sub.add_parser(
+        "palette-sweep",
+        help=(
+            "check every Blender sheet under a directory against the palette the register "
+            "gives for its path and world, keep the hero's palette to the hero, and report "
+            "2D art sharing hero colours for review (T-0479, DL-33/DL-34). Does not check "
+            "P-4 between palettes or palette swaps"
+        ),
+    )
+    p.add_argument("root", help="directory to search recursively (e.g. assets/final)")
+    p.add_argument(
+        "--repo-root",
+        default=".",
+        help="repository root used to resolve palette and record files (default: cwd)",
+    )
+    p.set_defaults(func=_cmd_palette_sweep)
 
     p = sub.add_parser("art-tile-seam", help="tile seamlessness")
     p.add_argument("image")

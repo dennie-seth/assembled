@@ -31,7 +31,7 @@ import {
   listSourceIds,
   MAX_REDIRECTS
 } from "./referenceSourcePolicy.js";
-import { evaluateLicense } from "./referenceLicense.js";
+import { evaluateLicense, assertPurpose } from "./referenceLicense.js";
 import { sniffImageBytes, quarantineAsset, maxAssetBytesFromEnv, maxAssetsPerRunFromEnv, ReferenceRejectedError } from "./referenceQuarantine.js";
 import { defaultTransport } from "./referenceTransport.js";
 import { formatDiagnosticHeaders } from "./referenceDiagnostics.js";
@@ -87,10 +87,17 @@ function extractAssetMetadata(sourceId, json, assetId) {
     const info = page?.imageinfo?.[0];
     if (!info) return { rawLicense: null, url: null, title: assetId };
     const rawLicense = info.extmetadata?.LicenseShortName?.value ?? info.extmetadata?.UsageTerms?.value ?? null;
-    return { rawLicense, url: info.url ?? null, title: page?.title ?? assetId };
+    const licenseUrl = info.extmetadata?.LicenseUrl?.value;
+    return { rawLicense, licenseUrl, url: info.url ?? null, title: page?.title ?? assetId };
   }
   if (sourceId === "openverse") {
-    return { rawLicense: json?.license ?? null, url: json?.thumbnail ?? null, title: json?.title ?? assetId };
+    return {
+      rawLicense: json?.license ?? null,
+      version: json?.license_version,
+      licenseUrl: json?.license_url,
+      url: json?.thumbnail ?? null,
+      title: json?.title ?? assetId
+    };
   }
   if (sourceId === "met") {
     // The Met has no per-asset licence *string* -- `isPublicDomain` is the per-object rights
@@ -179,6 +186,8 @@ export async function searchAcrossSources({ sourceIds = listSourceIds(), query, 
  * @param {{take: () => void}} [args.rateLimiter]
  * @param {number} [args.maxBytes]
  * @param {number} [args.maxCount]
+ * @param {string} [args.purpose] DL-33 purpose ("blender-direct" | "blender-training"); omitted =
+ *   the 2D pipeline's rules. Anything else is an error, checked before any request.
  */
 export async function fetchReference({
   sourceId,
@@ -187,8 +196,10 @@ export async function fetchReference({
   transport = defaultTransport,
   rateLimiter,
   maxBytes = maxAssetBytesFromEnv(),
-  maxCount = maxAssetsPerRunFromEnv()
+  maxCount = maxAssetsPerRunFromEnv(),
+  purpose
 }) {
+  assertPurpose(purpose);
   const source = getSource(sourceId);
   if (!source) {
     throw new ReferenceRejectedError(`unknown reference source "${sourceId}"`);
@@ -205,11 +216,11 @@ export async function fetchReference({
   await rateLimiter?.take();
   const metadataRes = await transport(metadataUrl);
   const metadataJson = parseJsonBody(metadataRes, `metadata request to ${sourceId}`);
-  const { rawLicense, url: assetUrl, title } = extractAssetMetadata(sourceId, metadataJson, assetId);
+  const { rawLicense, version, licenseUrl, url: assetUrl, title } = extractAssetMetadata(sourceId, metadataJson, assetId);
 
   // Licence gate BEFORE any byte fetch: fail closed, and cheaper for a source that turns out to
   // be non-free -- no bytes are ever requested for a rejected asset.
-  const licenseVerdict = evaluateLicense(rawLicense);
+  const licenseVerdict = evaluateLicense(rawLicense, { purpose, version, licenseUrl });
   if (!licenseVerdict.accepted) {
     throw new ReferenceRejectedError(`rejected: ${licenseVerdict.reason}`);
   }
@@ -258,6 +269,7 @@ export async function fetchReference({
     sourceUrl: currentUrl,
     license: rawLicense,
     licenseNormalized: licenseVerdict.normalized,
+    ...(purpose !== undefined ? { purpose } : {}),
     retrievedAt: new Date().toISOString(),
     // T-0297: the provenance_model_hash and generator_resolvable sweeps (HANDOFF §21 / §22-c)
     // validate every committed *.provenance.json on the assumption an asset was model-generated.

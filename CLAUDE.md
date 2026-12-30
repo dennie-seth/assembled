@@ -11,8 +11,8 @@ constraints (`template_id`, `slot_a`/`slot_b` reference immutable lookup
 tables). Arbitrary text is *unrepresentable*, not just filtered.
 
 Monorepo: Kanban board, C++ server, Godot client, and asset/audio pipelines
-all live here. `shared/` is the single source of truth for wire structs and
-template IDs — client and server both include it. Violating this = desync
+all live here. `shared/` is the single source of truth for note templates, word
+lists and their IDs — client and server both include it. Violating this = desync
 bugs that only appear in prod.
 
 Full plan: [docs/PLAN.md](docs/PLAN.md). Branching: [docs/branching.md](docs/branching.md).
@@ -30,7 +30,7 @@ Full plan: [docs/PLAN.md](docs/PLAN.md). Branching: [docs/branching.md](docs/bra
 |  |  |- js.md               # paths: ["tools/**"]
 |  |  \- assets.md           # paths: ["assets/**"]
 |  |- agents/                # subagent defs
-|  \- commands/               # custom slash commands
+|  \- skills/                 # procedures the agents follow
 |- docs/
 |  |- PLAN.md                # source-of-truth dev plan
 |  |- branching.md
@@ -42,13 +42,13 @@ Full plan: [docs/PLAN.md](docs/PLAN.md). Branching: [docs/branching.md](docs/bra
 |     |- 03-net-protocol.md
 |     |- 04-data-model.md
 |     |- 05-art-direction.md
-|     \- 06-audio.md
-|- tasks/                    # Kanban source of truth — one .md per task
+|     \- 13-asset-pipeline.md # art and audio; DESIGN.md lists the rest
+|- tasks/                    # cards as files; the live board uses a database
 |- tools/
 |  \- board/                 # Node: Kanban + agent console
 |- server/                   # C++ Drogon + Postgres
 |- client/                   # Godot project + GDExtension
-|- shared/                   # protocol structs, template tables (C++ hdr-only)
+|- shared/                   # template tables (C++ hdr-only)
 |- assets/
 |  |- src/                   # generation workflows + prompts (versioned)
 |  \- out/                   # generated (gitignored except curated finals)
@@ -56,8 +56,6 @@ Full plan: [docs/PLAN.md](docs/PLAN.md). Branching: [docs/branching.md](docs/bra
 ```
 
 ## Build / run (per subsystem)
-
-None of these exist yet — this is Phase 0. Populated as each phase lands:
 
 - `tools/board` (Phase 1): Vite + Vitest, npm scripts. `npm run dev`, `npm test`.
   Deploying the live board service: `npm run deploy` — see
@@ -73,16 +71,23 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
 - **DRY/SOLID.** One reason to change per module. Depend on interfaces, not impls.
 - **Branching:** git-flow (`main`/`develop`/`feature/*`/`release/*`/`hotfix/*`)
   plus a dedicated `art/*` line for assets, strictly additive. See
-  [docs/branching.md](docs/branching.md). Phase 0 is one consolidated
-  `feature/phase-0-foundation` branch; branch-per-task resumes in Phase 1.
+  [docs/branching.md](docs/branching.md). One branch per task.
 - **Network binding:** all local tools (board server, PTY bridge, etc.) bind
   `127.0.0.1` only. A PTY bridge on `0.0.0.0` is a remote shell for the LAN.
-- **`shared/` is the single source of truth** for wire structs and note
-  template IDs. Never duplicate a template ID or struct layout elsewhere.
-- **Asset license allowlist:** generated assets only from Apache-2.0 /
-  OpenRAIL / CC0-derived models. No CC-BY-NC weights (MusicGen, AudioGen) —
-  this repo is public; NC would poison forks. Every generated asset logs
-  `model + license + prompt + seed` in `ASSET_PROVENANCE.md`.
+- **`shared/` is the single source of truth** for note templates, word lists
+  and their IDs, and for any struct that client and server share. Never
+  duplicate a template ID or shared struct layout elsewhere.
+- **Asset license allowlist:** generated assets only from the model licences
+  listed in `.claude/rules/assets.md`, under the conditions there. No CC-BY-NC weights (MusicGen, AudioGen) —
+  this repo is public; NC would poison forks. Every generated asset has an
+  entry in `ASSET_PROVENANCE.md`: `model + license + prompt + seed`, or for a
+  Blender render its Blender version, scripts, references and licences.
+- **Scripted Blender renders are the second permitted origin of shipped 2D
+  art (DL-33 in [docs/decision-log.md](docs/decision-log.md)),** beside
+  diffusion samples. They have their own reference and provenance rules, and
+  the player's sheets have their own palette (DL-34). See the Blender section
+  of `.claude/rules/assets.md`. A script that draws directly into a sprite is
+  still forbidden.
 - **Per-attempt run-id traceability and commit cadence for asset/GPU cards
   is a mechanism, not prose.** The board sets `BOARD_RUN_ID` for every run
   (also documented in the implementer's own prompt). Two mechanisms record
@@ -121,15 +126,18 @@ None of these exist yet — this is Phase 0. Populated as each phase lands:
   committed.
 - Never touch two binaries in the same `art/*` branch merge conflict by
   editing — pick a side. Binary merges have no textual resolution.
-- Never add Git LFS patterns for images before the art-direction decision
-  (PLAN.md open question 3) lands — see `.gitattributes`.
-- Never auto-move a Kanban card to `done` from automation (Phase 2+) —
-  `review` -> `done` is a human-only gate.
+- Never add Git LFS patterns for images: they use plain git (settled
+  2026-08-01, `docs/PLAN.md`). See `.gitattributes`.
+- A working agent never moves a Kanban card to `done`. A card reaches `done`
+  when its PR has merged into `develop`, which the board records itself, or when
+  @DennieSeth moves it. A card with `requires_approval` stays in `review` even
+  after the merge, until `docs/board-invariants.md` §10 is satisfied.
 
 ## Pointers
 
 - Full plan, phase breakdown, data model, API shape: [docs/PLAN.md](docs/PLAN.md)
 - Branching + binary asset policy: [docs/branching.md](docs/branching.md)
 - Design docs index: [docs/DESIGN.md](docs/DESIGN.md)
+- Merge rule and quiet hours, in force: [docs/design/working-agreement.md](docs/design/working-agreement.md)
 - Environment inventory (dev machine): [docs/env-inventory.md](docs/env-inventory.md)
 - Path-scoped conventions: `.claude/rules/cpp.md`, `.claude/rules/js.md`, `.claude/rules/assets.md`

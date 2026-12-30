@@ -2,6 +2,16 @@ import { CHARACTER_GATE_CLI_ARGS } from "../lib/characterGateCommand.js";
 
 const TASKS_PREFIX = "tasks/";
 const BOARD_PREFIX = "tools/board/";
+
+/**
+ * T-0509: worker limit for the reviewer's full board-suite run. Vitest's default is one worker
+ * fewer than the thread count (19 on the dev PC). Measured 2026-12-28 on a busy PC: 7 full runs at
+ * 19 workers, 36-50 s, none passed (1-7 timing-sensitive failures each); 1 run at 4 workers, 77 s,
+ * all 4,907 passed. Four is the only limited value measured under load, hence the start value; a
+ * higher one needs new measurements (docs/board-invariants.md, "Reviewer board-suite worker
+ * limit"). Never a way to hide a failing test: no filter, retry or timeout change.
+ */
+export const BOARD_SUITE_MAX_WORKERS = 4;
 /**
  * T-0303: a `.claude/agents/*.md` grant edit is only checked by code living under
  * `tools/board/` (npmGrantAmbiguity.js et al.), so a diff that touches an agent definition but
@@ -285,7 +295,9 @@ export function resolveVerifyRoutes(changedPaths = [], { baseBranch = "develop" 
       // tools/board/. `package.json`'s `test` script is `vitest run`, so this runs the
       // identical suite. The `cd` stays RELATIVE: an absolute path is refused as a
       // multiple-operation command, while `cd tools/board && npx vitest run` is allowed.
-      command: "cd tools/board && npx vitest run && npx eslint ."
+      //
+      // T-0509: `--maxWorkers=4` -- see BOARD_SUITE_MAX_WORKERS.
+      command: `cd tools/board && npx vitest run --maxWorkers=${BOARD_SUITE_MAX_WORKERS} && npx eslint .`
     });
   }
   const referenceBatchSummaries = detectReferenceBatchSummaryPaths(changedPaths);

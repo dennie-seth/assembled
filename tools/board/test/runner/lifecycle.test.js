@@ -161,3 +161,25 @@ describe("RunnerLifecycle — done is unreachable by automation", () => {
     expect(() => lc.transition("hack")).toThrow(/illegal transition/i);
   });
 });
+
+describe("RunnerLifecycle — quiet_stop (T-0485)", () => {
+  it("in-progress --quiet_stop--> ready, with no reason needed", () => {
+    const lc = new RunnerLifecycle("in-progress");
+    expect(lc.can("quiet_stop")).toBe(true);
+    expect(lc.transition("quiet_stop")).toBe("ready");
+    expect(lc.state).toBe("ready");
+  });
+
+  it("is refused from every other state", () => {
+    for (const state of STATES.filter((s) => s !== "in-progress")) {
+      const lc = new RunnerLifecycle(state);
+      expect(lc.can("quiet_stop")).toBe(false);
+      expect(() => lc.transition("quiet_stop")).toThrow(/illegal transition/i);
+    }
+  });
+
+  it("is listed in exactly one state of the table, targeting ready", () => {
+    const holders = Object.entries(TRANSITIONS).filter(([, a]) => "quiet_stop" in a);
+    expect(holders.map(([state, a]) => [state, a.quiet_stop])).toEqual([["in-progress", "ready"]]);
+  });
+});

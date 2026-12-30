@@ -1044,7 +1044,7 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
         trigger: LAUNCH_TRIGGERS.MANUAL
       });
 
-      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
       expect(await listActiveReservations({ runsDir })).toHaveLength(1);
 
       const advisoryFile = (await fs.readdir(runsDir)).find((f) => f.endsWith(".advisory.json"));
@@ -1071,7 +1071,7 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
         });
         await vi.advanceTimersByTimeAsync(10_000);
         await launchPromise;
-        expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+        expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
       } finally {
         vi.useRealTimers();
       }
@@ -1168,7 +1168,7 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
         recordManualOverrideFn,
         trigger: LAUNCH_TRIGGERS.MANUAL
       });
-      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
       expect(recordManualOverrideFn).toHaveBeenCalledWith(
         expect.objectContaining({ cardId: "T-0001", admission, reason: expect.stringMatching(/estimate_unknown/) })
       );
@@ -1193,13 +1193,13 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
         recordManualOverrideFn,
         trigger: LAUNCH_TRIGGERS.MANUAL
       });
-      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
     });
 
     it("with enforcement off, trigger has no effect -- launches unaffected either way", async () => {
       const orchestrator = makeAdvisoryOrchestrator([makeTask({ agent: "infra" })]);
       await launchCardRun({ orchestrator, id: "T-0001", trigger: LAUNCH_TRIGGERS.MANUAL });
-      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
     });
   });
 
@@ -1276,7 +1276,7 @@ describe("launchCardRun — advisory + reservation at the shared launch boundary
         buildLaunchDecideFn,
         trigger: LAUNCH_TRIGGERS.MANUAL
       });
-      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+      expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
       expect(orchestrator.store.update).not.toHaveBeenCalledWith("T-0001", expect.objectContaining({ status: "blocked" }));
     });
 

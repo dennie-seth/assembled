@@ -3,7 +3,8 @@ import { readUsageSnapshot } from "./usageWindow.js";
 import { readUsageTelemetry, WINDOW_KINDS, READING_STATUS } from "./usageTelemetry.js";
 import { admissionEnforcementEnabledFromEnv } from "./admissionDecision.js";
 import { withTimeout, DEFAULT_BOUND_MS } from "./boundedAwait.js";
-import { appendNote } from "./runOrchestrator.js";
+import { appendNote, resolvePhaseTimeoutMs, phaseTimeoutOverrideFromEnv } from "./runOrchestrator.js";
+import { quietHoursFromEnv, quietState, checkPhaseFits, formatBudapest } from "./quietHours.js";
 import {
   evaluateDrainState,
   computeAgingBoost,
@@ -230,7 +231,9 @@ export function createAutoLaunchPoller({
   drainWaitStateCoordinator = createDrainWaitStateCoordinator({ runsDir }),
   launchFn = launchCardRun,
   now = () => Date.now(),
-  logger = console
+  logger = console,
+  // T-0485: share the orchestrator's window so BOARD_QUIET_HOURS is read (and warned about) once.
+  quietHours = orchestrator?.quietHours ?? quietHoursFromEnv({ logger })
 }) {
   const effectivelyEnabled = Boolean(enabled) && intervalMs > 0;
   let timer = null;
@@ -303,6 +306,13 @@ export function createAutoLaunchPoller({
   async function tick() {
     if (!effectivelyEnabled) return null;
     lastTickAtMs = now();
+
+    // Quiet hours (T-0485): checked before anything else -- no usage read, no store read -- so a
+    // restart inside the window still launches nothing on its first tick.
+    const quietNow = quietState(now(), quietHours);
+    if (quietNow.quiet) {
+      return skip(`quiet hours until ${formatBudapest(quietNow.endMs)}`);
+    }
 
     if (drainModeEnabled) {
       await reconcileTerminalHoldsOnStartup();
@@ -446,7 +456,26 @@ export function createAutoLaunchPoller({
     }
 
     const passedOver = [];
+    const quietSkipped = [];
+    const phaseBudget = (agent) =>
+      typeof orchestrator?.phaseTimeoutMsFor === "function"
+        ? orchestrator.phaseTimeoutMsFor(agent)
+        : resolvePhaseTimeoutMs(agent, { override: phaseTimeoutOverrideFromEnv() });
     for (const candidate of candidates) {
+      // Quiet hours (T-0485): the first attempt (implementer + reviewer budgets) must be able to
+      // finish before the next quiet start. A card that cannot is skipped, not the whole tick.
+      const agentLabel = candidate.agent ?? "generic";
+      const budgetMs = phaseBudget(agentLabel) + phaseBudget("reviewer");
+      const fit = checkPhaseFits(now(), budgetMs, quietHours);
+      if (!fit.fits) {
+        const mins = Math.round(budgetMs / 60000);
+        const reason = fit.neverFits
+          ? `${candidate.id} (${agentLabel}) needs ${mins} min for a first attempt, longer than the whole time between quiet periods -- it never fits, so it is not started automatically`
+          : `${candidate.id} (${agentLabel}) needs ${mins} min for a first attempt, ending ${formatBudapest(now() + budgetMs)}, at or past the quiet start at ${formatBudapest(fit.nextStartMs)}`;
+        logger.log(`${LOG_PREFIX}: ${reason}`);
+        quietSkipped.push(reason);
+        continue;
+      }
       try {
         const launched = await launchFn({ orchestrator, id: candidate.id, logger, trigger: LAUNCH_TRIGGERS.AUTO });
         logger.log(`${LOG_PREFIX}: launched ${candidate.id} (${candidate.priority ?? "no priority"})`);
@@ -601,6 +630,9 @@ export function createAutoLaunchPoller({
       }
     }
 
+    if (passedOver.length === 0 && quietSkipped.length > 0) {
+      return skip(`no eligible card fits before quiet hours -- ${quietSkipped.join("; ")}`);
+    }
     return skip(`no eligible card fit the 5-hour window capacity this tick -- held: ${passedOver.join("; ")}`);
   }
 
@@ -657,6 +689,7 @@ export function createAutoLaunchPoller({
     start,
     stop,
     getStatus,
+    quietHours,
     // FIX ROUND 2 finding 1: test-only (and shutdown-friendly) hook to await every currently
     // in-flight persist/clear before asserting on-disk state -- see
     // drainWaitStateCoordinator.flush()'s own docstring.

@@ -112,7 +112,7 @@ describe("GPU_LEASE_ENABLED on: launchCardRun acquires/releases the shared GPU l
     await launchCardRun({ orchestrator, id: "T-0001", trigger: LAUNCH_TRIGGERS.MANUAL, logger, gpuLeaseEnabledFn: () => true });
 
     expect(await readGpuLease({ runsDir })).toBeNull();
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
   });
 
   it("refuses a second GPU-consuming (audio) launch while the first (assets) card's lease is held -- and never calls runCard for the refused one", async () => {
@@ -187,7 +187,7 @@ describe("GPU_LEASE_ENABLED on: launchCardRun acquires/releases the shared GPU l
     });
 
     await launchCardRun({ orchestrator, id: "T-0002", trigger: LAUNCH_TRIGGERS.MANUAL, logger, gpuLeaseEnabledFn: () => true });
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0002");
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0002", { trigger: "manual" });
   });
 });
 
@@ -202,8 +202,8 @@ describe("GPU_LEASE_ENABLED off (default): no launch that happens today is refus
     await launchCardRun({ orchestrator, id: "T-0001", trigger: LAUNCH_TRIGGERS.MANUAL, logger });
     await launchCardRun({ orchestrator, id: "T-0002", trigger: LAUNCH_TRIGGERS.MANUAL, logger });
 
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0002");
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0002", { trigger: "manual" });
     expect(await readGpuLease({ runsDir })).toBeNull();
   });
 
@@ -219,7 +219,7 @@ describe("GPU_LEASE_ENABLED off (default): no launch that happens today is refus
 
     await launchCardRun({ orchestrator, id: "T-0001", trigger: LAUNCH_TRIGGERS.MANUAL, logger, buildLaunchDecideFn });
 
-    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001");
+    expect(orchestrator.runCard).toHaveBeenCalledWith("T-0001", { trigger: "manual" });
   });
 });
 

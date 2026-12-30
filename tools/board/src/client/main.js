@@ -1,3 +1,4 @@
+import { createDrafts } from "./drafts.js";
 import { createApp } from "./app.js";
 import { createTerminalPanel } from "./terminalPanel.js";
 import { initGoUpButton } from "./goUp.js";
@@ -12,8 +13,13 @@ const newCardBtn = document.getElementById("new-card-btn");
 const terminalRoot = document.getElementById("terminal");
 const terminalToggle = document.getElementById("terminal-toggle");
 
-const app = createApp({ boardRoot, detailRoot, consoleRoot, createFormRoot, sidePanelRoot, gitStatusRoot });
-app.init();
+const drafts = createDrafts();
+const app = createApp({ drafts, boardRoot, detailRoot, consoleRoot, createFormRoot, sidePanelRoot, gitStatusRoot });
+app.init().catch((err) => {
+  console.error("Board initialization failed", err);
+  if (newCardBtn) newCardBtn.disabled = true;
+  drafts.recover(boardRoot);
+});
 
 const goUpBtn = document.createElement("button");
 goUpBtn.id = "go-up-btn";

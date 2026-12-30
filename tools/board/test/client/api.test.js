@@ -219,7 +219,10 @@ describe("removeAttachment", () => {
 
     const result = await removeAttachment("T-0001", "a b.png");
 
-    expect(global.fetch).toHaveBeenCalledWith("/api/tasks/T-0001/attachments/a%20b.png", { method: "DELETE" });
+    expect(global.fetch).toHaveBeenCalledWith("/api/tasks/T-0001/attachments/a%20b.png", {
+      method: "DELETE",
+      headers: { "X-Board-Actor": "board-ui" }
+    });
     expect(result).toEqual({ id: "T-0001", attachments: [] });
   });
 
@@ -251,7 +254,7 @@ describe("createTask", () => {
       "/api/tasks",
       expect.objectContaining({
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Board-Actor": "board-ui" },
         body: JSON.stringify({ title: "New task", phase: 1 })
       })
     );
@@ -276,7 +279,7 @@ describe("deleteTask", () => {
       json: async () => ({ id: "T-0001", deleted: true })
     });
     const result = await deleteTask("T-0001");
-    expect(global.fetch).toHaveBeenCalledWith("/api/tasks/T-0001", { method: "DELETE" });
+    expect(global.fetch).toHaveBeenCalledWith("/api/tasks/T-0001", { method: "DELETE", headers: { "X-Board-Actor": "board-ui" } });
     expect(result).toEqual({ id: "T-0001", deleted: true });
   });
 
