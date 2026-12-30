@@ -526,9 +526,15 @@ export class ClaudeCliRunner extends AgentRunner {
           const left = deadline - Date.now();
           if (left <= 0) break;
           await sleep(Math.min(step, left));
-          if (!(await stillThere())) return;
+          // A look is cut off at the grace deadline: a hung systemd call never delays SIGKILL.
+          const left2 = deadline - Date.now();
+          if (left2 <= 0) break;
+          const look = await Promise.race([stillThere(), sleep(left2).then(() => "timeout")]);
+          if (look === "timeout") break;
+          if (look === false) return;
         }
-        if (!(await stillThere())) return;
+        // A scope was looked at within the last step; a group is checked afresh (synchronously).
+        if (target.unit ? over() : !(await stillThere())) return;
         await this._signalTarget(target, "SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for it to disappear, never indefinitely.
         // One second by the clock from the moment the SIGKILL call returned; a look still under
