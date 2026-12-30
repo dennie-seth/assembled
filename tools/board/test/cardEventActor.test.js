@@ -106,6 +106,19 @@ describe("recordedActorFromHeaders", () => {
   it("adds the mark once only", () => {
     expect(recordedActorFromHeaders(h("@DennieSeth (self-reported)"))).toBe("@DennieSeth (self-reported)");
   });
+  it("keeps the mark, once, when the sent operator name already ends with it and is long", () => {
+    const mark = " (self-reported)";
+    const base = `@DennieSeth${"x".repeat(90)}`;
+    const exact100 = `${"@DennieSeth".padEnd(100 - mark.length, "x")}${mark}`;
+    expect(exact100.length).toBe(100);
+    for (const sent of [`${base}${mark}`, `${base}${mark}${mark}`, exact100]) {
+      const out = recordedActorFromHeaders(h(sent));
+      expect(out.length).toBeLessThanOrEqual(100);
+      expect(out.endsWith(mark)).toBe(true);
+      expect(out.slice(0, -mark.length).includes(mark)).toBe(false);
+    }
+    expect(recordedActorFromHeaders(h(exact100))).toBe(exact100);
+  });
   it("uses its own BOARD_HUMAN_ACTOR and ignores an operator with no letters or digits", () => {
     expect(recordedActorFromHeaders(h("Zed Q"), { BOARD_HUMAN_ACTOR: "@zedq" })).toBe("Zed Q (self-reported)");
     expect(recordedActorFromHeaders(h("@DennieSeth"), { BOARD_HUMAN_ACTOR: "@zedq" })).toBe("@DennieSeth");
