@@ -1041,3 +1041,173 @@ function racingExec(remote, { times }) {
   fn.pushes = 0;
   return fn;
 }
+
+describe("the export and the check of missing cards use one store", () => {
+  const taskOf = (id) => ({
+    id,
+    title: `card ${id}`,
+    status: "backlog",
+    priority: "P2",
+    phase: 7,
+    agent: "infra",
+    depends_on: [],
+    created: "2026-12-30",
+    body: "body\n"
+  });
+
+  function writeFsCards(dir, list) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const id of list) fs.writeFileSync(path.join(dir, `${id}.md`), serializeTask(taskOf(id)));
+  }
+
+  async function withDb(file, fn) {
+    const { openDb } = await import("../../src/lib/db/connection.js");
+    const { DbTaskStore } = await import("../../src/lib/db/dbTaskStore.js");
+    const db = openDb(file);
+    try {
+      await fn(new DbTaskStore(db));
+    } finally {
+      db.close();
+    }
+  }
+
+  const makeDb = (file, list) =>
+    withDb(file, async (store) => {
+      for (const id of list) await store.create(taskOf(id));
+    });
+
+  async function withProcessEnv(patch, fn) {
+    const saved = {};
+    for (const k of Object.keys(patch)) saved[k] = process.env[k];
+    Object.assign(process.env, patch);
+    try {
+      return await fn();
+    } finally {
+      for (const k of Object.keys(patch)) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  }
+
+  const recordingExec = (calls) => (cmd, ...rest) => {
+    calls.push(cmd);
+    return execFileAsync(cmd, ...rest);
+  };
+
+  it("db: reads only the database named by the given env, not process.env's", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const dbDir = tmp("db");
+    const mine = path.join(dbDir, "mine.db");
+    const other = path.join(dbDir, "other.db");
+    await makeDb(mine, ids(4));
+    await makeDb(other, ids(4));
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db", BOARD_DB_PATH: mine };
+    const args = { env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") };
+    expect((await runPublication({ ...args, firstPublication: true })).ok).toBe(true);
+    await withDb(mine, (store) => store.remove("T-0004"));
+
+    // process.env points at a store that still has T-0004; only the given env may count
+    const result = await withProcessEnv({ BOARD_DB_PATH: other, BOARD_TASK_STORE: "db" }, () => runPublication(args));
+    expect(result.ok).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual(["T-0004"]);
+  });
+
+  it("fs: reads only the folder named by the given env, not process.env's", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const mine = tmp("mine");
+    const other = tmp("other");
+    writeFsCards(mine, ids(4));
+    writeFsCards(other, ids(4));
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs", BOARD_TASKS_DIR: mine };
+    const args = { env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") };
+    expect((await runPublication({ ...args, firstPublication: true })).ok).toBe(true);
+    fs.rmSync(path.join(mine, "T-0004.md"));
+    const result = await withProcessEnv({ BOARD_TASKS_DIR: other, BOARD_TASK_STORE: "fs" }, () => runPublication(args));
+    expect(result.ok).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual(["T-0004"]);
+  });
+
+  it("a relative BOARD_TASKS_DIR counts from the repository root, not from the folder the command starts in", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    writeFsCards(path.join(checkout, "rel-tasks"), ids(4));
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs", BOARD_TASKS_DIR: "rel-tasks" };
+    const args = { env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") };
+    expect((await runPublication({ ...args, firstPublication: true })).ok).toBe(true);
+    fs.rmSync(path.join(checkout, "rel-tasks", "T-0004.md"));
+    const result = await runPublication(args);
+    expect(result.ok).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual(["T-0004"]);
+  });
+
+  it("a relative BOARD_DB_PATH counts from the repository root", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    await makeDb(path.join(checkout, "rel.db"), ids(4));
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db", BOARD_DB_PATH: "rel.db" };
+    const args = { env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") };
+    expect((await runPublication({ ...args, firstPublication: true })).ok).toBe(true);
+    await withDb(path.join(checkout, "rel.db"), (store) => store.remove("T-0004"));
+    const result = await runPublication(args);
+    expect(result.ok).toBe(true);
+    expect(readSnapshot(remote).removed_ids).toEqual(["T-0004"]);
+    expect(fs.existsSync(path.resolve("rel.db"))).toBe(false);
+  });
+
+  it("a missing database is found before anything opens it: store-check-failed with the path, no exporter, nothing created", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const mine = path.join(tmp("db"), "mine.db");
+    await makeDb(mine, ids(3));
+    const base = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db" };
+    const first = await runPublication({ env: { ...base, BOARD_DB_PATH: mine }, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work"), firstPublication: true });
+    expect(first.ok).toBe(true);
+    const head = branchHead(remote);
+
+    const missing = path.join(tmp("nodb"), "gone.db");
+    const calls = [];
+    const result = await runPublication({ env: { ...base, BOARD_DB_PATH: missing }, execFileFn: recordingExec(calls), repoRoot: checkout, tmpRoot: tmp("work") });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("store-check-failed");
+    expect(result.message).toContain(missing);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(calls).not.toContain("node");
+    expect(branchHead(remote)).toBe(head);
+  });
+
+  it("a missing card folder is found before anything opens it", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const mine = tmp("mine");
+    writeFsCards(mine, ids(3));
+    const base = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "fs" };
+    const first = await runPublication({ env: { ...base, BOARD_TASKS_DIR: mine }, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work"), firstPublication: true });
+    expect(first.ok).toBe(true);
+    const head = branchHead(remote);
+    const missing = path.join(tmp("nodir"), "no-tasks");
+    const calls = [];
+    const result = await runPublication({ env: { ...base, BOARD_TASKS_DIR: missing }, execFileFn: recordingExec(calls), repoRoot: checkout, tmpRoot: tmp("work") });
+    expect(result.reason).toBe("store-check-failed");
+    expect(result.message).toContain(missing);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(calls).not.toContain("node");
+    expect(branchHead(remote)).toBe(head);
+  });
+
+  it("with no branch and no --first-publication the answer is WAITING even if the database is missing", async () => {
+    const { checkout, remote } = makeRemoteAndCheckout();
+    const missing = path.join(tmp("nodb"), "gone.db");
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db", BOARD_DB_PATH: missing };
+    const result = await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") });
+    expect(result.waiting).toBe(true);
+    expect(result.reason).toBe("waiting-for-first-publication");
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(branchHead(remote)).toBeNull();
+  });
+
+  it("with no branch and no flag, an unreadable database is still WAITING", async () => {
+    const { checkout } = makeRemoteAndCheckout();
+    const bad = path.join(tmp("db"), "bad.db");
+    fs.writeFileSync(bad, "this is not a database");
+    const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db", BOARD_DB_PATH: bad };
+    const result = await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") });
+    expect(result.waiting).toBe(true);
+  });
+});
