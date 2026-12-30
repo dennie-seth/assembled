@@ -111,3 +111,19 @@ Arm-C benchmark's upper bound (0.112) -- hence `beats_arm_c_benchmark: true`.
   accept RGBA evidence renders (quantize internally for the check) or whether evidence renders
   under `docs/` are simply out of this gate's scope and the CHR-1 presence check on
   `assets/final/**` outputs is what actually matters.
+
+## Report round (T-0535 merged, `origin/develop` d127af0a)
+
+T-0535 added `character-gate-report --evidence`, which reads the silhouette from alpha for an
+unquantized RGBA idle render. Command, run from the repository root:
+
+```
+python -m asset_gate.cli character-gate-report docs/assets/evidence/T-0437/idle_canonical_rig.png --provenance docs/assets/evidence/T-0437/idle_canonical_rig.provenance.json --cols 12 --rows 1 --cell-px 48 --repo-root . --evidence --out docs/assets/evidence/T-0437/idle_canonical_rig.gate_report.json
+```
+
+- Exit code: 0
+- Sheet SHA-256: `3ced2018ae91d32f30e613917ad07feab4231fbfa4df6c510f2fee12cb7000df`
+- Report: `docs/assets/evidence/T-0437/idle_canonical_rig.gate_report.json`, committed unedited.
+
+This report is evidence for a review only. It never shows that the sheet can ship: palette,
+index and transparency rules are not evaluated, and the report carries `evidence_only: true`.
