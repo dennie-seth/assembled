@@ -21,7 +21,7 @@ import {
 } from "./approvalLedgerRegen.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
-import { buildPrTitle, buildPrBody } from "./prBuilder.js";
+import { buildPrTitle, buildPrBody, replaceBoardPart } from "./prBuilder.js";
 import {
   materializePlannerFileView,
   cleanupPlannerFileView,
@@ -1332,8 +1332,8 @@ export class RunOrchestrator {
    * no-delete guardrails `plannerDiffGuard.js` enforces via git diff in fs mode, just applied to
    * two in-memory snapshots instead) and deletes the scratch directory before returning -- the
    * implementer phase that follows must never see it. In fs mode this whole block is a no-op:
-   * the planner edits the real tasks/*.md file and commits it as part of the card's own branch,
-   * unchanged from before this refactor.
+   * the planner edits the real tasks/*.md file in the card's worktree. The planner has no git, so
+   * it does not commit; the file is left as the planner saved it.
    */
   async _planUnassignedCard(taskId, task, worktreeDir, runLog) {
     this.hub.broadcast({
@@ -2876,19 +2876,26 @@ export class RunOrchestrator {
     const existing = await this.github.findExistingPr({ worktreeDir, branch });
     if (existing) {
       await this._logFinalize(taskId, runLog, `PR already exists, reusing: ${existing}`);
+      await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: existing });
       return existing;
     }
 
     const title = buildPrTitle({ task });
     const body = buildPrBody({ task, verdict });
     const createArgs = { worktreeDir, base: this.baseBranch, head: branch, title, body };
+    // Wraps _resolveAlreadyExists so an "already exists" answer refreshes the description too.
+    const resolveExisting = async (err) => {
+      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err });
+      if (resolved) await this._refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl: resolved });
+      return resolved;
+    };
 
     try {
       const url = await this._createPrWithRetry({ taskId, runLog, ...createArgs });
       await this._logFinalize(taskId, runLog, `Opened PR: ${url}`);
       return url;
     } catch (graphqlErr) {
-      const resolved = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: graphqlErr });
+      const resolved = await resolveExisting(graphqlErr);
       if (resolved !== undefined) return resolved;
 
       if (graphqlErr.ghClassification !== "transient") {
@@ -2906,7 +2913,7 @@ export class RunOrchestrator {
         await this._logFinalize(taskId, runLog, `Opened PR via REST fallback: ${url}`);
         return url;
       } catch (restErr) {
-        const resolvedRest = await this._resolveAlreadyExists({ taskId, worktreeDir, branch, runLog, err: restErr });
+        const resolvedRest = await resolveExisting(restErr);
         if (resolvedRest !== undefined) return resolvedRest;
 
         return this._recordPrOpenFailure({
@@ -2917,6 +2924,28 @@ export class RunOrchestrator {
           reason: `GraphQL failed (${graphqlErr.message}); REST fallback also failed (${restErr.message})`
         });
       }
+    }
+  }
+
+  /**
+   * After a PASS on a card whose PR is already open, rewrites the board-written part of the
+   * description (T-0501). Description only: no commit, no push. Refuses (and logs why) when the
+   * board's heading or closing line is missing; any failure is logged, never thrown.
+   */
+  async _refreshPrDescription({ taskId, task, worktreeDir, verdict, runLog, prUrl }) {
+    try {
+      const current = await this.github.getPrBody({ worktreeDir, prUrl });
+      const next = buildPrBody({ task, verdict });
+      const r = replaceBoardPart({ current, next, taskId });
+      if (!r.ok) {
+        await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${r.reason}`);
+        return;
+      }
+      if (r.body === current) return;
+      await this.github.updatePrBody({ worktreeDir, prUrl, body: r.body });
+      await this._logFinalize(taskId, runLog, `Refreshed PR description: ${prUrl}`);
+    } catch (err) {
+      await this._logFinalize(taskId, runLog, `PR description not refreshed (${prUrl}): ${err.message}`);
     }
   }
 

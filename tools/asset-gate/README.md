@@ -97,6 +97,29 @@ shipped file would miss exactly the bug this exists to catch.
 | DC offset | `check_dc_offset` | Mean sample value is approximately zero. |
 | Determinism | `check_determinism` | Same recipe + seed -> byte-identical output (T-0101 one-shots especially). Thin wrapper over `asset_gate.determinism.check_reproducible` — the same harness `art.check_atlas_determinism` uses, since it's the identical predicate applied to a different producer. |
 
+### Blender renders (DL-33 to DL-36)
+
+Blender renders are a second permitted origin of shipped 2D art beside diffusion
+samples (DL-33, `docs/decision-log.md`; `docs/design/13-asset-pipeline.md` §3.8).
+The gate checks them with `palette-sweep` (record, named files, credits, ancestry,
+workflow contents, palette) and `character-gate`. Both run in CI. `character-gate`
+checks character-class records only (CHR-1, the idle frame-delta cap and the motion
+checks that apply); it does not yet support Blender's non-square cells, its rig data or
+its `palette_source` record, and no threshold is waived.
+It cannot run Blender, so a clean rebuild, the `ASSET_PROVENANCE.md` row and human
+approval are left to people. `palette-sweep` checks both greens against the register and
+the record. People check that `#00b004` appears only on the goggle lens and that
+`#7ff0b0` appears only in its permitted uses, including whether a locker is occupied. Cell fit is left to people or a later card:
+no command checks shipped sheets, although `check_cell_fit` exists. `13` §3.8 has the
+full table.
+The hero's palette and goggle green are for hero sheets only (DL-34); `home_palette.json`
+stays at 16 slots. `#7ff0b0` applies to Signal Tower Blender pictures that use the home
+palette and are not indexed; it is allowed for the lamps, the tear (with its emitted light
+and reflections), the resonance key (DL-35) and the slot of an occupied locker (DL-36).
+Whether the hero's palette satisfies P-4 is open (DL-34).
+A script drawing directly into a sprite is still forbidden, and the Blender licence
+rules do not extend to the 2D pipeline.
+
 ## Open placeholders
 
 Two config files ship **documented placeholders** for values the design
