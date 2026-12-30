@@ -104,7 +104,9 @@ export async function startBoardServer({
   drainPendingUsageWritesFn = drainPendingUsageWrites,
   usageDrainTimeoutMs = Number(process.env.BOARD_USAGE_DRAIN_TIMEOUT_MS) || 3000,
   // Injectable for tests only: lets a test own the runner whose active runs close() must stop.
-  runner = new ClaudeCliRunner()
+  runner = new ClaudeCliRunner(),
+  // T-0529: longest close() waits for a card write the approval-ledger watch has begun.
+  ledgerWatchDrainTimeoutMs = 5000
 }) {
   if (host !== "127.0.0.1") {
     throw new Error("Board server must bind to 127.0.0.1 only");
@@ -351,6 +353,15 @@ export async function startBoardServer({
     async close() {
       mergeReconciler.stop();
       approvalLedgerWatch.stop();
+      // A write that has begun must end before the database closes. A running git fetch is not waited for.
+      let ledgerDrainTimer;
+      await Promise.race([
+        approvalLedgerWatch.drain({ timeoutMs: ledgerWatchDrainTimeoutMs }),
+        new Promise((resolve) => {
+          ledgerDrainTimer = setTimeout(resolve, ledgerWatchDrainTimeoutMs);
+        })
+      ]).catch(() => {});
+      clearTimeout(ledgerDrainTimer);
       autoLaunchPoller.stop();
       autoPullPoller.stop();
       selfImprovementLoop.stop();

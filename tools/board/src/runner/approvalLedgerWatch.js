@@ -263,6 +263,19 @@ export function createApprovalLedgerWatch({
   let graceStartedAt = startedAt;
   let lastTickAt = null;
 
+  // Card writes that have begun. close() waits on these (drain), never on the reads.
+  const writes = new Set();
+  function trackWrite(promise) {
+    const p = Promise.resolve(promise);
+    const entry = p.then(
+      () => {},
+      () => {}
+    );
+    writes.add(entry);
+    entry.then(() => writes.delete(entry));
+    return p;
+  }
+
   async function findOpenAlert() {
     const tasks = await store.list();
     return tasks.find((t) => isOwnAlertCard(t) && !CLOSED_STATUSES.has(t.status)) ?? null;
@@ -297,12 +310,14 @@ export function createApprovalLedgerWatch({
       if (lastTickAt !== null && at.getTime() - lastTickAt.getTime() > 2 * intervalMs) graceStartedAt = at;
       lastTickAt = at;
       const evaluation = evaluateLedgerWatch({ ledger, lastRun, now: at, startedAt, graceStartedAt, lastRunUnreadable });
+      if (stopped()) return null;
       const open = await findOpenAlert();
+      if (stopped()) return null;
 
       if (evaluation.retire) {
         if (open) {
           if (stopped()) return null;
-          const updated = await store.update(open.id, { status: "retired" });
+          const updated = await trackWrite(store.update(open.id, { status: "retired" }));
           if (taskStoreKind === "db" && hub && typeof hub.broadcast === "function") {
             hub.broadcast({ type: "changed", id: open.id, task: updated });
           }
@@ -314,7 +329,7 @@ export function createApprovalLedgerWatch({
 
       if (stopped()) return null;
       const fields = draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable, now: at, logDir });
-      const created = await createCardFn({ store, idAllocator, repoRoot, tasksDir, fields, taskStoreKind, hub });
+      const created = await trackWrite(createCardFn({ store, idAllocator, repoRoot, tasksDir, fields, taskStoreKind, hub }));
       logger.log(`assembled-board: approval-ledger watch raised ${created.id} (${evaluation.reasons.join(", ")})`);
       return evaluation;
     } catch (err) {
@@ -342,10 +357,25 @@ export function createApprovalLedgerWatch({
     }
   }
 
+  /** Resolves true once no card write is under way, or false after `timeoutMs`. Reads are not waited for. */
+  async function drain({ timeoutMs = 5000 } = {}) {
+    if (writes.size === 0) return true;
+    let timer;
+    const limit = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      return await Promise.race([Promise.all([...writes]).then(() => true), limit]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
     tick,
     start,
     stop,
+    drain,
     get enabled() {
       return enabled && owned;
     }
