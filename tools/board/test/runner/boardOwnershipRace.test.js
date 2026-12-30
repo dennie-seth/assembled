@@ -34,10 +34,18 @@ function gatedReads() {
     release = r;
   });
   return async (p) => {
-    const value = await fs.readFile(p, "utf8");
+    let value;
+    let failure = null;
+    try {
+      value = await fs.readFile(p, "utf8");
+    } catch (err) {
+      failure = err;
+    }
+    // A failed read (ENOENT, no lock) counts and is held at the barrier too, then passed on.
     reads += 1;
     if (reads >= 2) release();
     await Promise.race([both, sleep(300)]);
+    if (failure) throw failure;
     return value;
   };
 }
@@ -83,6 +91,58 @@ describe("two starters in one process, both read before either writes", () => {
     await fs.writeFile(lockPath, "{not json");
     const [a, b] = await twoStarters();
     expect([a.owned, b.owned].filter(Boolean)).toHaveLength(1);
+  });
+});
+
+describe("unreadable lock, guard problems", () => {
+  for (const code of ["EACCES", "EIO", "ENOTDIR"]) {
+    it(`a read error ${code} on a living owner's lock: not owner, record unchanged, no write`, async () => {
+      const old = JSON.stringify({ pid: 777, acquiredAt: "2001-01-01T00:00:00Z" });
+      await fs.writeFile(lockPath, old);
+      const writeFileFn = vi.fn();
+      const logger = quiet();
+      const res = await acquireBoardOwnership({
+        lockPath,
+        pid: 1,
+        isPidAliveFn: (p) => p === 777,
+        readFileFn: async () => {
+          throw Object.assign(new Error(code), { code });
+        },
+        writeFileFn,
+        logger
+      });
+      expect(res.owned).toBe(false);
+      expect(writeFileFn).not.toHaveBeenCalled();
+      expect(logger.log).toHaveBeenCalledTimes(1);
+      expect(await fs.readFile(lockPath, "utf8")).toBe(old);
+    });
+  }
+
+  it("a damaged guard file: not owner, the log names the .guard file, record unchanged", async () => {
+    const old = JSON.stringify({ pid: 777, acquiredAt: "2001-01-01T00:00:00Z" });
+    await fs.writeFile(lockPath, old);
+    await fs.writeFile(`${lockPath}.guard`, "this is not a sqlite file, just text padding ".repeat(50));
+    const logger = quiet();
+    const res = await acquireBoardOwnership({ lockPath, pid: 1, isPidAliveFn: () => false, logger });
+    expect(res.owned).toBe(false);
+    expect(logger.log).toHaveBeenCalledTimes(1);
+    expect(String(logger.log.mock.calls[0][0])).toContain(`${lockPath}.guard`);
+    expect(await fs.readFile(lockPath, "utf8")).toBe(old);
+  });
+
+  it("an error while the guard is released is logged, never thrown, and the answer stays", async () => {
+    const logger = quiet();
+    const res = await acquireBoardOwnership({
+      lockPath,
+      pid: 1,
+      isPidAliveFn: () => true,
+      logger,
+      guardFactory: async () => () => {
+        throw new Error("rollback failed");
+      }
+    });
+    expect(res.owned).toBe(true);
+    expect(logger.log.mock.calls.some((c) => /rollback failed/.test(String(c[0])))).toBe(true);
   });
 });
 

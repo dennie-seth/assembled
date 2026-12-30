@@ -1,5 +1,5 @@
 // T-0529: close() waits for a ledger-watch write that has begun, for at most its limit.
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -29,12 +29,32 @@ describe("close() and the approval-ledger watch's write", () => {
     await rmTemp(tasksDir);
   });
 
-  it("stops waiting after its limit when the write never ends", async () => {
+  it("passes its limit to drain() and logs one line when drain answers false", async () => {
     const { board, tasksDir } = await start({ ledgerWatchDrainTimeoutMs: 50 });
-    board.approvalLedgerWatch.drain = () => new Promise(() => {});
-    const t0 = Date.now();
+    let seen;
+    board.approvalLedgerWatch.drain = async (o) => {
+      seen = o;
+      return false;
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     await board.close();
-    expect(Date.now() - t0).toBeLessThan(3000);
+    const lines = warn.mock.calls.filter((c) => /ledger/i.test(String(c[0])));
+    warn.mockRestore();
+    expect(seen).toEqual({ timeoutMs: 50 });
+    expect(lines).toHaveLength(1);
+    await rmTemp(tasksDir);
+  });
+
+  it("logs one line when drain fails, and still closes", async () => {
+    const { board, tasksDir } = await start();
+    board.approvalLedgerWatch.drain = async () => {
+      throw new Error("boom");
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await board.close();
+    const lines = warn.mock.calls.filter((c) => /ledger/i.test(String(c[0])));
+    warn.mockRestore();
+    expect(lines).toHaveLength(1);
     await rmTemp(tasksDir);
   });
 });
