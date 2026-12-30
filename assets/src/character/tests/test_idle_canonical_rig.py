@@ -441,3 +441,85 @@ class TestReferencePoseUnmovedByTheArmBreathFix:
     def test_reference_render_still_resolves_the_same_shoulder_points(self):
         upper = refpose.upper_pose(0.0, 257.0)
         assert upper.upper_dy == 0.0
+
+
+# --- T-0437 report round: the evidence gate report cannot pass as a ship approval ---
+
+import hashlib  # noqa: E402
+import json  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+_REPO = Path(__file__).resolve().parents[4]
+_EVIDENCE = "docs/assets/evidence/T-0437"
+_SHEET = f"{_EVIDENCE}/idle_canonical_rig.png"
+_REPORT = _REPO / _EVIDENCE / "idle_canonical_rig.gate_report.json"
+_EXPECTED_CHECKS = {
+    "character_arm_c_provenance",
+    "character_frame_delta_cap",
+    "character_motion_fidelity",
+    "character_part_identity",
+    "evidence_sheet_sha256",
+    "evidence_frame_delta_recomputed",
+}
+
+
+def report_problems(report: dict) -> list[str]:
+    """Everything wrong with a report as evidence-only for the T-0437 sheet."""
+    problems = []
+    if report.get("evidence_only") is not True:
+        problems.append("evidence_only is not true")
+    if report.get("sheet") != _SHEET:
+        problems.append(f"sheet is {report.get('sheet')!r}, not {_SHEET!r}")
+    checks = report.get("checks", {})
+    if set(checks) != _EXPECTED_CHECKS:
+        problems.append(f"checks are {sorted(checks)}")
+    if not all(c.get("passed") is True for c in checks.values()):
+        problems.append("a check did not pass")
+    return problems
+
+
+def final_tree_problems(final_root: Path, *contents: bytes, names: tuple) -> list[str]:
+    """Files under `final_root` holding the given bytes, or records naming `names`."""
+    problems = []
+    digests = {hashlib.sha256(c).hexdigest() for c in contents}
+    for path in final_root.rglob("*"):
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() in digests:
+            problems.append(f"{path} has the content of an evidence file")
+        if path.name.endswith(".provenance.json") and any(n.encode() in data for n in names):
+            problems.append(f"{path} names an evidence file")
+    return problems
+
+
+class TestGateReportIsEvidenceOnly:
+    def _report(self) -> dict:
+        return json.loads(_REPORT.read_text())
+
+    def test_report_is_evidence_only_for_this_sheet_and_all_checks_pass(self):
+        assert report_problems(self._report()) == []
+
+    def test_sheet_is_the_reviewed_blob(self):
+        sha = hashlib.sha256((_REPO / _SHEET).read_bytes()).hexdigest()
+        assert sha == "3ced2018ae91d32f30e613917ad07feab4231fbfa4df6c510f2fee12cb7000df"
+
+    def test_nothing_under_assets_final_is_the_sheet_or_report_or_names_them(self):
+        contents = ((_REPO / _SHEET).read_bytes(), _REPORT.read_bytes())
+        assert final_tree_problems(
+            _REPO / "assets" / "final",
+            *contents,
+            names=("idle_canonical_rig", "T-0437/", "idle_canonical_rig.gate_report"),
+        ) == []
+
+    def test_control_report_without_evidence_only_fails(self):
+        report = self._report()
+        del report["evidence_only"]
+        assert "evidence_only is not true" in report_problems(report)
+
+    def test_control_record_naming_the_report_fails(self, tmp_path):
+        record = tmp_path / "x.provenance.json"
+        record.write_text('{"note": "see idle_canonical_rig.gate_report.json"}')
+        assert final_tree_problems(
+            tmp_path, b"unrelated", names=("idle_canonical_rig.gate_report",)
+        )
