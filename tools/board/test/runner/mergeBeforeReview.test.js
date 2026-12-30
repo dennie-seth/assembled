@@ -621,6 +621,66 @@ describe("T-0508 fix round: cancel, abort check, base, comment texts, fetch limi
     });
   });
 
+  describe("P1: a reviewer never starts in a conflicted worktree, even if the block cannot be recorded", () => {
+    const conflictPhases = async (call) =>
+      call.phase === "implementer" ? commitFile(call.worktreeDir, "shared.txt", "branch side\n", "implement") : { verdict: "PASS" };
+    const problemLine = (event) => event.type === "finalize" && /not as before|could not be recorded/i.test(event.message ?? "");
+    let errorSpy;
+    beforeEach(async () => {
+      await commitFile(repos.pusher, "shared.txt", "develop side\n", "develop shared");
+      sh(repos.pusher, "push", "-q", "origin", "develop");
+      errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => errorSpy.mockRestore());
+    const consoleText = () => errorSpy.mock.calls.map((c) => c.join(" ")).join("\n");
+
+    it("stops, ends normally and names the problem in both logs when the abort does nothing and _blocked rejects", async () => {
+      const git = makeGit({ abortMerge: vi.fn(async () => {}) });
+      const { runner, orchestrator } = build({ phases: conflictPhases, git });
+      orchestrator._blocked = vi.fn(async () => { throw new Error("store down"); });
+      await expect(orchestrator.runCard(TASK_ID)).resolves.not.toThrow();
+      expect(runner.calls.map((c) => c.phase)).toEqual(["implementer"]);
+      const line = logEvents.find(problemLine);
+      expect(line.message).toContain(TASK_ID);
+      expect(line.message).toContain(repos.worktreeDir);
+      expect(line.message).toContain("store down");
+      expect(consoleText()).toContain(repos.worktreeDir);
+      expect(consoleText()).toContain("store down");
+    });
+
+    it("still starts no reviewer when the run's log cannot be written either", async () => {
+      const git = makeGit({ abortMerge: vi.fn(async () => {}) });
+      const { runner, orchestrator } = build({
+        phases: conflictPhases,
+        git,
+        onAppend: (event) => {
+          if (problemLine(event)) throw new Error("log disk full");
+        }
+      });
+      orchestrator._blocked = vi.fn(async () => { throw new Error("store down"); });
+      await expect(orchestrator.runCard(TASK_ID)).resolves.not.toThrow();
+      expect(runner.calls.map((c) => c.phase)).toEqual(["implementer"]);
+      expect(consoleText()).toContain("store down");
+    });
+
+    it("does the same when mergeDevelop throws instead of reporting a conflict", async () => {
+      const real = gitOps.mergeDevelop;
+      const git = makeGit({
+        abortMerge: vi.fn(async () => {}),
+        mergeDevelop: vi.fn(async (args) => {
+          await real(args);
+          throw new Error("merge blew up after conflicting");
+        })
+      });
+      const { runner, orchestrator } = build({ phases: conflictPhases, git });
+      orchestrator._blocked = vi.fn(async () => { throw new Error("store down"); });
+      await expect(orchestrator.runCard(TASK_ID)).resolves.not.toThrow();
+      expect(runner.calls.map((c) => c.phase)).toEqual(["implementer"]);
+      expect(logEvents.some(problemLine)).toBe(true);
+      expect(consoleText()).toContain("store down");
+    });
+  });
+
   describe("P1: a fresh card starts from origin/develop", () => {
     async function repoRootWithLocalOnlyCommit() {
       await commitFile(repos.pusher, "local-only.txt", "only in the local develop\n", "local only");
