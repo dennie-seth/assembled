@@ -613,6 +613,14 @@ describe("T-0449 through the orchestrator", () => {
     expect(n.runLogEvents.find((e) => e.type === "acceptance-edit").editorSource).toBe("none");
   });
 
+  it("counts importer as the board's own name and says the card was imported", async () => {
+    const i = await runWithEditor("importer");
+    expect(cardText(i.prompts[2])).toContain("imported");
+    expect(cardText(i.prompts[2])).not.toContain("The sender gave the name");
+    expect(cardText(i.prompts[2])).not.toContain("recorded the change as `system`");
+    expect(i.runLogEvents.find((e) => e.type === "acceptance-edit").editorSource).toBe("board");
+  });
+
   it("a NEEDS_HUMAN_DECISION run stores a note on the card that names the run and hash", async () => {
     const h = makeHarness({
       task: baseTask(),

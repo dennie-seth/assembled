@@ -10,6 +10,7 @@ import { startHttpServer } from "../src/server/httpApi.js";
 import { recordedActorFromHeaders } from "../src/lib/approvalGate.js";
 import { readAcceptanceEdit, findAcceptanceSection } from "../src/runner/acceptanceFreeze.js";
 import { rmTemp } from "./helpers/rmTemp.js";
+import { createTask, patchTask, addComment, uploadAttachment, removeAttachment, deleteTask } from "../src/client/api.js";
 
 vi.mock("../src/runner/gitOps.js", () => ({
   pullDevelop: vi.fn().mockResolvedValue({ advanced: false, before: "aaa", after: "aaa" }),
@@ -295,5 +296,39 @@ describe("readAcceptanceEdit", () => {
     expect(edit).toEqual({ actor: "Bob", at: editRow.created_at });
 
     expect(await readAcceptanceEdit(store, task.id, "- [ ] not the current section")).toBeNull();
+  });
+});
+
+describe("the UI client's own functions are recorded as board-ui", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("createTask, patchTask, addComment, uploadAttachment, removeAttachment and deleteTask", async () => {
+    const realFetch = globalThis.fetch;
+    // The client uses relative paths; the wrapper only adds the server's address, no header.
+    vi.stubGlobal("fetch", (url, init) => realFetch(typeof url === "string" && url.startsWith("/") ? baseUrl + url : url, init));
+    const task = await createTask({ title: "T", phase: 1 });
+    expect(events(task.id)[0]).toEqual({ action: "create", actor: "board-ui" });
+    await patchTask(task.id, { title: "T2" });
+    expect(lastActor(task.id)).toBe("board-ui");
+    await addComment(task.id, "hi");
+    expect(lastActor(task.id)).toBe("board-ui");
+    await uploadAttachment(task.id, new File([TINY_PNG], "b.png", { type: "image/png" }));
+    expect(lastActor(task.id)).toBe("board-ui");
+    await removeAttachment(task.id, "b.png");
+    expect(lastActor(task.id)).toBe("board-ui");
+    await deleteTask(task.id);
+    expect(events(task.id).at(-1)).toEqual({ action: "remove", actor: "board-ui" });
+  });
+});
+
+describe("a trailing mark is stripped again after the cut", () => {
+  const mark = " (self-reported)";
+  const h = (v) => ({ "x-board-actor": v });
+  it.each([1, 2])("a cut that ends right behind %i mark(s) in the middle stores the mark once", (n) => {
+    const sent = "@DennieSeth".padEnd(68, "x") + mark.repeat(n) + "extra";
+    const out = recordedActorFromHeaders(h(sent));
+    expect(out.length).toBeLessThanOrEqual(100);
+    expect(out.endsWith(mark)).toBe(true);
+    expect(out.slice(0, -mark.length).includes(mark)).toBe(false);
   });
 });
