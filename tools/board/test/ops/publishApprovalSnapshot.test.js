@@ -652,7 +652,7 @@ function competitorPush(remote, files, { symlinks = {} } = {}) {
     fs.writeFileSync(path.join(clone, name), content);
   }
   for (const [name, target] of Object.entries(symlinks)) {
-    fs.rmSync(path.join(clone, name), { recursive: true, force: true });
+    git(clone, "rm", "-r", "-q", "-f", "--ignore-unmatch", "--", name);
     fs.mkdirSync(path.dirname(path.join(clone, name)), { recursive: true });
     fs.symlinkSync(target, path.join(clone, name));
   }
