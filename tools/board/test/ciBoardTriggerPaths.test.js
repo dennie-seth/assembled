@@ -104,7 +104,7 @@ describe("repoRelative", () => {
 });
 
 describe("the log", () => {
-  it("is an error when missing, when a line cannot be read, and when no file wrote a marker", () => {
+  it("is an error when missing, when a line cannot be read, and when no file wrote a marker", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t0517-log-"));
     try {
       const log = path.join(dir, "reads.jsonl");
@@ -115,7 +115,7 @@ describe("the log", () => {
       expect(() => requireRunMarker([{ kind: "file", file: "x" }])).toThrow(/no test file/);
       expect(() => requireRunMarker([{ kind: "run", testFile: "a" }])).not.toThrow();
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      await rmTemp(dir);
     }
   });
 });

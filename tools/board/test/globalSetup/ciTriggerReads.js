@@ -16,7 +16,9 @@ import { fileURLToPath } from "node:url";
 import { rmTemp } from "../helpers/rmTemp.js";
 import {
   evaluateCoverage,
+  fullRunStatus,
   parseWorkflowPaths,
+  requireRunMarker,
   ranTestFiles,
   readRecordLog
 } from "../support/ciTriggerPaths.js";
@@ -39,20 +41,29 @@ export function listTestFiles(boardDir) {
   return out.filter((f) => !f.startsWith("test/browser/"));
 }
 
-export default async function setup() {
+export default async function setup(project) {
   if (process.env.BOARD_FS_READ_LOG) return undefined;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-fs-reads-"));
   const log = path.join(dir, "reads.jsonl");
   process.env.BOARD_FS_READ_LOG = log;
+  const testNamePattern = project?.config?.testNamePattern;
 
   return async function teardown() {
     delete process.env.BOARD_FS_READ_LOG;
+    let failure = null;
     try {
+      // Vitest only logs an error thrown here: process.exitCode is what fails the run, so every
+      // error -- a problem found, but also a broken log or workflow -- sets it.
       const records = readRecordLog(log);
+      requireRunMarker(records);
       // This check reads the workflow itself, which the recorder (main process) does not see.
       records.push({ test: "(ciTriggerReads)", testFile: "(globalSetup)", file: WORKFLOW, kind: "file" });
-      const ran = ranTestFiles(records);
-      const fullRun = listTestFiles(BOARD_DIR).every((f) => ran.has(f));
+      const { fullRun, reason } = fullRunStatus({
+        ran: ranTestFiles(records),
+        allFiles: listTestFiles(BOARD_DIR),
+        testNamePattern
+      });
+      if (!fullRun) console.log(`ci-board paths: unused-entry check skipped (${reason}).`);
       const problems = evaluateCoverage({
         records,
         repoRoot: REPO_ROOT,
@@ -60,15 +71,22 @@ export default async function setup() {
         fullRun
       });
       if (problems.length > 0) {
-        process.exitCode = 1;
         throw new Error(
           "ci-board.yml triggers do not match the files the board tests read (T-0517, see " +
             "docs/ci-notes.md):\n" +
             problems.join("\n")
         );
       }
-    } finally {
-      await rmTemp(dir);
+    } catch (e) {
+      process.exitCode = 1;
+      failure = e;
     }
+    try {
+      await rmTemp(dir);
+    } catch (e) {
+      process.exitCode = 1;
+      failure ??= e;
+    }
+    if (failure) throw failure;
   };
 }

@@ -338,8 +338,8 @@ Counted, when the call succeeds, in the test or in board code the test runs:
 | Call | Counted |
 | --- | --- |
 | `readFile`, `readFileSync`, `fs.promises.readFile` | yes |
-| `createReadStream` | yes |
-| listing a folder: `readdir`, `readdirSync`, `opendirSync`, `fs.promises.readdir` | yes, as the folder: covered when a file under it is covered |
+| `createReadStream` | yes, once the stream emits `open`; a stream on a missing file records nothing |
+| listing a folder: `readdir`, `readdirSync`, `opendirSync`, `fs.promises.readdir` | yes, as the folder; see "Listed folders" below |
 | `existsSync`, `stat`, `access` (existence checks) | **no**: a test that expects a file to be missing, or only checks it exists, adds no entry |
 | failed reads (ENOENT etc.) | no |
 | child processes (`git`, `node`, `bash`) | **no**: their reads happen in another process |
@@ -347,7 +347,27 @@ Counted, when the call succeeds, in the test or in board code the test runs:
 | `fs.promises.open` / file handles | no |
 
 Never reported: paths under the OS temp folder, under `node_modules` or `.git`, and anything outside
-the repository.
+the repository. The temp folder is ignored only for files outside the repository: a checkout that
+itself lives below the temp folder is checked as usual.
+
+**Listed folders.** A listing is covered when a pattern matches a new file of any name directly in
+that folder (a new `.png` changes a listing as much as a new `.md`). So `docs/**` and
+`docs/design/*` cover a listing of `docs/design`; `docs/design/*.md` and `docs/design/a.md` do not.
+
+### When the check fails the run
+
+Vitest only logs an error thrown in a teardown; `process.exitCode` is what fails the run. The teardown
+sets it for every error: an uncovered read, an unused entry, a missing log, a log with no test file
+marker, a line that cannot be read, an unreadable workflow, a failed clean-up. A write to the log that
+fails in a worker does not change what the test's call returns or throws; the recorder remembers it
+and throws in an `afterAll` of the setup file, and the module import plugin (main process) sets the
+exit code. `test/ciBoardTriggerPaths.test.js` proves this with real `vitest` processes that use the
+real teardown, without `BOARD_FS_READ_LOG` in their environment. The recorder hands the caller the
+promise it derives from `fs.promises.readFile`/`readdir`, so a rejection nobody handles is still
+reported, and one the caller handles is not.
+
+A run with `-t <pattern>`, or with only some of the test files, is not a full run: no entry is called
+unused, and one line (`ci-board paths: unused-entry check skipped (...)`) says why.
 
 ### Result (whole suite, 244 files)
 
@@ -362,6 +382,7 @@ Reads outside `tools/board/`, by folder, and the entry that covers each:
 | `assets/src/keyart/` | `assets/src/keyart/**` |
 | `assets/src/character/ARM_PROFILE_ATTEMPT_LOG_T0272.md` | that file |
 | `client/tear_node.gd` | that file |
+| `tools/asset-gate/README.md`, `tools/asset-gate/src/asset_gate/cli.py` (read by `docsBlenderRoute.test.js`, which arrived with the develop merge) | one entry each |
 | `.github/workflows/`: `ci-board`, `ci-client`, `ci-asset-gate`, `release`, `latest-release` | one entry each |
 
 `client/tear_node.gd` was not in the card's starting list; the recorder found it.

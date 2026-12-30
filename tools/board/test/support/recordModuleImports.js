@@ -30,8 +30,11 @@ export function recordModuleImports() {
             logPath,
             JSON.stringify({ test: "(module import)", testFile, file, kind: "file" }) + "\n"
           );
-        } catch {
-          // Recording must never change what a test does.
+        } catch (e) {
+          // Must not change what the import returns, but a log that misses records could make the
+          // check pass for the wrong reason: fail the run (this plugin runs in the main process).
+          process.exitCode = 1;
+          console.error(`T-0517: could not write to the read log ${logPath}: ${e.message}`);
         }
       }
       return resolved;

@@ -48,16 +48,24 @@ export function globMatches(pattern, file) {
  * (a change to such a file is what must start the job).
  */
 export function matchesPaths(rel, patterns, { isDir = false } = {}) {
-  return patterns.some(
-    (p) => globMatches(p, rel) || (isDir && globMatches(p, `${rel === "." ? "" : `${rel}/`}_`))
-  );
+  return patterns.some((p) => {
+    if (globMatches(p, rel)) return true;
+    if (!isDir) return false;
+    // A listing changes when a new file of any name appears directly in the folder, so the pattern
+    // must match a name of every shape (`docs/design/*.md` does not: a new .png changes it too).
+    const prefix = rel === "." ? "" : `${rel}/`;
+    return LISTING_PROBES.every((name) => globMatches(p, prefix + name));
+  });
 }
+const LISTING_PROBES = ["_", "_.md", "_.png", "_.js"];
 
 /** Repo-relative POSIX path, or null for what the check never reports. */
 export function repoRelative(absPath, repoRoot) {
   const abs = path.resolve(absPath);
-  const tmp = path.resolve(os.tmpdir());
-  if (abs === tmp || abs.startsWith(tmp + path.sep)) return null;
+  const root = path.resolve(repoRoot);
+  const inside = (dir, p) => p === dir || p.startsWith(dir + path.sep);
+  // The temp folder is ignored, unless the checkout itself lives in it.
+  if (inside(path.resolve(os.tmpdir()), abs) && !inside(path.resolve(os.tmpdir()), root)) return null;
   const rel = path.relative(repoRoot, abs);
   if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
   const segs = rel === "" ? ["."] : rel.split(path.sep);
@@ -65,13 +73,40 @@ export function repoRelative(absPath, repoRoot) {
   return segs.join("/");
 }
 
+/** Every record of the log. A missing log or a line that cannot be read is an error, not "no reads". */
 export function readRecordLog(logPath) {
-  if (!fs.existsSync(logPath)) return [];
+  if (!fs.existsSync(logPath)) throw new Error(`the read log is missing: ${logPath}`);
   return fs
     .readFileSync(logPath, "utf8")
     .split("\n")
-    .filter(Boolean)
-    .map((l) => JSON.parse(l));
+    .map((text, i) => ({ text, line: i + 1 }))
+    .filter((l) => l.text)
+    .map(({ text, line }) => {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        throw new Error(`the read log has a line that cannot be read (line ${line}): ${e.message}`);
+      }
+    });
+}
+
+/** A log without a single run marker means the recorder never ran: an error, not an empty result. */
+export function requireRunMarker(records) {
+  if (!records.some((r) => r.kind === "run")) {
+    throw new Error("the read log has no test file marker: no test file ran with the recorder");
+  }
+}
+
+/** Is this a run of every test file, with no test name filter? `reason` says why not. */
+export function fullRunStatus({ ran, allFiles, testNamePattern }) {
+  if (testNamePattern) {
+    return { fullRun: false, reason: `a test name filter (-t ${testNamePattern}) is set` };
+  }
+  const missing = allFiles.filter((f) => !ran.has(f));
+  if (missing.length > 0) {
+    return { fullRun: false, reason: `only ${allFiles.length - missing.length} of ${allFiles.length} test files ran` };
+  }
+  return { fullRun: true, reason: null };
 }
 
 /** Test files that ran, from the `kind: "run"` markers the recorder writes once per test file. */
