@@ -334,7 +334,7 @@ describe("buildPlannerPrompt — card-expansion prompt for unassigned cards", ()
     expect(prompt).not.toContain("Write the failing test cases first");
   });
 
-  it("instructs the planner to expand the spec and commit, not to implement the work", () => {
+  it("instructs the planner to expand the spec, not to implement the work", () => {
     const prompt = buildPlannerPrompt({ task: UNASSIGNED_TASK, agentDef: PLANNER_AGENT_DEF });
     // Must say something about expanding/planning, and explicitly say not to implement
     expect(prompt.toLowerCase()).toMatch(/expand|spec|acceptance criteria/);
@@ -553,7 +553,7 @@ describe("buildPlannerPrompt -- doesn't rewrite Acceptance just to bolt on a blo
   it("instructs not rewriting ## Acceptance solely to add a block when it's otherwise untouched, and reporting that explicitly instead of silently skipping", () => {
     const prompt = buildPlannerPrompt({ task: UNASSIGNED_TASK, agentDef: PLANNER_AGENT_DEF });
     expect(prompt.toLowerCase()).toContain("do not rewrite it solely");
-    expect(prompt.toLowerCase()).toContain("commit summary");
+    expect(prompt.toLowerCase()).toContain("run summary");
   });
 });
 
