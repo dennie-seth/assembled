@@ -132,8 +132,8 @@ describe("a failed SIGTERM", () => {
       child.exitCode = 0;
       child.emit("exit", 0, null);
       await vi.advanceTimersByTimeAsync(1000);
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      expect(logger.warn.mock.calls[0][0]).toContain("T-0099");
+      const lines = logger.warn.mock.calls.filter(([m]) => m.includes("T-0099"));
+      expect(lines).toHaveLength(1);
       expect(signalsTo(spy, -7104).filter(([, s]) => s === "SIGKILL")).toHaveLength(1);
     } finally {
       spy.mockRestore();
@@ -274,6 +274,8 @@ describe("a run with a scope is stopped through its scope", () => {
 
   it("a failing scope call is logged once and does not extend the limits", async () => {
     vi.useFakeTimers();
+    // The live leader's number is the fallback here; process.kill is replaced so nothing is signalled.
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
     try {
       const logger = { warn: vi.fn() };
       const { r, stopScope } = scoped({ logger });
@@ -285,6 +287,7 @@ describe("a run with a scope is stopped through its scope", () => {
       expect(lines).toHaveLength(1);
       expect(lines[0][0]).toContain("T-0099");
     } finally {
+      spy.mockRestore();
       vi.useRealTimers();
     }
   });

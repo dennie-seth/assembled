@@ -67,6 +67,7 @@ describe("scope wrapping", () => {
       "--scope",
       "--quiet",
       "--collect",
+      `--unit=${inv.scopeUnit}`,
       "--property=MemoryMax=20G",
       "--property=OOMPolicy=continue",
       "env",
@@ -181,12 +182,13 @@ describe("start()", () => {
     expect(run.child).toBeNull();
   });
 
-  it("two concurrent runs build independent invocations (scope names are systemd-generated, no fixed --unit)", () => {
+  it("two concurrent runs build independent invocations that differ only in their unique --unit (T-0527)", () => {
     const r = runner();
     const a = r.buildInvocation(BASE);
     const b = r.buildInvocation({ ...BASE, task: { id: "T-0100" } });
-    expect(a.args.some((x) => x.startsWith("--unit"))).toBe(false);
-    expect(a.args).toEqual(b.args);
+    const strip = (inv) => inv.args.filter((x) => !x.startsWith("--unit="));
+    expect(a.scopeUnit).not.toBe(b.scopeUnit);
+    expect(strip(a)).toEqual(strip(b));
   });
 });
 
@@ -230,7 +232,8 @@ function realRunner({ sysrun, fake }) {
     systemdRunCommand: sysrun,
     hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
     logger: { warn() {} },
-    scopeAvailable: () => true
+    // T-0527: these tests are about process groups; a run in a scope is stopped through the scope.
+    scopeAvailable: () => false
   });
 }
 
@@ -608,7 +611,7 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
       systemdRunCommand: s.sysrun,
       hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
       logger: { warn() {} },
-      scopeAvailable: () => true,
+      scopeAvailable: () => false,
       groupGraceMs: 300
     });
     const run = await r.start({ ...BASE, worktreeDir: s.dir });
@@ -634,7 +637,7 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
       systemdRunCommand: s.sysrun,
       hostEnv: { ...process.env, XDG_RUNTIME_DIR: "/run/user/1000" },
       logger: { warn() {} },
-      scopeAvailable: () => true
+      scopeAvailable: () => false
     });
     const run = await r.start({ ...BASE, worktreeDir: s.dir });
     run.child.stdout.resume();
@@ -653,7 +656,7 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
     try {
       const child = fakeChild();
       child.pid = 7001;
-      const r = runner({ spawnFn: vi.fn(() => child), groupGraceMs: 1000 });
+      const r = runner({ scopeAvailable: () => false, spawnFn: vi.fn(() => child), groupGraceMs: 1000 });
       await r.start(BASE);
       child.emit("exit", 0, null);
       expect(spy).toHaveBeenCalledWith(-7001, "SIGTERM");
@@ -676,7 +679,7 @@ describe("no foreign process is signalled (T-0486 round 4)", () => {
     try {
       const child = fakeChild();
       child.pid = 7002;
-      const r = runner({ spawnFn: vi.fn(() => child), groupGraceMs: 10 });
+      const r = runner({ scopeAvailable: () => false, spawnFn: vi.fn(() => child), groupGraceMs: 10 });
       await r.start(BASE);
       child.emit("exit", 0, null);
       await new Promise((res) => setTimeout(res, 50));
@@ -708,7 +711,7 @@ describe("stopAll() ends cleanly (T-0486 round 4)", () => {
     await withFakeKill(7003, async (spy) => {
       const child = fakeChild();
       child.pid = 7003;
-      const r = runner({ spawnFn: vi.fn(() => child) });
+      const r = runner({ scopeAvailable: () => false, spawnFn: vi.fn(() => child) });
       await r.start(BASE);
       setTimeout(() => child.emit("exit", 0, null), 20); // claude is gone, the group never is
       const stopping = r.stopAll({ timeoutMs: 120, escalationMs: 5000 });
@@ -727,7 +730,7 @@ describe("stopAll() ends cleanly (T-0486 round 4)", () => {
     await withFakeKill(7005, async (spy) => {
       const child = fakeChild();
       child.pid = 7005;
-      const r = runner({ spawnFn: vi.fn(() => child) });
+      const r = runner({ scopeAvailable: () => false, spawnFn: vi.fn(() => child) });
       await r.start(BASE);
       child.emit("exit", 0, null);
       expect(r.endingGroups.has(7005)).toBe(true);
