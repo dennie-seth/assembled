@@ -505,6 +505,7 @@ export class ClaudeCliRunner extends AgentRunner {
       if (target.unit) {
         const active = await this.scopeActive({ unit: target.unit }, { env: this.hostEnv });
         if (active === false) target.gone = true;
+        else if (active === null) this._logSignalFailure(target, "is-active", new Error("state unreadable"));
         return !over();
       }
       if (!groupAlive(target.pgid)) {
@@ -516,7 +517,7 @@ export class ClaudeCliRunner extends AgentRunner {
     const done = (async () => {
       try {
         // The group path signals synchronously, before the first await.
-        if ((await this._signalTarget(target, "SIGTERM", { leaderEnded: true })) === "gone") return;
+        if ((await this._signalTarget(target, "SIGTERM")) === "gone") return;
         // Look during the grace period: as soon as the run is gone, stop (no SIGKILL).
         const deadline = Date.now() + this.groupGraceMs;
         for (;;) {
@@ -526,7 +527,7 @@ export class ClaudeCliRunner extends AgentRunner {
           if (!(await stillThere())) return;
         }
         if (!(await stillThere())) return;
-        await this._signalTarget(target, "SIGKILL", { leaderEnded: true });
+        await this._signalTarget(target, "SIGKILL");
         // SIGKILL cannot be ignored; wait briefly for it to disappear, never indefinitely.
         for (let i = 0; i < 20 && !over(); i += 1) {
           await sleep(step);
@@ -570,10 +571,11 @@ export class ClaudeCliRunner extends AgentRunner {
 
   /**
    * Signals a run: through its scope when it has one (any member, also one in a group of its own),
-   * else through its process group. Returns "sent", "gone" or "failed". `leaderEnded` says the
-   * leader is known to be dead, so a failed scope call must not fall back to the group number.
+   * else through its process group. Returns "sent", "gone" or "failed". Only when the scope call
+   * failed and `child` (the leader) is still alive AFTER the call does it fall back to the group
+   * number; callers with no live leader pass no child, so they never use the number.
    */
-  async _signalTarget(target, signal, { leaderEnded = false } = {}) {
+  async _signalTarget(target, signal, { child = null } = {}) {
     if (target.gone) return "gone";
     if (!target.unit) return this._signalGroup(target, signal);
     const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
@@ -583,8 +585,10 @@ export class ClaudeCliRunner extends AgentRunner {
     }
     if (res.state === "failed") {
       this._logSignalFailure(target, signal, res.error);
-      // The live leader's number is certainly ours; a dead leader's is not.
-      if (!leaderEnded && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
+      // The call can have lasted seconds: look again now. Only a leader that is still alive after
+      // the call proves the number is ours; a reaped one (or a halted runner) never gets it.
+      const alive = child && child.exitCode == null && child.signalCode == null;
+      if (alive && !this.halted && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
       return "failed";
     }
     return "sent";
@@ -699,7 +703,7 @@ export class ClaudeCliRunner extends AgentRunner {
       const leaderEnded = child.exitCode != null || child.signalCode != null;
       if (target.unit) {
         // Through the scope, not a number. Not awaited: the call has its own time limit.
-        void this._signalTarget(target, signal, { leaderEnded }).catch(() => {});
+        void this._signalTarget(target, signal, { child }).catch(() => {});
         return;
       }
       if (pid !== null) {
