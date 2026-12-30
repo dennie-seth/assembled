@@ -300,7 +300,9 @@ function checkDeletionCount(removed, allowBulkDeletions) {
  * @param {object} p
  * @param {object} [p.ledger] exported ledger (`buildApprovalLedger` shape), used when no `exportLedger`
  * @param {() => Promise<object>} [p.exportLedger] exports anew; called once per attempt, after its fetch
- * @param {{get: (id: string) => Promise<object|null>}} p.store asked for each missing card by id
+ * @param {{get: (id: string) => Promise<object|null>}} [p.store] asked for each missing card by id
+ * @param {() => Promise<{get: Function}>} [p.openStore] used instead of `store`: called once per attempt,
+ *   after the branch check and before the export; throws when the store is missing
  * @param {string} p.remoteUrl where the data branch lives
  * @param {number} [p.allowBulkDeletions] the exact number of removals a person accepts (manual only)
  * @param {boolean} [p.firstPublication] manual only: create the branch; refused once it exists
@@ -308,7 +310,8 @@ function checkDeletionCount(removed, allowBulkDeletions) {
 export async function publishApprovalSnapshot({
   ledger,
   exportLedger = async () => ledger,
-  store,
+  store: givenStore,
+  openStore,
   remoteUrl,
   allowBulkDeletions,
   firstPublication = false,
@@ -356,6 +359,17 @@ export async function publishApprovalSnapshot({
         const previous = await readPreviousIds(execFileFn, dir, parent);
         if (previous.failure) return previous.failure;
         previousIds = previous.ids;
+      }
+
+      // The store is looked for only now: WAITING and a refused flag never needed it. A missing store
+      // publishes nothing, before the exporter or the store opens it (both would create a database).
+      let store = givenStore;
+      if (!store) {
+        try {
+          store = await openStore();
+        } catch (err) {
+          return fail("store-check-failed", `the task store is not usable: ${err.message}`);
+        }
       }
 
       // Export only now, so the data put on top is never older than the parent it sits on.
@@ -413,16 +427,41 @@ export async function publishApprovalSnapshot({
   }
 }
 
-/** Opens the task store the way the exporter does, but returns something that can answer `get(id)`. */
-async function openTaskStore(env) {
-  if ((env.BOARD_TASK_STORE || "db") === "db") {
+/**
+ * Works out, once, which store the export and the check of missing cards both use: its kind and its
+ * absolute path, from the given `env` only. A relative path counts from the repository root.
+ */
+async function resolveStore(env, repoRoot) {
+  const kind = env.BOARD_TASK_STORE || "db";
+  if (kind === "db") {
+    const { DEFAULT_DB_PATH } = await import("../src/lib/db/connection.js");
+    const target = env.BOARD_DB_PATH ? path.resolve(repoRoot, env.BOARD_DB_PATH) : DEFAULT_DB_PATH;
+    return { kind, target, envPatch: { BOARD_TASK_STORE: kind, BOARD_DB_PATH: target } };
+  }
+  const target = env.BOARD_TASKS_DIR ? path.resolve(repoRoot, env.BOARD_TASKS_DIR) : DEFAULT_TASKS_DIR;
+  return { kind, target, envPatch: { BOARD_TASK_STORE: kind, BOARD_TASKS_DIR: target } };
+}
+
+/** The database file or card folder must exist before anything opens it; opening would create it. */
+async function assertStoreExists({ kind, target }) {
+  try {
+    const stat = await fs.stat(target);
+    if (kind === "db" ? !stat.isFile() : !stat.isDirectory()) throw new Error("wrong kind of path");
+  } catch {
+    throw new Error(`the ${kind === "db" ? "database file" : "card folder"} does not exist: ${target}`);
+  }
+}
+
+/** Opens the resolved store, returning something that can answer `get(id)`. */
+async function openTaskStore({ kind, target }) {
+  if (kind === "db") {
     const { openDb } = await import("../src/lib/db/connection.js");
     const { DbTaskStore } = await import("../src/lib/db/dbTaskStore.js");
-    const db = openDb();
+    const db = openDb(target);
     return { get: (id) => new DbTaskStore(db).get(id), close: () => db.close() };
   }
   const { FsTaskStore } = await import("../src/lib/fsTaskStore.js");
-  const store = new FsTaskStore(env.BOARD_TASKS_DIR || DEFAULT_TASKS_DIR);
+  const store = new FsTaskStore(target);
   return { get: (id) => store.get(id), close: () => {} };
 }
 
@@ -439,7 +478,6 @@ export async function runPublication({
   firstPublication = false
 } = {}) {
   const remote = env.BOARD_LEDGER_EXPORT_REMOTE || "origin";
-  const storeKind = env.BOARD_TASK_STORE || "db";
   const exportDir = await fs.mkdtemp(path.join(tmpRoot, "approval-export-"));
   let store;
   try {
@@ -450,19 +488,20 @@ export async function runPublication({
       return fail("remote-unknown", `could not read the URL of remote '${remote}': ${err.message}`);
     }
 
+    const resolved = await resolveStore(env, repoRoot);
     const out = path.join(exportDir, "ledger.json");
     // Runs once per attempt, after that attempt's fetch (see publishApprovalSnapshot).
     const exportLedger = async () => {
-      await execFileFn("node", [EXPORTER_PATH, out], { cwd: repoRoot, maxBuffer: MAX_BUFFER, env: { ...env, BOARD_TASK_STORE: storeKind } });
+      await execFileFn("node", [EXPORTER_PATH, out], { cwd: repoRoot, maxBuffer: MAX_BUFFER, env: { ...env, ...resolved.envPatch } });
       return JSON.parse(await fs.readFile(out, "utf8"));
     };
-
-    try {
-      store = await openTaskStore({ ...env, BOARD_TASK_STORE: storeKind });
-    } catch (err) {
-      return fail("store-check-failed", `could not open the task store: ${err.message}`);
-    }
-    return await publishApprovalSnapshot({ exportLedger, store, remoteUrl, allowBulkDeletions, firstPublication, tmpRoot, execFileFn });
+    // Called after the branch check, before every export: look first, open (once) second.
+    const openStore = async () => {
+      await assertStoreExists(resolved);
+      store ??= await openTaskStore(resolved);
+      return store;
+    };
+    return await publishApprovalSnapshot({ exportLedger, openStore, remoteUrl, allowBulkDeletions, firstPublication, tmpRoot, execFileFn });
   } finally {
     try {
       store?.close();
