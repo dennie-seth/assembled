@@ -17,7 +17,7 @@ Scripts that model, animate, render and reduce the player character's idle sheet
 | `make_record.py` | Write the sheet's `.provenance.json` |
 | `reference/` | The approved picture, the ComfyUI workflow that made it, and the licence of the MIT pictures |
 
-The design, proportions and colours follow the approved picture. The basic shapes of the coat, boots,
+The design, proportions and colours follow the approved picture. The basic shapes of the coat, hood, boots,
 hands, head, goggles and helmet were first modelled from MIT-licensed Microsoft Fluent Emoji pictures,
 which the sheet's record lists.
 

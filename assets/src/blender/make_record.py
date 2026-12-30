@@ -64,6 +64,11 @@ DIRECT = [
         "coat profile",
     ),
     (
+        "assets/Detective/Default/3D/detective_3d_default.png",
+        "5d5457e74d826d1981eb510bc34c8f1755aacfb7be2d9e28512b0e8a9aeecb68",
+        "upturned collar, whose shape was adapted into the hood",
+    ),
+    (
         "assets/Hiking%20boot/3D/hiking_boot_3d.png",
         "cdcf337be36e1430398611d610344134dc1a4ce8901b566729ad6f36683446a6",
         "boots: shaft, toe, laces and lugged sole",
@@ -96,8 +101,13 @@ NOTE = (
     "generated_references. The parts named in direct_references were first modelled for an earlier "
     "test hero from MIT pictures by Microsoft, and are reused with the proportions of the hero "
     "picture; those pictures are not stored in the repo. The idle motion was written by hand for "
-    "the first test character, which DL-33 allows. None of that character's shapes, "
-    "proportions or colours are used. "
+    "the first test character, which DL-33 allows. That character was judged by eye against "
+    "assets/src/character/master_sheets/player_master_sheet_T0336.png and does not ship. The rig "
+    "still has small rest-pose offsets from it: depth of the spine, shoulder, knee and ankle "
+    "joints, height of the ball and toe joints, start of the clavicle, bend of the hanging arm. "
+    "The scripts also keep its light bands and part of its cloth and collision settings. These "
+    "are rig and render settings set by hand; none was measured from a picture. Body proportions "
+    "come from hero_measurements.json, and no visible part or colour of that character is used. "
     "No random numbers are used, so seeds is empty. The colours "
     "that hero.py gives to materials are labels for pixelize.py and do not reach the sheet. "
     "comfyui_version is the version installed when the picture was made: the installation was "

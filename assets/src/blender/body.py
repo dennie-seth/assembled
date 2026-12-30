@@ -464,7 +464,7 @@ class Body:
         k = self.b["foot_scale"]
         kit.fit = lambda v: Vector(
             (v.x, 0.012 + (v.y - 0.012) * (k + (1 - k) * min(1, max(0, (v.z - 0.10) / 0.06))), v.z)
-        )  # foot length only, the shaft keeps its shape
+        )  # foot length only; fades out up the shaft, 0.10 to 0.16 m
         for S, s in (("L", 1), ("R", -1)):
             P = {k: Vector(side(v, s)) for k, v in LIMB.items()}
             # boot: tall ankle, dark panel at the back of the collar, two lace bars, lugged sole

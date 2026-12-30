@@ -83,7 +83,7 @@ def problems(slots, found):
         wrong.append(f"{len(slots)} slots, expected {len(ORDER)}")
     for i, (slot, name) in enumerate(zip(slots, ORDER)):
         got = (slot["index"], slot["name"], slot["hex"])
-        if got != (i, name, found[name]):
+        if type(slot["index"]) is not int or got != (i, name, found[name]):
             wrong.append(f"slot {i}: {got}, expected {(i, name, found[name])}")
     return wrong
 
