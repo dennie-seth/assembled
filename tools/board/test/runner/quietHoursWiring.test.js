@@ -162,7 +162,8 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
         conflictedFiles: ["a.js"],
         hunks: []
       })),
-      abortMerge: vi.fn(async () => {})
+      abortMerge: vi.fn(async () => {}),
+      hasUncommittedChanges: vi.fn(async () => false)
     };
     const orchestrator = new RunOrchestrator({
       store,
@@ -204,9 +205,10 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
     reviewer.emit("exit", 0, null);
     await run;
 
-    expect(git.mergeDevelop).toHaveBeenCalledTimes(1);
+    // T-0508: one merge before the review and one after the PASS; both conflict in this mock.
+    expect(git.mergeDevelop).toHaveBeenCalledTimes(2);
     expect(runner.start).toHaveBeenCalledTimes(2); // implementer + reviewer only: no conflict agent
-    expect(git.abortMerge).toHaveBeenCalledTimes(1);
+    expect(git.abortMerge).toHaveBeenCalledTimes(2);
     const final = await store.get("T-0001");
     expect(final.status).toBe("blocked");
     expect(final.body).toMatch(/develop sync: quiet hours: the merge-conflict resolution phase was not started/);

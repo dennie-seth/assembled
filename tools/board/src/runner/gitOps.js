@@ -12,10 +12,11 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-async function git(args, cwd) {
+async function git(args, cwd, { timeoutMs } = {}) {
   try {
-    return await execFileAsync("git", args, { cwd });
+    return await execFileAsync("git", args, timeoutMs ? { cwd, timeout: timeoutMs, killSignal: "SIGKILL" } : { cwd });
   } catch (err) {
+    if (timeoutMs && err.killed) throw new Error(`git ${args.join(" ")} timed out after ${timeoutMs}ms`);
     throw new Error(`git ${args.join(" ")} failed: ${err.stderr || err.message}`);
   }
 }
@@ -38,8 +39,14 @@ async function branchExists({ repoRoot, branch }) {
   }
 }
 
+/**
+ * Whether `branch` holds a commit of its own: one in neither the local `baseBranch` nor
+ * `origin/<baseBranch>` (T-0508). A commit that exists only on the local develop is not the card's work.
+ */
 async function branchHasUniqueCommits({ repoRoot, branch, baseBranch }) {
-  const { stdout } = await git(["rev-list", `${baseBranch}..${branch}`], repoRoot);
+  const not = [baseBranch];
+  if (await revParse({ repoRoot, ref: `refs/remotes/origin/${baseBranch}` })) not.push(`origin/${baseBranch}`);
+  const { stdout } = await git(["rev-list", branch, "--not", ...not], repoRoot);
   return stdout.trim().length > 0;
 }
 
@@ -274,7 +281,10 @@ export async function addWorktree({ repoRoot, worktreeDir, branch, baseBranch = 
   if (reused) {
     await git(["worktree", "add", worktreeDir, branch], repoRoot);
   } else {
-    await git(["worktree", "add", "-b", branch, worktreeDir, baseBranch], repoRoot);
+    // T-0508: cut from origin's develop when there is one -- commits only on the local develop are
+    // not the card's work -- and with --no-track, or git makes origin/develop the branch's upstream.
+    const start = await resolveBaseRef({ worktreeDir: repoRoot, baseBranch });
+    await git(["worktree", "add", "--no-track", "-b", branch, worktreeDir, start], repoRoot);
   }
   await restorePreservedArtifacts({ worktreeDir, artifactCacheRoot });
   return { reused, baseSync };
@@ -318,9 +328,39 @@ export async function commitAll({ worktreeDir, message, author }) {
   return true;
 }
 
-/** File paths changed relative to baseBranch (develop), for reviewer path-rule resolution. */
+/**
+ * The ref a card's changes are measured against (T-0508): `origin/<baseBranch>` when that
+ * remote-tracking ref exists, else `baseBranch` itself. The local `develop` can be older than
+ * origin's during a run (the board moves it, not the run), so it must not be the base.
+ */
+export async function resolveBaseRef({ worktreeDir, baseBranch = "develop" }) {
+  try {
+    await git(["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}`], worktreeDir);
+    return `origin/${baseBranch}`;
+  } catch {
+    return baseBranch;
+  }
+}
+
+/** Full SHA `ref` points at in the worktree's repository; rejects when it does not resolve. */
+export async function resolveRef({ worktreeDir, ref }) {
+  const { stdout } = await git(["rev-parse", "--verify", `${ref}^{commit}`], worktreeDir);
+  return stdout.trim();
+}
+
+/** File paths that differ between two commits (`from..to`, a two-dot diff). */
+export async function diffNamesBetween({ worktreeDir, from, to }) {
+  const { stdout } = await git(["diff", "--name-only", from, to], worktreeDir);
+  return stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** File paths changed relative to baseBranch (develop; its origin ref when there is one), for reviewer path-rule resolution. */
 export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
-  const { stdout } = await git(["diff", `${baseBranch}...HEAD`, "--name-only"], worktreeDir);
+  const base = await resolveBaseRef({ worktreeDir, baseBranch });
+  const { stdout } = await git(["diff", `${base}...HEAD`, "--name-only"], worktreeDir);
   return stdout
     .split("\n")
     .map((line) => line.trim())
@@ -628,8 +668,21 @@ export async function mergeOriginRef({ repoRoot, branch = "develop" }) {
 }
 
 /** Fetches `origin` into a card worktree, updating its remote-tracking refs without touching the working tree or branch. */
-export async function fetch({ worktreeDir }) {
-  await git(["fetch", "origin"], worktreeDir);
+export const FETCH_TIMEOUT_MS = 60_000;
+
+/** `timeoutMs` stops the git process itself (T-0508), so a hanging network cannot hold a run. */
+export async function fetch({ worktreeDir, timeoutMs = FETCH_TIMEOUT_MS }) {
+  await git(["fetch", "origin"], worktreeDir, { timeoutMs });
+}
+
+/** Whether a merge is in progress in the worktree (`MERGE_HEAD` exists). */
+export async function mergeInProgress({ worktreeDir }) {
+  try {
+    await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], worktreeDir);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -651,12 +704,17 @@ export async function fetch({ worktreeDir }) {
  * merge` itself errored before touching the tree) is not a conflict -- it rethrows instead of
  * misreporting `conflicted: true` for something no amount of manual resolution would fix.
  */
-export async function mergeDevelop({ worktreeDir, baseBranch = "develop" }) {
+export async function mergeDevelop({ worktreeDir, baseBranch = "develop", commit }) {
   const { stdout: beforeOut } = await git(["rev-parse", "HEAD"], worktreeDir);
   const before = beforeOut.trim();
+  // T-0508: worktrees share origin/develop, so another fetch can move it. Merge one commit, worked
+  // out once (by the caller after its fetch, or here), and report that one.
+  const target = commit ?? (await resolveRef({ worktreeDir, ref: `origin/${baseBranch}` }));
+  const { stdout: branchOut } = await git(["rev-parse", "--abbrev-ref", "HEAD"], worktreeDir);
+  const message = `Merge remote-tracking branch 'origin/${baseBranch}' into ${branchOut.trim()}`;
 
   try {
-    await git(["merge", "--no-edit", `origin/${baseBranch}`], worktreeDir);
+    await git(["merge", "--no-edit", "-m", message, target], worktreeDir);
   } catch (err) {
     const conflictedFiles = await mergeStatus({ worktreeDir });
     if (conflictedFiles.length === 0) {
@@ -666,12 +724,12 @@ export async function mergeDevelop({ worktreeDir, baseBranch = "develop" }) {
     for (const file of conflictedFiles) {
       hunks[file] = await fs.readFile(path.join(worktreeDir, file), "utf8").catch(() => "");
     }
-    return { conflicted: true, conflictedFiles, hunks };
+    return { conflicted: true, conflictedFiles, hunks, commit: target };
   }
 
   const { stdout: afterOut } = await git(["rev-parse", "HEAD"], worktreeDir);
   const after = afterOut.trim();
-  return { conflicted: false, changed: before !== after };
+  return { conflicted: false, changed: before !== after, commit: target };
 }
 
 /** Relative paths of any currently-unmerged (conflicted) files in a worktree; empty once every conflict is resolved and staged. */

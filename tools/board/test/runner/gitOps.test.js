@@ -269,6 +269,8 @@ describe("addWorktree / removeWorktree — untracked artifacts survive the workt
     await fs.writeFile(path.join(repoRoot, config), "fresh = true\n", "utf8");
     await git(["add", config], repoRoot);
     await git(["commit", "-m", "feat: commit the training config"], repoRoot);
+    // T-0508: a fresh card is cut from origin/develop, so the commit has to be on origin.
+    await git(["push", "origin", "develop"], repoRoot);
 
     await addWorktree({ repoRoot, worktreeDir, branch: "feature/T-0250", baseBranch: "develop" });
 

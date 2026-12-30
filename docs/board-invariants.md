@@ -522,6 +522,42 @@ All three runs with four workers passed. On a quiet PC four workers cost about 4
 
 ---
 
+## 15. The reviewer tests the branch together with current develop (T-0508)
+
+Order of a run attempt: the implementer commits, then the run fetches (stopped after 60 seconds)
+and merges one `origin/develop` commit, worked out once after the fetch, into the card's worktree
+with a normal merge (nothing is pushed), then the changed files are listed, then the reviewer
+starts. A PASS covers the branch with the develop commit named in the reviewer's prompt. A skipped
+merge, a later develop and the final steps can still change the code, so the final head needs green
+CI. If the combination is red, that is an ordinary FAIL and the normal retry follows in the same run.
+
+- The card's own changes are measured against `origin/develop` (file list, the reviewer's prompt
+  and the verdict cross-check), never the local `develop`, which may be older. The prompt names the
+  base and the merged commit and says that changes from develop are not the card's work. The local
+  `develop` is never moved during a run. With no `origin/develop` ref, everything is as before.
+- **A fresh card starts from `origin/develop`** (without an upstream) when that ref exists, else
+  from the local `develop`. A commit that exists only on the local `develop` is never the card's work.
+- A conflict, a failed fetch or uncommitted changes in the worktree do not stop the review: the
+  merge is skipped or aborted (the worktree is as before), the run log says why, and the review
+  goes on. After an abort the run checks the state itself (same head, no `MERGE_HEAD`, nothing
+  uncommitted); if it is not so, **the card is blocked** with the worktree and what to do there
+  (`git merge --abort`, or `git reset --hard <head>`), and no reviewer starts. After a PASS,
+  `_syncBranchWithDevelop` resolves a conflict as it always did. A branch already level with develop
+  gets no merge commit. A card with no changes of its own is still blocked. A cancel at any point
+  of the step waits for it, leaves no merge in progress and starts no reviewer. A failing log entry
+  never changes the result of the merge.
+- **When develop moves during the review**, the run does not start over: the step after the PASS
+  brings the newer develop in, and the card gets one comment naming the head the reviewer tested,
+  the pushed head and the develop commit that was merged. The comment gives the true reason (develop
+  moved during the review, or the reviewer tested without develop because the early merge was
+  skipped, and why) and says that the reviewer has not tested this combination and CI must be green
+  for it (no comment when only `tools/board/approval-ledger.json` came in). The card still goes to `review`.
+- **CI on the final head stays the last word.** The orchestrator runs no tests itself.
+
+Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
+
+---
+
 ## Summary
 
 | Area | Covered | Partially covered | Not covered (fixed this PR) | Not covered (deferred) |
