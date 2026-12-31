@@ -100,14 +100,42 @@ if (!/^[0-9a-f]{40,64}$/.test(sha)) {
   console.error("SNAPSHOT_SHA is not a commit id: " + sha);
   process.exit(1);
 }
-function show(rev) {
-  return JSON.parse(execFileSync("git", ["show", rev + ":${SNAPSHOT_FILE}"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
+function git(args) {
+  return execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 }
-let hasParent = true;
-try {
-  execFileSync("git", ["rev-parse", "--verify", "-q", sha + "^"], { stdio: "ignore" });
-} catch {
-  hasParent = false;
+function show(rev) {
+  return JSON.parse(git(["show", rev + ":${SNAPSHOT_FILE}"]));
+}
+// The parent comes from the raw commit's header lines. rev-list and "sha^" hide it in a shallow clone, and a
+// line of the message that starts with "parent" is not one of them (the header ends at the first blank line).
+let parentSha = null;
+for (const line of git(["cat-file", "commit", sha]).split("\\n\\n")[0].split("\\n")) {
+  const match = /^parent ([0-9a-f]{40,64})$/.exec(line);
+  if (match) {
+    parentSha = match[1];
+    break;
+  }
+}
+const hasParent = parentSha !== null;
+// Only a parent whose list has a non-empty cards list of objects with a text id can be compared with.
+function parentCardIds() {
+  let parsed;
+  try {
+    parsed = show(parentSha);
+  } catch (error) {
+    problems.push("the parent commit " + parentSha + " has no readable list: " + String(error.message).split("\\n")[0]);
+    return null;
+  }
+  const cards = parsed && typeof parsed === "object" ? parsed.cards : null;
+  if (!Array.isArray(cards) || cards.length === 0) {
+    problems.push("the parent list of " + parentSha + " has no cards, so nothing can be compared with it");
+    return null;
+  }
+  if (cards.some((card) => !card || typeof card.id !== "string" || card.id === "")) {
+    problems.push("a card of the parent list of " + parentSha + " has no text id");
+    return null;
+  }
+  return cards.map((card) => card.id);
 }
 const snapshot = show(sha);
 if (!Array.isArray(snapshot.cards) || snapshot.cards.length === 0) {
@@ -132,13 +160,15 @@ if (!Array.isArray(snapshot.removed_ids)) {
   if (!hasParent) {
     if (removed.size > 0) problems.push("a first snapshot has removed_ids: " + [...removed].join(", "));
   } else {
-    const parentIds = show(sha + "^").cards.map((card) => card.id);
-    const missing = parentIds.filter((id) => !ids.has(id));
-    for (const id of missing) {
-      if (!removed.has(id)) problems.push(id + " is missing since the parent commit and is not in removed_ids");
-    }
-    for (const id of removed) {
-      if (!missing.includes(id)) problems.push(id + " is in removed_ids but was not in the parent or is still present");
+    const parentIds = parentCardIds();
+    if (parentIds) {
+      const missing = parentIds.filter((id) => !ids.has(id));
+      for (const id of missing) {
+        if (!removed.has(id)) problems.push(id + " is missing since the parent commit and is not in removed_ids");
+      }
+      for (const id of removed) {
+        if (!missing.includes(id)) problems.push(id + " is in removed_ids but was not in the parent or is still present");
+      }
     }
   }
 }
@@ -210,7 +240,7 @@ ${script}
       - name: Run develop's drift check with the new snapshot
         working-directory: develop
         env:
-          BOARD_APPROVAL_LEDGER: \${{ github.workspace }}/snapshot/${SNAPSHOT_FILE}
+          BOARD_APPROVAL_SNAPSHOT_SHA: \${{ github.sha }}
         run: node tools/board/scripts/checkApprovalProvenanceDrift.js "$GITHUB_WORKSPACE/develop/ASSET_PROVENANCE.md" "origin/develop"
 `;
 }
@@ -246,8 +276,8 @@ async function readPreviousIds(execFileFn, dir, commit) {
     if (!/^100(644|755) blob /.test(entry)) throw new Error(`${SNAPSHOT_FILE} is not a regular file`);
     const { stdout } = await run(execFileFn, dir, ["show", `${commit}:${SNAPSHOT_FILE}`]);
     const parsed = JSON.parse(stdout);
-    if (!parsed || !Array.isArray(parsed.cards) || parsed.cards.some((c) => !c || typeof c.id !== "string")) {
-      throw new Error("no cards list");
+    if (!parsed || !Array.isArray(parsed.cards) || parsed.cards.length === 0 || parsed.cards.some((c) => !c || typeof c.id !== "string" || c.id === "")) {
+      throw new Error("no usable cards list");
     }
     return { ids: parsed.cards.map((c) => c.id) };
   } catch (err) {

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createCard as createCardDefault } from "./cardCreation.js";
-import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE } from "../lib/approvalSnapshotSource.js";
+import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE, checkSnapshotCommit } from "../lib/approvalSnapshotSource.js";
 
 /**
  * T-0505: the board server's own watch on the approval snapshot.
@@ -16,7 +16,9 @@ import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE } from "../lib/approvalSnapshotSour
  * script. It only reads: `origin/board/approval-data` and the job's log folder.
  *
  * Two checks, each good, bad or unknown. One card (identified by marker first line + title + agent):
- *  - the snapshot on origin/board/approval-data is older than 18h (a healthy quiet cycle peaks near 16h): bad;
+ *  - the snapshot on origin/board/approval-data is older than 18h, or the shared check
+ *    (`checkSnapshotCommit`, the one CI uses) finds anything wrong with it, or the branch is gone: bad. Every run
+ *    publishes, so a healthy snapshot is a little over 4h old at most while the PC is on;
  *  - the job's last logged run is more than 9h ago (two missed 4-hourly runs): bad. Judged only an
  *    hour after this process started (or woke from sleep), so a run the timer catches up after the
  *    PC was off can finish. Unknown while waiting, for a missing log before 9h, and for an
@@ -83,8 +85,14 @@ async function defaultReadLastRun({ logDir = ledgerExportLogDir(), now = () => n
 }
 
 /**
- * Fetches origin/board/approval-data (failure is tolerated: the last known ref is used and flagged),
- * then reads the snapshot there. `--no-write-fetch-head` leaves FETCH_HEAD alone in the live checkout.
+ * Fetches origin/board/approval-data, then checks the commit it points to with the same function CI uses
+ * (`checkSnapshotCommit`: the list, its parent, `card_count`, `removed_ids`). Only the age is judged here.
+ *
+ * - The branch does not exist on origin: `ok: false` with that reason; the last copy is not used.
+ * - Any other failed fetch: the last copy is still read and `fetchFailed` is true (`usedLastCopy` says
+ *   whether there was one); the caller must not retire an alert on it.
+ * - The check finds anything: `ok: false`, with `reason` giving what it found.
+ * `--no-write-fetch-head` leaves FETCH_HEAD alone in the live checkout.
  */
 export async function readOriginLedger({ repoRoot, branch = APPROVAL_DATA_BRANCH, execFileFn = execFileAsync, timeoutMs = 60_000 }) {
   let fetchFailed = false;
@@ -93,21 +101,27 @@ export async function readOriginLedger({ repoRoot, branch = APPROVAL_DATA_BRANCH
       cwd: repoRoot,
       timeout: timeoutMs
     });
-  } catch {
+  } catch (err) {
+    if (/couldn.t find remote ref/i.test(`${err?.stderr ?? ""}${err?.message ?? ""}`)) {
+      return { ok: false, generatedAt: null, fetchFailed: false, usedLastCopy: false, reason: `origin has no ${branch} branch (it was deleted, or never published)` };
+    }
     fetchFailed = true;
   }
+  let sha;
   try {
-    const { stdout } = await execFileFn("git", ["show", `refs/remotes/origin/${branch}:${LEDGER_RELATIVE_PATH}`], {
-      cwd: repoRoot,
-      timeout: timeoutMs,
-      maxBuffer: 64 * 1024 * 1024
-    });
-    const generatedAt = new Date(JSON.parse(stdout).generated_at);
-    if (Number.isNaN(generatedAt.getTime())) return { ok: false, generatedAt: null, fetchFailed };
-    return { ok: true, generatedAt, fetchFailed };
+    const { stdout } = await execFileFn("git", ["rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`], { cwd: repoRoot, timeout: timeoutMs });
+    sha = String(stdout).trim();
   } catch {
-    return { ok: false, generatedAt: null, fetchFailed };
+    return { ok: false, generatedAt: null, fetchFailed, usedLastCopy: false, reason: `no copy of ${branch} could be read` };
   }
+  const checked = await checkSnapshotCommit({ cwd: repoRoot, sha, execFileFn });
+  const raw = checked.snapshot?.generated_at;
+  const generatedAt = typeof raw === "string" && !Number.isNaN(Date.parse(raw)) ? new Date(raw) : null;
+  if (checked.problems.length > 0) {
+    return { ok: false, generatedAt, fetchFailed, usedLastCopy: fetchFailed, reason: checked.problems.map((p) => p.message).join("; ") };
+  }
+  if (!generatedAt) return { ok: false, generatedAt: null, fetchFailed, usedLastCopy: fetchFailed, reason: "the snapshot has no readable date" };
+  return { ok: true, generatedAt, fetchFailed, usedLastCopy: fetchFailed };
 }
 
 /**
@@ -151,7 +165,8 @@ export function evaluateLedgerWatch({
 
   return {
     alert: reasons.length > 0,
-    retire: ledgerState === "good" && runState === "good",
+    // A failed fetch means this is the last copy, not the current one: it keeps an open alert open.
+    retire: ledgerState === "good" && runState === "good" && !ledger?.fetchFailed,
     ledger: ledgerState,
     lastRun: runState,
     reasons,
@@ -194,12 +209,13 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
     ...(reasons.includes("ledger-old")
       ? [
           `- **Snapshot too old:** \`${LEDGER_RELATIVE_PATH}\` on origin/${APPROVAL_DATA_BRANCH} is ${fmtHours(ledgerAgeHours)} old ` +
-            `(alert above ${LEDGER_ALERT_AGE_HOURS}h; a healthy quiet cycle peaks near 16h).` +
+            `(alert above ${LEDGER_ALERT_AGE_HOURS}h; every run publishes, so a healthy snapshot is a little over 4h old at most while the PC is on).` +
             (ledger?.ok && !futureLedger
               ? ""
               : " The ledger is missing, unreadable or dated in the future, which counts as too old.")
         ]
       : []),
+    ...(ledger && !ledger.ok && ledger.reason ? [`- **Snapshot refused:** ${ledger.reason}`] : []),
     ...(reasons.includes("missed-runs")
       ? [
           `- **Missed runs:** the export job's last logged run is ${fmtHours(lastRunAgeHours)} ago` +
@@ -210,7 +226,11 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
     refuseLine,
     lastResultLine,
     ...(ledger?.fetchFailed
-      ? [`- **Fetch failed:** \`git fetch origin ${APPROVAL_DATA_BRANCH}\` failed, so the last known copy of origin/${APPROVAL_DATA_BRANCH} was used; the age above may be out of date.`]
+      ? [
+          ledger.usedLastCopy === false
+            ? `- **Fetch failed:** \`git fetch origin ${APPROVAL_DATA_BRANCH}\` failed and there is no earlier copy of origin/${APPROVAL_DATA_BRANCH} to read.`
+            : `- **Fetch failed:** \`git fetch origin ${APPROVAL_DATA_BRANCH}\` failed, so the last known copy of origin/${APPROVAL_DATA_BRANCH} was used; the age above may be out of date.`
+        ]
       : []),
     "",
     "## What to do",
@@ -219,7 +239,7 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
     "",
     "1. `systemctl --user status board-ledger-export.timer board-ledger-export.service` and",
     "   `journalctl --user -u board-ledger-export.service -n 50` -- is the timer running, and why did the last run fail?",
-    `2. Read \`${logDir}/latest.log\`.`,
+    `2. Read \`${logDir}/history.log\` (one line per run).`,
     "3. Run `npm run export:ledger:scheduled` in `tools/board` by hand to publish a fresh snapshot to `" + APPROVAL_DATA_BRANCH + "` now.",
     "",
     "## Acceptance",
@@ -311,7 +331,10 @@ export function createApprovalLedgerWatch({
         logger.error(`assembled-board: approval-ledger watch could not read the export job's log (counts as unknown): ${err.message}`);
       }
       if (ledger?.fetchFailed) {
-        logger.warn?.(`assembled-board: approval-ledger watch: git fetch origin ${APPROVAL_DATA_BRANCH} failed; using the last known copy of origin/${APPROVAL_DATA_BRANCH}`);
+        logger.warn?.(
+          `assembled-board: approval-ledger watch: git fetch origin ${APPROVAL_DATA_BRANCH} failed; ` +
+            (ledger.usedLastCopy === false ? `there is no earlier copy of origin/${APPROVAL_DATA_BRANCH} to use` : `using the last known copy of origin/${APPROVAL_DATA_BRANCH} (an open alert is not retired on it)`)
+        );
       }
       const at = now();
       if (lastTickAt !== null && at.getTime() - lastTickAt.getTime() > 2 * intervalMs) graceStartedAt = at;

@@ -34,7 +34,14 @@ async function main() {
   const boardBaseUrl =
     process.env.BOARD_BASE_URL || `http://127.0.0.1:${process.env.BOARD_PORT || DEFAULT_BOARD_PORT}`;
   const gitCwd = process.env.BOARD_GIT_CWD || REPO_ROOT;
-  const freshnessBudgetMs = Number(process.env.BOARD_APPROVAL_FRESHNESS_BUDGET_MS) || DEFAULT_FRESHNESS_BUDGET_MS;
+  // Counts only when finite and above 0; otherwise the default applies, and stderr says so when it was set.
+  const rawBudget = process.env.BOARD_APPROVAL_FRESHNESS_BUDGET_MS;
+  const parsedBudget = rawBudget === undefined || rawBudget.trim() === "" ? Number.NaN : Number(rawBudget);
+  const budgetUsable = Number.isFinite(parsedBudget) && parsedBudget > 0;
+  if (rawBudget !== undefined && !budgetUsable) {
+    console.error(`BOARD_APPROVAL_FRESHNESS_BUDGET_MS is "${rawBudget}", which is not a finite number above 0; using ${DEFAULT_FRESHNESS_BUDGET_MS} ms (5 minutes).`);
+  }
+  const freshnessBudgetMs = budgetUsable ? parsedBudget : DEFAULT_FRESHNESS_BUDGET_MS;
 
   const verdict = await checkApproval({
     taskId,

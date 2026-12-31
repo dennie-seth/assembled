@@ -8,16 +8,33 @@ import { DbTaskStore } from "../src/lib/db/dbTaskStore.js";
 import { findApprovalDrift } from "../src/lib/approvalProvenanceDrift.js";
 import { collectAddedLines } from "../src/lib/gitAddedLines.js";
 import { mergeTasksWithLedger } from "../src/lib/approvalLedger.js";
-import { loadApprovalSnapshot, describeSnapshot, DEFAULT_MAX_AGE_HOURS } from "../src/lib/approvalSnapshotSource.js";
+import {
+  loadApprovalSnapshot,
+  describeSnapshot,
+  parseStaleHours,
+  APPROVAL_DATA_BRANCH,
+  PINNED_SHA_VARIABLE
+} from "../src/lib/approvalSnapshotSource.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 // BOARD_TASKS_DIR: same override the live server (`src/server/index.js`) honors -- lets an
 // end-to-end test point this script at a fixture tasks/ directory instead of the real repo's.
 const TASKS_DIR = process.env.BOARD_TASKS_DIR || path.join(REPO_ROOT, "tasks");
 const DEFAULT_PROVENANCE_PATH = path.join(REPO_ROOT, "ASSET_PROVENANCE.md");
-// T-0521: how old the snapshot on the data branch may be. An old snapshot fails the job whether or
-// not a claim needed it: "regeneration stopped happening" must be seen, not tolerated.
-const SNAPSHOT_MAX_AGE_HOURS = Number(process.env.BOARD_APPROVAL_LEDGER_STALE_HOURS || DEFAULT_MAX_AGE_HOURS);
+
+/**
+ * The commit the check must use, or undefined for the head of the data branch (T-0521).
+ *
+ * `BOARD_APPROVAL_SNAPSHOT_SHA`, when it is set at all (also when empty), names exactly one commit; the
+ * job never falls back to the head. A workflow file from before the variable existed sets only the
+ * GitHub variables: on a push to the data branch its own commit `GITHUB_SHA` is used the same way. In
+ * every other case not set means the head.
+ */
+function pinnedShaFromEnv(env) {
+  if (PINNED_SHA_VARIABLE in env) return env[PINNED_SHA_VARIABLE];
+  if (env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === `refs/heads/${APPROVAL_DATA_BRANCH}`) return env.GITHUB_SHA ?? "";
+  return undefined;
+}
 
 /**
  * CI-enforced backstop for T-0286 (docs/decision-log.md DL-27): `approvalVerdict` made the board
@@ -63,7 +80,15 @@ async function main() {
 
   // T-0521: the snapshot of the data branch is checked first and always. A missing, old, future-dated
   // or incomplete snapshot fails the job whatever the pull request contains.
-  const snapshot = await loadApprovalSnapshot({ cwd: gitCwd, maxAgeHours: SNAPSHOT_MAX_AGE_HOURS });
+  // How old the snapshot may be. An old snapshot fails the job whether or not a claim needed it:
+  // "publication stopped happening" must be seen, not tolerated. A bad value fails before any git command.
+  const limit = parseStaleHours(process.env.BOARD_APPROVAL_LEDGER_STALE_HOURS);
+  if (!limit.ok) {
+    console.error(`Approval provenance drift check FAILED: ${limit.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const snapshot = await loadApprovalSnapshot({ cwd: gitCwd, maxAgeHours: limit.hours, pinnedSha: pinnedShaFromEnv(process.env) });
   console.log(describeSnapshot(snapshot));
   if (!snapshot.ok) {
     console.error("Approval provenance drift check FAILED: the approval snapshot cannot be used.");
