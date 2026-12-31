@@ -334,27 +334,56 @@ a payload missing `outcome` entirely, and a payload missing `findings` entirely 
 `result.outcome === "BLOCKED"`, and the truncated-JSON case additionally asserts the entry text
 never matches `/no findings/i`, i.e. it never silently degrades into looking like a clean pass.
 
+**How a result is accepted (`codexResultExtractor.js`).** A failed or ambiguous answer must not
+publish `PASS`, so the extractor looks at how the turn ended, not only at the last message. A
+result is accepted only when all of this holds; anything else is a `parse-failure` with its own
+reason, and so `BLOCKED`:
+
+- there is no `turn.failed` anywhere (`turn-failed`);
+- every line after the first readable event is readable (`unreadable-line`); stray text before the
+  first event is tolerated;
+- the last non-empty line is a readable `turn.completed` (`turn-not-completed`) -- a normal run ends
+  this way;
+- only the **last** `agent_message` counts, also when its text is missing
+  (`last-message-without-text`) or is no result (`invalid-json`); there is no way back to an earlier
+  message;
+- that message is exactly one fenced JSON block with nothing but whitespace around it, or bare JSON
+  (`not-exactly-one-block` otherwise), and parses to an object (`not-an-object`).
+
+Tests: `codexResultExtractor.test.js`, cases 1 to 4, and `runCodexReviewJob.test.js` case 5 (a valid
+`PASS` block followed by a `CHANGES_REQUESTED` block, child exit 0, real extractor and publisher:
+one `BLOCKED` entry, no `PASS`, non-zero exit code).
+
+**How a run ends without a result.** The job (`runCodexReviewJob`, `runCodexReview.js:191`)
+publishes `BLOCKED` with one of these reasons: `process-group-not-confirmed-gone`, `setup-error`
+(listeners, stdin or timer could not be set up after the spawn, and the group end is confirmed),
+`spawn-error` (a missing program: the `error` event arrives after `start()` returned), `budget-exceeded`,
+`timeout`, `close-timeout`, `non-zero-exit`. `exitCodeForResult` (`runCodexReview.js:149`) is zero
+only for a published or superseded `PASS`/`CHANGES_REQUESTED`, and for a `duplicate` only when the
+existing entry's outcome is `PASS` or `CHANGES_REQUESTED`; a duplicate with a missing, unknown or
+`BLOCKED` outcome is non-zero (case 11).
+
 ## 7. The deterministic publisher
 
 `publishCodexVerdict` (`codexVerdictPublisher.js`) is ordinary async JS -- no model call inside
 it, called *after* the child process has already exited and its stdout has already been fully
 captured and parsed by `codexResultExtractor.js`. It validates, in order: cancellation,
 process/parse failure -> BLOCKED, schema (§5) -> BLOCKED, identity (`job.jobId`/`ticketId`/
-`sprintId`, `reviewedSha`, and -- as of this fix round -- `acceptanceCriteriaVersion`, all
+`sprintId`, `reviewedSha`, and `acceptanceCriteriaVersion`, all
 matching what was dispatched) -> reject if not, current head vs. dispatched sha -> superseded if
 moved (§8a), and only then reaches the one-marker delivery step (§8b) that appends via
-`verdictArchive.appendVerdictEntry` (§9). **FIX ROUND finding (b):** a schema-valid,
-identity-matching payload naming the right job/ticket/sprint/sha but a STALE
-`acceptanceCriteriaVersion` used to publish as `PASS` against a superseded contract for the same
-commit, because the identity check never compared it. `dispatchedJob.acceptanceCriteriaVersion` is
-now a required field (same enforcement tier as `jobId`/`dispatchedSha` -- a caller that omits it
-gets a thrown error, not a silent skip) and is part of the identity comparison; a mismatch rejects
-the same way a wrong `sprintId` already did, and the verified value is persisted on the entry
-itself (`entry.acceptanceCriteriaVersion`) rather than only living in the rendered text. Tested in
+`verdictArchive.appendVerdictEntry` (§9). A schema-valid, identity-matching payload naming the right
+job/ticket/sprint/sha but a stale `acceptanceCriteriaVersion` would otherwise publish as `PASS`
+against a superseded contract for the same commit.
+`dispatchedJob.acceptanceCriteriaVersion` is a required field (a caller that omits it gets a thrown
+error, not a silent skip) and is part of the identity comparison; a mismatch rejects the same way a
+wrong `sprintId` does, and the verified value is persisted on the entry itself
+(`entry.acceptanceCriteriaVersion`) rather than only living in the rendered text. Tested in
 `codexVerdictPublisher.test.js`'s "rejects a result whose acceptanceCriteriaVersion doesn't match"
 and "requires dispatchedJob.acceptanceCriteriaVersion" cases. Its return shape is asserted (test: "never
 mutates or returns anything granting merge authority...") to contain only
-`status/outcome/entry/reason/errors/freshReviewRequested/currentHead` -- no `merge`, no
+`status/outcome/entry/reason/errors/freshReviewRequested/currentHead` (plus `markerPath/message`
+for `needs-person`) -- no `merge`, no
 `approved`, nothing a caller could misread as authority to do anything beyond recording a
 verdict. There is no code anywhere that lets the *model's own output* call this function or any
 function that writes to the filesystem -- the model's only channel out is stdout text, consumed
@@ -386,11 +415,19 @@ file with an atomic temp-file-then-`link` create. What happens next depends on w
   error on, so a second try in the same process publishes.
 - **A failed append, or a death after the append began:** the marker stays, because it is unknown
   whether the entry arrived. The next try finds the entry (`duplicate`) or answers `needs-person`.
-- **Any marker made by someone else:** a completed marker, or an archive entry with this delivery
-  id, is `duplicate`. Anything else (a crash, another process still working, an unreadable marker)
-  is `needs-person`: nothing is appended, the marker stays, and the result names its path.
-  `needs-person` reaches the caller from every branch of the publisher, and the script ends with a
-  non-zero exit code.
+- **Any marker made by someone else:** a *completed* marker, or an archive entry with this delivery
+  id, is `duplicate`. A marker counts as completed only when `completed` is exactly `true` and its
+  entry carries this delivery id and one of the outcomes in `CODEX_VERDICT_OUTCOMES`; the text
+  `"true"`, a missing entry, another delivery id or an unknown outcome do not count, and the archive
+  is then searched as for an unfinished marker. Anything else (a crash, another process still
+  working, a malformed marker) is `needs-person`: nothing is appended, the marker stays, and the
+  result names its path.
+- **Something cannot be read:** a marker whose read fails (other than ENOENT), or the archive when
+  it cannot be read while another process's marker exists, is `needs-person` too. Nothing is
+  appended, the marker's bytes stay, and the message says what could not be read.
+
+`needs-person` reaches the caller from every branch of the publisher, and the script ends with a
+non-zero exit code.
 
 A small gap remains: a marker can appear between our failed create and our read of it; that read
 reports it as `duplicate` or `needs-person` and never removes it. What a person has to check before
@@ -399,9 +436,10 @@ removing a marker: whether the job that made it is still running, and whether th
 
 Tests: `codexVerdictPublisherSingleMarker.test.js` (failed read, failed append, append that landed
 and then threw, a marker left by a dead process, a malformed marker, `needs-person` from every
-branch, two simultaneous deliveries) and `codexVerdictPublisher.test.js` ("exactly-once on
-duplicate delivery" -- the name predates this change: the same result delivered twice gives one
-entry).
+branch, two simultaneous deliveries -- exactly one `published`, one entry, and `duplicate` or
+`needs-person` for the other -- and cases 14 to 16: unreadable marker or archive, four bad
+completed markers without and with a matching archive entry) and `codexVerdictPublisher.test.js`
+(the same result delivered twice gives one entry).
 
 ### 8c. Cancellation
 
@@ -434,6 +472,17 @@ Because nobody else deletes a lease, the job deletes its own at the end
 `jobId`, and only once no process of the review is left. `releaseReservation` is never called for
 this slot, since a released lease would stay and refuse every later start.
 
+The lease and the runstate are removed only after a confirmed end of the process group. A group
+whose end cannot be confirmed keeps both (and publishes `BLOCKED`). A `start()` that throws keeps
+the lease too: a failed spawn is *returned* by `start()` (never thrown), so a throw means nothing is
+known about what exists. The log is still closed and the error is passed on; the next start is
+refused (case 7). After a successful spawn `start()` does not throw either: a failure while setting
+up listeners, stdin or the timer ends the group through `terminateGroup`, settles `run.closed` and
+returns the run with `setupError`; the job publishes `BLOCKED` with `setup-error` when the end is
+confirmed and `process-group-not-confirmed-gone` otherwise (cases 9 and 13). Without a valid pid
+`terminateGroup` answers `gone: false` (and signals no group) unless the spawn is confirmed to have
+failed: no child, or no pid and an error whose `syscall` starts with `spawn` (cases 8 and 12).
+
 Two things a person needs to know:
 
 1. **Run the spike on a checkout whose `tasks/.runs` the live board does not manage.** The board's
@@ -459,7 +508,7 @@ slice that connects the job to the live board.
 | Reservation lease | `tools/board/src/runner/launchReservation.js:91` (`reserveLaunchSlot`), `:26` (`DuplicateReservationError`) | One attempt for the single review slot. `releaseReservation` is not used |
 | Atomic exclusive create | temp file plus `fs.link`, as in `launchReservation.js:91` | The publisher's one marker per delivery |
 | Runstate | `tools/board/src/runner/runState.js:43`, `:54`, `:63`, `:135` | The subject's runstate is read only (`readRunState`, `isRunLive`); the job writes and clears its own `<card>.codex-review` key |
-| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:306`) |
+| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:321`) |
 
 **What the existing reaper does and does not do.** `orphanReaper.js` sweeps real board cards by
 their id. It does **not** look at the `<card>.codex-review` runstate or at the review lease, so it
@@ -487,8 +536,9 @@ Stated in full in §4, for the one real review made in October: `input_tokens: 1
 `cached_input_tokens: 79616`, `output_tokens: 1429`, `reasoning_output_tokens: 25`, wall-clock
 `44746 ms`. The evidence file `T-0460-codex-review-evidence.json` is attached to the live card
 (through the attachments API, in October); this round did not change it. The script's own local
-evidence file under `tasks/.verdicts/` is not committed, because `tasks/` is excluded from the
-repo. The committed record is this document.
+evidence file under `tasks/.verdicts/` is not committed: `tasks/.runs/` and `tasks/.verdicts/` are
+listed in `.gitignore` (the rest of `tasks/` is not ignored). The committed record is this
+document.
 
 ## 11. Bounded runtime and budget
 
@@ -519,7 +569,7 @@ None of these was exercised by a real model review.
 | Codex altering the worktree it reviews | A write attempt hit kernel `EROFS` (§2); `git status --porcelain` was clean before and after every probe and the real review |
 | A verdict that cannot be parsed | `codexResultExtractor.js` returns `parse-failure`, never an empty payload; the publisher turns it into `BLOCKED` (§6) |
 | Two starts at the same moment | One claims the lease and spawns one child. The other is refused with `review-lease-present`, naming the file, and publishes its own `BLOCKED` under its own job id, so it cannot hide the winner's verdict. Real `launchReservation.js` and real publisher, fake child: `runCodexReviewJob.test.js`, "unique job ids". A lease left behind in any state refuses the next start; a person decides (§8e) |
-| A dead parent whose Codex child lives | The job cannot confirm the group is gone, so it keeps the lease and runstate, publishes `BLOCKED` (`process-group-not-confirmed-gone`), never PASS, and the next start is refused. Mocked (the runner reports `gone: false`) with a real lease: `runCodexReviewJob.test.js`. The subject card is left unchanged (the job never touches it) and shows the `BLOCKED` entry |
+| A dead parent whose Codex child lives | **A dead job publishes nothing.** It leaves its lease (and maybe its runstate) as they are. The next start is refused (`review-lease-present`), starts no child, and publishes its own `BLOCKED` under its own job id; the old files stay untouched and a person decides (§8e). Real lease and runstate left behind, no job alive: `runCodexReviewJob.test.js` case 10. Only a *living* job that cannot confirm the end of its group publishes `BLOCKED`/`process-group-not-confirmed-gone`, keeps the lease and runstate, and never reports PASS (case 6, real runner and lease with a child that has no valid pid; also mocked with `gone: false`). The subject card is never touched; it shows only the `BLOCKED` entries |
 | Timeout and cancellation | Timeout: `BLOCKED`/`timeout` after the group is ended; cancellation: §8c. Both tested with fakes. The subject card shows the `BLOCKED` entry or nothing |
 | Auth under the board's restricted env | `DEFAULT_ENV_ALLOWLIST` is the enforced list (§2); the real review authenticated with only that env |
 | The subject card being mid-run | Checked before anything is claimed: `readRunState` on the subject's bare `taskId` plus `isRunLive` (`runState.js:54`, `:135`), read only. A live run refuses with `BLOCKED`/`subject-mid-run` |
@@ -542,7 +592,14 @@ None of these was exercised by a real model review.
   for them.
 
 **Mocked:** cancellation (a direct call), the publisher failing mid-way, a runner that reports a
-group it cannot confirm gone, `codexBoardKillRecovery.test.js`. **Assumed, not proven:**
+group it cannot confirm gone, a child without a pid (a fake emitter), `codexBoardKillRecovery.test.js`.
+**Real in the tests:** the lease and runstate files, the archive, the extractor and the publisher
+(cases 5 to 10), and small child processes for the runner (cases 12 and 13, the group tests).
+**Assumed, not proven:**
+
+- **`main()` has the card id and the acceptance version fixed in the code**
+  (`runCodexReview.js:372`: `T-0460` and `2026-10-21`). Both must come from the job before any live
+  use; as it stands the script can only review this card against that version.
 
 - **Production credentials.** The review used a developer's own interactive login through
   `CODEX_HOME`. A board job needs its own least-privilege service identity; none was built.
@@ -568,8 +625,8 @@ dispatch wiring, the scratch-writable review environment or recovery the board w
 
 ## 14. Test status and gitleaks
 
-- `cd tools/board && npx vitest run`: all test files pass at this round's head (272 files, 5757
-  tests when last run), including this card's: `codexVerdictSchema.test.js`,
+- `cd tools/board && npx vitest run`: all test files pass at this round's head (272 files, 5782
+  tests), including this card's: `codexVerdictSchema.test.js`,
   `codexResultExtractor.test.js`, `codexCliRunner.test.js`, `codexCliRunnerLifecycle.test.js`,
   `codexVerdictPublisher.test.js`, `codexVerdictPublisherSingleMarker.test.js`,
   `runCodexReviewJob.test.js`, `codexBoardKillRecovery.test.js`.
