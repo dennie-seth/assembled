@@ -10,7 +10,14 @@ import { ACCEPTANCE_HEADING_TEXT_SRC } from "./acceptanceCriteria.js";
 
 /** "Eligible at all": the card types this job is ever allowed to touch. See isEligibleAtAll. */
 export const ELIGIBLE_STATUS = "backlog";
-export const ELIGIBLE_AGENT = "infra";
+/**
+ * The agents whose cards this job may ready (T-0433). Both write code and need no graphics card.
+ * `assets` and `audio` stay out: they drive the image and sound generators, and quiet hours do
+ * not protect against that -- a card readied at night could start at 10:00 with nobody watching.
+ * `server`, `generic`, `planner` and `dispatch` are out too; adding one later is a one-line
+ * change here with its own review. A fixed list on purpose: not read from a setting or env var.
+ */
+export const ELIGIBLE_AGENTS = Object.freeze(["infra", "client"]);
 export const ELIGIBLE_DELIVERABLE_TYPE = "code";
 
 /** Per-run cap on how many cards this job will ready in one invocation (spec rule 5). */
@@ -172,14 +179,15 @@ function byIdAscending(a, b) {
 }
 
 /**
- * "Eligible at all" (spec scope): a card this job is even allowed to consider readying. Never an
- * assets/GPU card, a `dispatch` card, or anything approval-gated -- those stay in backlog
+ * "Eligible at all" (spec scope): a card this job is even allowed to consider readying -- a
+ * backlog `code` card of one of ELIGIBLE_AGENTS (`infra`, `client`), no approval gate. Never an
+ * assets/audio (GPU) card, a `dispatch` card, or anything approval-gated -- those stay in backlog
  * whatever else is true, and are never even entered into the decision table.
  */
 export function isEligibleAtAll(task) {
   return (
     task.status === ELIGIBLE_STATUS &&
-    task.agent === ELIGIBLE_AGENT &&
+    ELIGIBLE_AGENTS.includes(task.agent) &&
     (task.deliverable_type ?? "code") === ELIGIBLE_DELIVERABLE_TYPE &&
     task.requires_approval !== true
   );

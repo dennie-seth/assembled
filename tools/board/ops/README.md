@@ -181,7 +181,19 @@ replacement for the external `nightly-infra-prep` scheduled task, which runs
 in a cloud sandbox with no WSL and so cannot reach `~/dev/assembled-board` or
 `127.0.0.1:4173` directly -- it either fails outright or coin-flips on a
 browser-JS fallback. Run natively here instead, it has full git and board API
-access, so it implements every vetting rule for real:
+access, so it implements every vetting rule for real.
+
+**Which cards it considers (T-0433).** Backlog `code` cards of two agents,
+`infra` and `client` (`ELIGIBLE_AGENTS` in `src/lib/vetAndReady.js`, a fixed
+list, not a setting). Both write code and need no graphics card. `assets` and
+`audio` are out because they drive the image and sound generators: quiet hours
+do not protect against that, since a card readied at night could start at 10:00
+with nobody watching. `requires_approval` cards are out whoever their agent is,
+and so are `server`, `generic`, `planner` and `dispatch` (adding one is a
+one-line change with its own review) and `artifact` cards. A `client` card that
+names an unmerged branch is skipped by rule 2 like any other.
+
+The vetting rules:
 
 1. Every dependency of a candidate card is `done` or `retired` (mirrors the
    auto-launch poller's own satisfied-dependency test,
