@@ -12,15 +12,33 @@ const NAMES = /03-net-protocol|04-data-model|`0[34]`/;
 // `delete` / `rm` as a word. "deleted", "deleting", "deletes" are not orders.
 const ORDER = /\b(delete|rm)\b/i;
 // A delete word inside a quotation is a warning quoting the old instruction.
-// Only that quoted span is masked, up to its closing quote (or the end of the
-// line), so a real order later on the same line is still reported.
-const QUOTED_ORDER = /["\u201c]\s*[*_]*(delete|rm)\b[^"\u201d]*["\u201d]?/gi;
+// Complete quotations (straight or curly) are found left to right; each one
+// that contains an order is masked. A quote that is never closed masks nothing.
+const QUOTE_OPEN = /["\u201c]/;
+const QUOTE_CLOSE = /["\u201d]/;
+
+function maskQuotedOrders(line) {
+  let out = "";
+  let pos = 0;
+  while (pos < line.length) {
+    const rest = line.slice(pos);
+    const open = rest.search(QUOTE_OPEN);
+    if (open < 0) break;
+    const close = rest.slice(open + 1).search(QUOTE_CLOSE);
+    if (close < 0) break;
+    const end = open + 1 + close + 1;
+    const quotation = rest.slice(open, end);
+    out += rest.slice(0, open) + (ORDER.test(quotation) ? " " : quotation);
+    pos += end;
+  }
+  return out + line.slice(pos);
+}
 
 function findDeleteOrders(text) {
   const hits = [];
   text.split("\n").forEach((line, i) => {
-    const unquoted = line.replace(QUOTED_ORDER, " ");
-    if (!NAMES.test(unquoted) || !ORDER.test(unquoted)) return;
+    // The file name is looked for in the whole line, the order only outside masked quotations.
+    if (!NAMES.test(line) || !ORDER.test(maskQuotedOrders(line))) return;
     hits.push({ line: i + 1, text: line });
   });
   return hits;
@@ -69,6 +87,26 @@ describe("findDeleteOrders (the detector can fail)", () => {
   it("does not report a line whose only order is inside the quotation", () => {
     const l = "Step 4 said \u201cDelete `03-net-protocol.md` first\u201d, which was wrong for `04`.";
     expect(findDeleteOrders(l)).toEqual([]);
+  });
+
+  it("finds an order after a quotation whose closing quote could be mistaken for an opening one", () => {
+    expect(findDeleteOrders('"Old text" delete `04` now')).toHaveLength(1);
+  });
+
+  it("does not report an order that sits wholly inside a quotation", () => {
+    expect(findDeleteOrders('"Please delete `04` now"')).toEqual([]);
+  });
+
+  it("reports a real order after a quotation that ends in a full stop", () => {
+    expect(findDeleteOrders('Step 4 said "Delete `03`." Do that: delete it.')).toHaveLength(1);
+  });
+
+  it("reports an order whose file name is in quotes", () => {
+    expect(findDeleteOrders('delete "04-data-model.md"')).toHaveLength(1);
+  });
+
+  it("masks nothing for a quote that is never closed", () => {
+    expect(findDeleteOrders('"Delete `03` first')).toHaveLength(1);
   });
 
   it("does not report deleting rows or a deleted radius query", () => {
