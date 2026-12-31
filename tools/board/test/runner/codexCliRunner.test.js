@@ -109,11 +109,11 @@ describe("CodexCliRunner BOARD_RUN_ID", () => {
 
 describe("CodexCliRunner env isolation -- least privilege", () => {
   it("drops arbitrary host env vars, keeping only the explicit allowlist", () => {
-    const hostEnv = { PATH: "/usr/bin", HOME: "/home/dennieseth", SECRET_TOKEN: "shh", RANDOM_LEAKY_VAR: "leak-me" };
+    const hostEnv = { PATH: "/usr/bin", HOME: "/home/<board-user>", SECRET_TOKEN: "shh", RANDOM_LEAKY_VAR: "leak-me" };
     const runner = new CodexCliRunner({ spawnFn: vi.fn(), hostEnv });
     const invocation = runner.buildInvocation({ task: TASK, prompt: "x", worktreeDir: "/wt" });
     expect(invocation.env.PATH).toBe("/usr/bin");
-    expect(invocation.env.HOME).toBe("/home/dennieseth");
+    expect(invocation.env.HOME).toBe("/home/<board-user>");
     expect(invocation.env.SECRET_TOKEN).toBeUndefined();
     expect(invocation.env.RANDOM_LEAKY_VAR).toBeUndefined();
   });
@@ -123,10 +123,10 @@ describe("CodexCliRunner env isolation -- least privilege", () => {
   });
 
   it("passes CODEX_HOME through so the adapter authenticates against the configured credential location, never process.env's whole surface", () => {
-    const hostEnv = { PATH: "/usr/bin", CODEX_HOME: "/mnt/c/Users/denni/.codex" };
+    const hostEnv = { PATH: "/usr/bin", CODEX_HOME: "/mnt/c/Users/<windows-user>/.codex" };
     const runner = new CodexCliRunner({ spawnFn: vi.fn(), hostEnv });
     const invocation = runner.buildInvocation({ task: TASK, prompt: "x", worktreeDir: "/wt" });
-    expect(invocation.env.CODEX_HOME).toBe("/mnt/c/Users/denni/.codex");
+    expect(invocation.env.CODEX_HOME).toBe("/mnt/c/Users/<windows-user>/.codex");
   });
 
   it("does not leak the whole process.env by default when hostEnv is not overridden", () => {
