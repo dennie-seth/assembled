@@ -2,51 +2,41 @@
 /**
  * T-0460: the spike's "board job" entry point. Plays the role runOrchestrator.js's _runPhase
  * plays for every other agent -- mint a run id, call AgentRunner.start/observe/kill, persist the
- * raw event stream to tasks/.runs/<runId>.jsonl via createRunLog (the exact same function
- * ClaudeCliRunner's caller uses) -- but for a CodexCliRunner instance instead of ClaudeCliRunner,
- * and ends by calling codexVerdictPublisher.js instead of runOrchestrator's own
- * _handlePass/_handleFailValidation. Wiring a real `agent: "codex-reviewer"` dispatch branch into
- * runOrchestrator.js's live dispatch table is deliberately NOT done here -- see
- * docs/design/codex-reviewer-adapter-spike.md's "what the next slice must still establish" -- a
- * spike should not change the production orchestrator's dispatch behavior for every other
- * already-running card. This script demonstrates the same AgentRunner contract stands ready to
- * be wired in as a small, mechanical follow-up at that one call site.
+ * raw event stream to tasks/.runs/<runId>.jsonl via createRunLog -- but for a CodexCliRunner
+ * instance, and ends by calling codexVerdictPublisher.js instead of runOrchestrator's own
+ * _handlePass/_handleFailValidation. A real `agent: "codex-reviewer"` dispatch branch in
+ * runOrchestrator.js is deliberately NOT added here; that is the next slice.
  *
- * FIX ROUND (Dennie, human comment (c)): the logic below is `runCodexReviewJob`, a plain
- * function with every side-effecting dependency injectable -- `main()` is now just a thin CLI
- * wrapper that reads env vars and calls it. This is what makes it testable with a mocked child
- * process rather than only by hand-running a real `codex` binary. Two liveness keys are used,
- * deliberately kept apart (see `reviewRunStateKey` below): the SUBJECT card's own
- * implementation runstate (`taskId`, read-only -- checked, never written) and this review job's
- * OWN runstate (`${taskId}.codex-review`, written and cleared by this script). The pre-fix
- * version wrote the review job's liveness under the bare `taskId` key -- the exact same key the
- * subject card's own implementer/reviewer phases use -- so running a review while the card's own
- * real run was active stomped that run's own pid out from under it, and a crash during the
- * review would leave orphanReaper.js reaping the SUBJECT CARD to `blocked` over a smoke-test
- * review job's death, not its own.
+ * `runCodexReviewJob` is a plain function with every side-effecting dependency injectable;
+ * `main()` is a thin CLI wrapper. Two liveness keys are kept apart: the SUBJECT card's own
+ * runstate (`taskId`, read-only here) and this review job's own runstate
+ * (`${taskId}.codex-review`, written and cleared by this script).
+ *
+ * One review at a time, and no automatic recovery: the review slot is a single lease file. If
+ * any lease file exists, in any state, the next start is refused and a person is asked to look;
+ * nothing here ever removes a lease it did not create. A job removes only its own lease, only
+ * once no process of the review is left. The spike must therefore run on a checkout whose
+ * `tasks/.runs` the live board does not manage (the board's start-up clean-up may rewrite a
+ * lease).
  *
  * Required env:
  *   CODEX_BIN    absolute path to the native codex binary this process will spawn
- *   CODEX_HOME   absolute path to the CODEX_HOME directory holding auth.json/config.toml
+ *   CODEX_HOME   absolute path to the CODEX_HOME directory holding the login file and config
  * Optional env:
  *   CODEX_REVIEW_TIMEOUT_MS   wall-clock budget for the one review turn (default 600000 = 10 min)
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { randomUUID } from "node:crypto";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CodexCliRunner, DEFAULT_TIMEOUT_MS, DEFAULT_MAX_TOTAL_TOKENS } from "../src/runner/codexCliRunner.js";
 import { extractCodexResult } from "../src/runner/codexResultExtractor.js";
 import { publishCodexVerdict } from "../src/runner/codexVerdictPublisher.js";
 import { createRunLog } from "../src/runner/runLog.js";
 import { NdjsonEventParser } from "../src/runner/streamParser.js";
-import { writeRunState, readRunState, clearRunState, isRunLive, isPidAlive } from "../src/runner/runState.js";
-import {
-  reserveLaunchSlot,
-  releaseReservation,
-  reservationLeasePath,
-  DuplicateReservationError
-} from "../src/runner/launchReservation.js";
+import { writeRunState, readRunState, clearRunState, isRunLive } from "../src/runner/runState.js";
+import { reserveLaunchSlot, reservationLeasePath, DuplicateReservationError } from "../src/runner/launchReservation.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -69,9 +59,8 @@ export function buildReviewPrompt({ taskId, reviewedSha, acceptanceCriteriaVersi
     "",
     `Confirm the current git HEAD equals exactly this SHA: ${reviewedSha} (run \`git rev-parse HEAD\`).`,
     "Then inspect tools/board/src/runner/codexCliRunner.js, codexVerdictPublisher.js, and",
-    "codexVerdictSchema.js, and run `npx vitest run test/runner/codexCliRunner.test.js",
-    "test/runner/codexVerdictPublisher.test.js test/runner/codexVerdictSchema.test.js",
-    "test/runner/codexResultExtractor.test.js` from the tools/board directory as your check.",
+    "codexVerdictSchema.js by reading them. Tests cannot run in this read-only sandbox and are",
+    "checked elsewhere; do not try to run them. List that under \"limitations\" in your result.",
     "",
     "Respond with EXACTLY ONE fenced ```json code block and nothing else outside it (no prose",
     "before or after). The JSON object must have exactly these fields:",
@@ -96,134 +85,80 @@ export const REVIEW_SLOT_EXECUTION_ID = "codex-review";
 export const REVIEW_SLOT_INVOCATION_ID = "lock";
 
 /**
- * Atomically claims the single "one review in flight at a time" slot for `cardId` (the review
- * job's OWN reservation key, `reviewRunStateKey(taskId)` -- never the subject's bare taskId),
- * reusing launchReservation.js's own `link()`-based exclusivity (`reserveLaunchSlot`,
- * `DuplicateReservationError`) in place of the read-then-write runstate check this replaces (FIX
- * ROUND 2, human comment (b)): that guard read "not live" and only later wrote a runstate, with a
- * real window between the two where a second caller could read the identical "not live" answer
- * and also pass -- the kind of race `runCodexReview.js` could never close by itself. Two callers
- * racing to reserve the IDENTICAL `(cardId, executionId, invocationId)` key are arbitrated by the
- * filesystem's own atomic `link`, not by either caller's own bookkeeping; losing that race is a
- * real `EEXIST`, not a stale read.
- *
- * `launchReservation.js` never deletes a lease file itself (by design -- see its own docstring:
- * leases are an append-only ledger), so reusing the identical key for every review of this card
- * needs its own recycling step once a prior review has finished: on `DuplicateReservationError`,
- * the existing lease is read directly and reclaimed -- the stale file removed, then a single
- * retry -- when it is already marked `released`, or when its recorded owner `pid` is no longer
- * alive. The pid-liveness check is the same `isPidAlive` primitive every other recovery path in
- * this codebase already uses (`runState.js`, `codexVerdictPublisher.js`'s own claim recovery), so
- * a review that was killed outright -- not merely one that threw and released cleanly -- still
- * frees the slot for the next attempt rather than stranding the card behind a dead claim forever
- * (the card's own edge case: "state explicitly how the claim becomes reclaimable").
- *
- * FIX ROUND 3 (Dennie, human comment (a), P1): the staleness decision above (`stillLive`) and the
- * `unlinkFn` call that acts on it are two separate awaits, with no exclusivity joining them. Two
- * callers can both read the identical released lease, both decide it is stale, and then race to
- * act on that SAME stale observation: the first unlinks it and reserves a brand-new, live lease;
- * the second -- still holding only its earlier observation, with nothing telling it the world has
- * moved on -- reaches `unlinkFn(leasePath)` and deletes that live replacement BY FILENAME, since
- * plain `unlink(path)` removes whatever currently occupies the path, not specifically the stale
- * generation that was actually observed. Codex's `probes.mjs` reproduced this deterministically.
- * The fix re-reads the lease's raw bytes immediately before the destructive unlink and compares
- * them, byte-for-byte, against the raw bytes this observation was originally decided from (never
- * a filesystem-inode comparison -- an inode can be reused by the OS the instant it's freed, which
- * would silently defeat an inode-based check on exactly the kind of fast tmpfs this card's own
- * tests run on): a mismatch, or the lease already gone, means a concurrent caller has already
- * acted on it, and this caller must never remove it -- it loops back and re-evaluates from scratch
- * instead.
+ * Claims the single "one review at a time" slot for `cardId` (the review job's OWN key,
+ * `reviewRunStateKey(taskId)`, never the subject's bare taskId) with exactly one
+ * `reserveLaunchSlot` attempt. If a lease file already exists -- live owner, dead owner,
+ * released, unreadable, anything -- the answer is `claimed: false` and the file is never removed
+ * or rewritten: there is no reclaim and no retry. A person decides what a leftover lease means.
  */
-export async function claimReviewSlot({
-  runsDir,
-  cardId,
-  owner,
-  reserveLaunchSlotFn = reserveLaunchSlot,
-  readFileFn = (p) => fs.readFile(p, "utf8"),
-  unlinkFn = fs.unlink,
-  isPidAliveFn = isPidAlive,
-  now = () => new Date()
-}) {
+export async function claimReviewSlot({ runsDir, cardId, owner, reserveLaunchSlotFn = reserveLaunchSlot, now = () => new Date() }) {
   const executionId = REVIEW_SLOT_EXECUTION_ID;
   const invocationId = REVIEW_SLOT_INVOCATION_ID;
-
-  // Bounded to two attempts: the first either succeeds outright or finds a lease to inspect; the
-  // second only runs after that lease was proven stale and removed, so it either claims the now-
-  // free slot or discovers a genuinely live concurrent claimant that won the removal-then-reclaim
-  // race -- never a third generation within one call.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await reserveLaunchSlotFn({ runsDir, cardId, executionId, invocationId, owner, reservedCostUsd: 0, now });
-      return { claimed: true, executionId, invocationId };
-    } catch (err) {
-      if (!(err instanceof DuplicateReservationError)) throw err;
-      const leasePath = reservationLeasePath(runsDir, { cardId, executionId, invocationId });
-      let observedRaw;
-      let existing;
-      try {
-        observedRaw = await readFileFn(leasePath);
-        existing = JSON.parse(observedRaw);
-      } catch {
-        continue; // raced with a concurrent reclaim removing the lease -- retry the reserve
-      }
-      const ownerPid = existing.owner && typeof existing.owner.pid === "number" ? existing.owner.pid : null;
-      const stillLive = existing.released !== true && ownerPid !== null && isPidAliveFn(ownerPid);
-      if (stillLive) {
-        return { claimed: false, reason: "review-already-in-flight", existing };
-      }
-      // Re-verify immediately before the destructive act: the lease about to be removed must
-      // still be byte-for-byte the SAME content judged stale above -- never merely a file still
-      // existing at this filename -- or a concurrent claimant's brand-new, live lease could be
-      // destroyed in its place.
-      let currentRaw;
-      try {
-        currentRaw = await readFileFn(leasePath);
-      } catch {
-        continue; // already gone -- someone else reclaimed it; retry the reserve fresh
-      }
-      if (currentRaw !== observedRaw) {
-        continue; // changed since we looked -- never remove it, re-evaluate from scratch
-      }
-      await unlinkFn(leasePath).catch(() => {});
-    }
+  try {
+    await reserveLaunchSlotFn({ runsDir, cardId, executionId, invocationId, owner, reservedCostUsd: 0, now });
+    return { claimed: true, executionId, invocationId };
+  } catch (err) {
+    if (!(err instanceof DuplicateReservationError)) throw err;
+    const leasePath = reservationLeasePath(runsDir, { cardId, executionId, invocationId });
+    return {
+      claimed: false,
+      reason: "review-lease-present",
+      leasePath,
+      message: `A review lease already exists at ${leasePath}. This adapter never removes or reclaims a lease. Before a person removes the file: stop any other starts, and check that neither the job named in it nor its Codex process is still alive.`
+    };
   }
-  return { claimed: false, reason: "review-slot-contended" };
 }
 
 /**
- * Releases a review slot lease only when the CURRENT lease on disk is still the one `owner`
- * itself reserved (same pid) -- never a lease some other process now owns, whether a foreign
- * claim this process never held, or one reclaimed out from under a run that still thought it
- * owned it. A no-op (returns `null`) on any mismatch, rather than releasing someone else's claim.
+ * Removes this job's own lease, and only when the file still names `jobId`. Returns whether it
+ * removed anything. Never calls `releaseReservation` for this slot: a released lease would stay
+ * behind and, with no reclaim, refuse every later start. Safe because no other code path ever
+ * deletes a review lease.
  */
-export async function releaseOwnedReviewSlot({
+export async function removeOwnReviewLease({
   runsDir,
   cardId,
-  executionId,
-  invocationId,
-  owner,
-  outcome,
-  releaseReservationFn = releaseReservation,
-  readFileFn = (p) => fs.readFile(p, "utf8")
+  jobId,
+  executionId = REVIEW_SLOT_EXECUTION_ID,
+  invocationId = REVIEW_SLOT_INVOCATION_ID,
+  readFileFn = (p) => fs.readFile(p, "utf8"),
+  unlinkFn = fs.unlink
 }) {
   const leasePath = reservationLeasePath(runsDir, { cardId, executionId, invocationId });
-  let existing;
+  let lease;
   try {
-    existing = JSON.parse(await readFileFn(leasePath));
+    lease = JSON.parse(await readFileFn(leasePath));
   } catch {
-    return null;
+    return false;
   }
-  const ownerPid = existing.owner && typeof existing.owner.pid === "number" ? existing.owner.pid : null;
-  if (ownerPid !== owner.pid) {
-    return null;
+  if (!lease || !lease.owner || lease.owner.jobId !== jobId) return false;
+  try {
+    await unlinkFn(leasePath);
+    return true;
+  } catch {
+    return false;
   }
-  return releaseReservationFn({ runsDir, cardId, executionId, invocationId, outcome });
+}
+
+/** True when this module is the script node was started with. Tolerates a missing argv[1]. */
+export function isEntryPoint(metaUrl, argv1) {
+  return typeof argv1 === "string" && argv1.length > 0 && metaUrl === pathToFileURL(argv1).href;
+}
+
+/** Non-zero for anything that is not a published, non-BLOCKED verdict: refusals, needs-person, BLOCKED, rejections, a group that was not confirmed gone. */
+export function exitCodeForResult(result) {
+  if (!result || result.refused) return 1;
+  if (result.processGroupGone === false) return 1;
+  const published = result.publishResult;
+  if (!published) return 1;
+  if (published.status === "needs-person" || published.status === "rejected") return 1;
+  if (published.outcome === "BLOCKED") return 1;
+  return 0;
 }
 
 /**
  * Publishes an immediate BLOCKED verdict for a precondition that refused to even start the
- * review -- reuses the publisher's own BLOCKED path (same as a real process failure) rather than
- * inventing a second "refused" shape the card could show.
+ * review -- reuses the publisher's own BLOCKED path rather than inventing a second "refused" shape.
  */
 async function publishPreflightBlock({ tasksDir, taskId, jobId, sprintId, acceptanceCriteriaVersion, reviewedSha, reason, detail, publishCodexVerdictFn, gitHeadFn, worktreeDir }) {
   const currentHead = gitHeadFn(worktreeDir);
@@ -238,9 +173,15 @@ async function publishPreflightBlock({ tasksDir, taskId, jobId, sprintId, accept
 }
 
 /**
- * The job itself, every side effect injectable. `main()` below supplies the real
- * CodexCliRunner/filesystem/git -- tests supply fakes for a mocked child process without
- * spawning `codex` at all.
+ * The job itself, every side effect injectable. The job id is made first (crypto.randomUUID) and
+ * used as the delivery id even for a refused start, so two starts under the same clock never
+ * share an id and a refused start cannot hide the other's verdict. The run log is created only
+ * after the claim is held, with the job id in its key.
+ *
+ * Everything between the claim and the end runs in one try/finally. The process group is ended
+ * (and checked) BEFORE the verdict is published. The runstate and the lease are removed only when
+ * the group is provably empty; otherwise both stay, BLOCKED is published, and the next start is
+ * refused.
  */
 export async function runCodexReviewJob({
   taskId,
@@ -252,13 +193,14 @@ export async function runCodexReviewJob({
   sprintId = "spike", // placeholder: no sprint scheduler exists yet, out of scope per this card's own Scope section
   acceptanceCriteriaVersion,
   gitHeadFn = gitHead,
+  randomUUIDFn = randomUUID,
   createRunLogFn = createRunLog,
   readRunStateFn = readRunState,
   isRunLiveFn = isRunLive,
   writeRunStateFn = writeRunState,
   clearRunStateFn = clearRunState,
   claimReviewSlotFn = claimReviewSlot,
-  releaseReviewSlotFn = releaseOwnedReviewSlot,
+  removeOwnLeaseFn = removeOwnReviewLease,
   extractCodexResultFn = extractCodexResult,
   publishCodexVerdictFn = publishCodexVerdict,
   createRunner = (opts) => new CodexCliRunner(opts),
@@ -266,201 +208,150 @@ export async function runCodexReviewJob({
   mkdirFn = fs.mkdir,
   now = () => Date.now()
 }) {
+  const jobId = randomUUIDFn();
   const runsDir = path.join(worktreeDir, "tasks", ".runs");
+  const tasksDir = path.join(worktreeDir, "tasks");
   const reviewedSha = gitHeadFn(worktreeDir);
-  const runLog = await createRunLogFn({ runsDir, taskId });
-  const jobId = runLog.runId;
   const reviewKey = reviewRunStateKey(taskId);
+  const preflight = { tasksDir, taskId, jobId, sprintId, acceptanceCriteriaVersion, reviewedSha, publishCodexVerdictFn, gitHeadFn, worktreeDir };
 
-  // Precondition 1 (edge case: "the subject card being mid-run"): reviewing a card whose own
-  // implementer/reviewer run is still writing to the worktree would read a moving tree. Checked
-  // via the SAME liveness primitive orphanReaper.js already uses for every other agent --
-  // reusing existing machinery, not inventing a new one.
+  // Precondition 1: reviewing a card whose own implementer/reviewer run is still writing to the
+  // worktree would read a moving tree. Same liveness primitive orphanReaper.js uses; read-only.
   const subjectState = await readRunStateFn({ runsDir, taskId });
   if (await isRunLiveFn({ state: subjectState })) {
-    await runLog.close();
-    const publishResult = await publishPreflightBlock({
-      tasksDir: path.join(worktreeDir, "tasks"),
-      taskId,
-      jobId,
-      sprintId,
-      acceptanceCriteriaVersion,
-      reviewedSha,
-      reason: "subject-mid-run",
-      detail: { subjectRunState: subjectState },
-      publishCodexVerdictFn,
-      gitHeadFn,
-      worktreeDir
-    });
+    const publishResult = await publishPreflightBlock({ ...preflight, reason: "subject-mid-run", detail: { subjectRunState: subjectState } });
     return { jobId, refused: "subject-mid-run", publishResult };
   }
 
-  // Precondition 2 (acceptance: "the duplicate-start claim is taken atomically BEFORE
-  // runner.start() is called"): a second invocation while a review of the same card is already in
-  // flight must be refused atomically, never merely overwrite the in-flight review's own
-  // bookkeeping. FIX ROUND 2 (Dennie, human comment (b)) replaces the read-then-write runstate
-  // check that used to live here with `claimReviewSlotFn` -- launchReservation.js's own atomic
-  // `link()`-based exclusivity (see its own docstring above) -- keyed by the review job's OWN
-  // reservation cardId (`reviewKey`), never the subject's bare taskId.
+  // Precondition 2: one review at a time, claimed before anything is spawned.
   const reviewOwner = { pid: process.pid, jobId };
   const claim = await claimReviewSlotFn({ runsDir, cardId: reviewKey, owner: reviewOwner });
   if (!claim.claimed) {
-    await runLog.close();
     const publishResult = await publishPreflightBlock({
-      tasksDir: path.join(worktreeDir, "tasks"),
-      taskId,
-      jobId,
-      sprintId,
-      acceptanceCriteriaVersion,
-      reviewedSha,
+      ...preflight,
       reason: claim.reason,
-      detail: { existingLease: claim.existing ?? null },
-      publishCodexVerdictFn,
-      gitHeadFn,
-      worktreeDir
+      detail: { leasePath: claim.leasePath ?? null, message: claim.message ?? null }
     });
     return { jobId, refused: claim.reason, publishResult };
   }
 
-  const prompt = buildReviewPrompt({ taskId, reviewedSha, acceptanceCriteriaVersion, sprintId, jobId });
+  let runLog = null;
+  let runner = null;
+  let run = null;
+  let termination = null;
+  let processGroupGone = true;
 
-  const runner = createRunner({ command: codexBin, hostEnv: { ...process.env, CODEX_HOME: codexHome } });
-  const startedAt = now();
-  let run;
+  // The one clean-up function: safe to call twice, serves every way a run can end.
+  const endProcessGroup = async () => {
+    if (!run || !runner) return { gone: true };
+    if (!termination) termination = await runner.terminateGroup(run);
+    return termination;
+  };
+
   try {
+    runLog = await createRunLogFn({ runsDir, taskId: `${taskId}-${jobId}` });
+
+    const prompt = buildReviewPrompt({ taskId, reviewedSha, acceptanceCriteriaVersion, sprintId, jobId });
+    runner = createRunner({ command: codexBin, hostEnv: { ...process.env, CODEX_HOME: codexHome } });
+    const startedAt = now();
+
+    // Events are streamed durably into the run log as they arrive, in order.
+    let logChain = Promise.resolve();
+    const parser = new NdjsonEventParser({
+      onEvent: (event) => {
+        const log = runLog;
+        logChain = logChain.then(() => log.append(event)).catch(() => {});
+      }
+    });
+
     run = await runner.start({
       task: { id: taskId },
       prompt,
       worktreeDir,
       boardRunId: runLog.runId,
       timeoutMs,
-      maxTotalTokens
+      maxTotalTokens,
+      onStdout: (chunk) => parser.push(chunk)
     });
-  } catch (err) {
-    // Edge case: "runner.start() throwing after the claim is taken -- the claim must be released
-    // on that path." A thrown start() never produced a child to track, so there is nothing else
-    // to clean up -- just free the slot for the next attempt before propagating the failure.
-    await releaseReviewSlotFn({
-      runsDir,
-      cardId: reviewKey,
-      executionId: claim.executionId,
-      invocationId: claim.invocationId,
-      owner: reviewOwner,
-      outcome: { status: "failed", reason: "start-threw" }
-    }).catch(() => {});
-    await runLog.close();
-    throw err;
-  }
 
-  // Same liveness bookkeeping runOrchestrator.js's _runPhase writes for every other agent, right
-  // after runner.start() returns -- but under `reviewKey`, never the subject's own `taskId` (see
-  // this file's header comment). A board process that dies mid-review leaves this review job's
-  // own liveness evidence on disk, without touching -- or being confused with -- the subject
-  // card's own lifecycle, which orphanReaper.js never even looks at here.
-  const runPid = run.child ? run.child.pid : null;
-  await writeRunStateFn({ runsDir, taskId: reviewKey, pid: runPid, runLogPath: runLog.path });
+    // Liveness of THIS review job, under its own key, never the subject card's.
+    await writeRunStateFn({ runsDir, taskId: reviewKey, pid: run.child ? run.child.pid : null, runLogPath: runLog.path });
 
-  let stdout = "";
-  let stderr = "";
-  let exitCode = null;
-  if (run.child) {
-    // Streamed durably as it arrives, not buffered until exit (FIX ROUND (c): the pre-fix
-    // version only ever wrote to runLog AFTER the child exited, via a post-hoc split of the
-    // fully-buffered stdout string -- a crash mid-review lost every event collected so far,
-    // since nothing had reached disk yet). NdjsonEventParser is the same line-buffering parser
-    // ClaudeCliRunner's own stream consumer uses, so partial lines split across chunk
-    // boundaries still decode correctly.
-    const parser = new NdjsonEventParser({
-      onEvent: (event) => {
-        runLog.append(event).catch(() => {});
-      }
-    });
-    run.child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-      parser.push(chunk);
-    });
-    run.child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-    });
-    exitCode = await new Promise((resolve) => {
-      run.child.once("exit", (code) => resolve(code));
-    });
+    const closed = await run.closed;
     parser.end();
+    await logChain;
+    const exitCode = closed && closed.exitCode !== undefined ? closed.exitCode : null;
+    const durationMs = now() - startedAt;
+
+    // End the process group BEFORE publishing; a verdict must never be published while parts of
+    // the review may still be running.
+    const termResult = await endProcessGroup();
+    processGroupGone = termResult.gone === true;
+
+    const stdout = run.stdout ?? "";
+    const stderr = run.stderr ?? "";
+    let runResult;
+    if (!processGroupGone) {
+      runResult = { kind: "process-failure", reason: "process-group-not-confirmed-gone", detail: { exitCode } };
+    } else if (run.spawnError) {
+      runResult = { kind: "process-failure", reason: "spawn-error", detail: run.spawnError.message };
+    } else if (run.budgetExceeded) {
+      // Still a REACTIVE bound: the spend that tripped it has already happened (see codexCliRunner.js).
+      runResult = { kind: "process-failure", reason: "budget-exceeded", detail: { maxTotalTokens } };
+    } else if (run.timedOut) {
+      runResult = { kind: "process-failure", reason: "timeout", detail: { timeoutMs } };
+    } else if (run.closeTimedOut) {
+      runResult = { kind: "process-failure", reason: "close-timeout", detail: { exitCode } };
+    } else if (exitCode !== 0) {
+      runResult = { kind: "process-failure", reason: "non-zero-exit", detail: { exitCode, stderr: stderr.slice(-2000) } };
+    } else {
+      runResult = extractCodexResultFn(stdout);
+    }
+
+    const currentHead = gitHeadFn(worktreeDir);
+    const publishResult = await publishCodexVerdictFn({
+      tasksDir,
+      taskId,
+      deliveryId: jobId,
+      dispatchedJob: { jobId, ticketId: taskId, sprintId, dispatchedSha: reviewedSha, acceptanceCriteriaVersion },
+      runResult,
+      currentHead
+    });
+
+    const usageMatch = stdout.match(/"turn\.completed"[^\n]*"usage":\s*(\{[^}]*\})/);
+    const evidence = {
+      jobId,
+      taskId,
+      reviewedSha,
+      currentHeadAtPublish: currentHead,
+      startedAt: new Date(startedAt).toISOString(),
+      durationMs,
+      exitCode,
+      timedOut: run.timedOut,
+      budgetExceeded: run.budgetExceeded,
+      processGroupGone,
+      usageRaw: usageMatch ? usageMatch[1] : null,
+      runResult,
+      publishResult,
+      rawStdout: stdout
+    };
+    const evidencePath = path.join(tasksDir, ".verdicts", `${taskId}.${jobId}.spike-evidence.json`);
+    await mkdirFn(path.dirname(evidencePath), { recursive: true });
+    await writeFileFn(evidencePath, JSON.stringify(evidence, null, 2), "utf8");
+
+    return { jobId, durationMs, exitCode, timedOut: run.timedOut, budgetExceeded: run.budgetExceeded, processGroupGone, publishResult, evidencePath };
+  } finally {
+    try {
+      processGroupGone = (await endProcessGroup()).gone === true;
+    } catch {
+      processGroupGone = false;
+    }
+    if (runLog) await runLog.close().catch(() => {});
+    if (processGroupGone) {
+      await clearRunStateFn({ runsDir, taskId: reviewKey }).catch(() => {});
+      await removeOwnLeaseFn({ runsDir, cardId: reviewKey, jobId }).catch(() => {});
+    }
   }
-  const durationMs = now() - startedAt;
-
-  await runLog.close();
-
-  let runResult;
-  if (run.spawnError) {
-    runResult = { kind: "process-failure", reason: "spawn-error", detail: run.spawnError.message };
-  } else if (run.budgetExceeded) {
-    // FIX ROUND (d): the one branch the pre-fix version never checked at all -- a token-budget
-    // kill fell through to the generic non-zero-exit branch below and lost the actual reason.
-    // Still a REACTIVE bound, not a preventative one (see codexCliRunner.js's own docstring):
-    // the spend that triggered the breach has already happened by the time this fires, and it
-    // can only stop a SUBSEQUENT turn, never the one that pushed the total over. It is
-    // nonetheless a real enforced bound, not merely configured -- see codexCliRunner.test.js.
-    runResult = { kind: "process-failure", reason: "budget-exceeded", detail: { maxTotalTokens } };
-  } else if (run.timedOut) {
-    runResult = { kind: "process-failure", reason: "timeout", detail: { timeoutMs } };
-  } else if (exitCode !== 0) {
-    runResult = { kind: "process-failure", reason: "non-zero-exit", detail: { exitCode, stderr: stderr.slice(-2000) } };
-  } else {
-    runResult = extractCodexResultFn(stdout);
-  }
-
-  const currentHead = gitHeadFn(worktreeDir);
-  const tasksDir = path.join(worktreeDir, "tasks");
-
-  const publishResult = await publishCodexVerdictFn({
-    tasksDir,
-    taskId,
-    deliveryId: jobId,
-    dispatchedJob: { jobId, ticketId: taskId, sprintId, dispatchedSha: reviewedSha, acceptanceCriteriaVersion },
-    runResult,
-    currentHead
-  });
-
-  const usageMatch = stdout.match(/"turn\.completed"[^\n]*"usage":\s*(\{[^}]*\})/);
-  const evidence = {
-    jobId,
-    taskId,
-    reviewedSha,
-    currentHeadAtPublish: currentHead,
-    startedAt: new Date(startedAt).toISOString(),
-    durationMs,
-    exitCode,
-    timedOut: run.timedOut,
-    budgetExceeded: run.budgetExceeded,
-    usageRaw: usageMatch ? usageMatch[1] : null,
-    runResult,
-    publishResult,
-    rawStdout: stdout
-  };
-
-  const evidencePath = path.join(tasksDir, ".verdicts", `${taskId}.spike-evidence.json`);
-  await mkdirFn(path.dirname(evidencePath), { recursive: true });
-  await writeFileFn(evidencePath, JSON.stringify(evidence, null, 2), "utf8");
-
-  // This run's span is over (published, or evidence-recorded-as-failed) -- clear ONLY this
-  // review job's own runstate, the same way runOrchestrator.js's runCard() clears its own on the
-  // way out. Never touches the subject card's own runstate, which this script never wrote.
-  await clearRunStateFn({ runsDir, taskId: reviewKey });
-
-  // Free the atomic reservation claimed above -- ownership-checked (never releases a claim this
-  // process doesn't actually hold, see `releaseOwnedReviewSlot`'s own docstring), so the next
-  // review of this card can claim the slot fresh.
-  await releaseReviewSlotFn({
-    runsDir,
-    cardId: reviewKey,
-    executionId: claim.executionId,
-    invocationId: claim.invocationId,
-    owner: reviewOwner,
-    outcome: { status: "completed" }
-  }).catch(() => {});
-
-  return { jobId, durationMs, exitCode, timedOut: run.timedOut, budgetExceeded: run.budgetExceeded, publishResult, evidencePath };
 }
 
 async function main() {
@@ -483,9 +374,16 @@ async function main() {
   if (result.evidencePath) {
     process.stdout.write(`evidence written to ${result.evidencePath}\n`);
   }
+  if (result.publishResult && result.publishResult.status === "needs-person") {
+    process.stderr.write(`${result.publishResult.message}\n`);
+  }
+  if (result.refused) {
+    process.stderr.write(`review refused: ${result.refused}\n`);
+  }
+  process.exitCode = exitCodeForResult(result);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isEntryPoint(import.meta.url, process.argv[1])) {
   main().catch((err) => {
     process.stderr.write(`${err.stack || err.message}\n`);
     process.exitCode = 1;
