@@ -293,9 +293,22 @@ describe("the fetch", () => {
   });
 
   it("fetches with --no-write-fetch-head", async () => {
-    const execFileFn = vi.fn(async (_cmd, args) =>
-      args[0] === "show" ? { stdout: JSON.stringify({ generated_at: new Date(T0).toISOString() }) } : { stdout: "" }
-    );
+    // The watch now reads through the shared check: the head, the raw commit, the file entry, the file.
+    const sha = "a".repeat(40);
+    const list = {
+      version: 1,
+      generated_at: new Date(T0).toISOString(),
+      card_count: 1,
+      removed_ids: [],
+      cards: [{ id: "T-0001", requires_approval: false, approved_by: null, approved_at: null }]
+    };
+    const answers = {
+      "rev-parse": `${sha}\n`,
+      "cat-file": `tree ${"b".repeat(40)}\nauthor x\n\nfirst\n`,
+      "ls-tree": `100644 blob ${"c".repeat(40)}\tapproval-ledger.json\n`,
+      show: JSON.stringify(list)
+    };
+    const execFileFn = vi.fn(async (_cmd, args) => ({ stdout: answers[args[0]] ?? "" }));
     const r = await readOriginLedger({ repoRoot: "/nowhere", execFileFn });
     expect(r.ok).toBe(true);
     expect(execFileFn.mock.calls[0][1]).toEqual([

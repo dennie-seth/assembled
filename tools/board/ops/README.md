@@ -677,7 +677,7 @@ systemctl --user enable --now board-ledger-export.timer
 Check the last run with `systemctl --user status
 board-ledger-export.service`, `journalctl --user -u
 board-ledger-export.service`, or by reading
-`~/.local/state/board-ledger-export/latest.log` directly.
+`~/.local/state/board-ledger-export/history.log` directly (one line per run).
 
 ### Alerts when the snapshot gets old or the publication stops (T-0505, T-0521)
 
@@ -688,12 +688,12 @@ service or the export script. It checks once after it starts and then once an ho
 `history.log` under `BOARD_LEDGER_EXPORT_LOG_DIR` (default `~/.local/state/board-ledger-export`).
 Set `BOARD_LEDGER_WATCH=off` to disable it.
 
-A healthy quiet cycle peaks near 16h (job every 4h, refresh when older than 12h). Two alerts, one
-card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
+Every run publishes, so a healthy snapshot is a little over 4h old at most while the PC is on. Two
+alerts, one card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 
 | Alert | Fires when | Meaning |
 |---|---|---|
-| **Snapshot too old** | the snapshot on `origin/board/approval-data` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
+| **Snapshot too old** | the snapshot on `origin/board/approval-data` is older than 18h, or is missing, unreadable, dated in the future, or refused by the same check CI uses (`checkSnapshotCommit`: the list, `card_count`, `removed_ids`, the parent's cards), or the branch is gone from origin | CI refuses at 24h; the card gives the age and that time, or the reason the snapshot was refused |
 | **Missed runs** | the last run in `history.log` is more than 9h ago (two missed runs), or the log is missing and the board has been up over 9h | the timer or script has stopped |
 
 - Each check is **good, bad or unknown**. One bad result raises the alert; the card is retired only
@@ -712,17 +712,18 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
   second board process makes no second alert. The card is recognised by its marker as the first
   line, its own title and agent `dispatch`; another card that quotes the marker is left alone.
 - The `git fetch` uses `--no-write-fetch-head`, so the live checkout's `FETCH_HEAD` is untouched. A
-  failed fetch is logged at every check and the card says the last known copy was used.
+  failed fetch is logged at every check; the last known copy is still judged, and the card and the log say
+  it was used only when there was one. A failed fetch never retires an open alert.
 - **One failed refresh is not an alert.** While the ledger is under 18h old and the job is still
   running, a failed run makes no card; it stays visible as a failed service and in the log. If a card
   is made, it quotes the job's last result.
-- If the fetch fails, the last known copy of `origin/board/approval-data` is used and the card says so.
+- If the fetch fails for any reason other than a missing branch, the last known copy of `origin/board/approval-data` is used and the card says so. If origin has no such branch, that is itself the alert reason.
 - The card's title names the data branch. A card still open under the title it had before T-0521 (`LEGACY_ALERT_TITLES` in `approvalLedgerWatch.js`) is recognised as the watch's own: it is retired when both checks are good, and no second card is made.
 - Only one card is open at a time. When both checks are good again the board retires it.
 - A failed check is logged and never stops the board or a run; the next hour tries again.
 
 **What to do:** `systemctl --user status board-ledger-export.timer board-ledger-export.service`,
-`journalctl --user -u board-ledger-export.service -n 50`, and `latest.log`; fix the cause (timer
+`journalctl --user -u board-ledger-export.service -n 50`, and `history.log`; fix the cause (timer
 stopped, DB unreachable, push refused), then run `npm run export:ledger:scheduled` in `tools/board`
 to refresh now. The card retires itself within the hour.
 
@@ -755,8 +756,12 @@ T-0521 that is all it does, and that branch is the only source CI and the board'
   commit and no push to develop, and no git command in the checkout.
 - **Each publication starts a check.** The workflow runs on a push to the branch with read-only
   permissions. It takes the snapshot from the triggering commit (`github.sha`), never the branch's
-  current head; it compares it with its parent (each card missing since the parent is in `removed_ids`,
-  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js`, which reads the branch's head.
+  current head; it compares it with its parent, taken from the raw commit (each card missing since the
+  parent is in `removed_ids`, `card_count` matches, and a parent without a usable list fails the check; a
+  shallow clone hides nothing) and runs develop's `checkApprovalProvenanceDrift.js` with
+  `BOARD_APPROVAL_SNAPSHOT_SHA` set to that same commit, so it reads the triggering commit, not the head.
+  A repair by hand of a broken list is possible: the check of the repair may fail, that of the next
+  publication passes.
 
 - **The first publication is made by hand.** The timer never creates the branch. While it does not
   exist, every run publishes nothing and writes a `WAITING for the first publication by hand` line with

@@ -27,16 +27,21 @@ All readers use `src/lib/approvalSnapshotSource.js`, and none of them reads a fi
 
 | Reader | What it relies on |
 |---|---|
-| `scripts/checkApprovalProvenanceDrift.js` (CI) | Fetches `board/approval-data` from this repository, works out the head's commit SHA once, and reads the snapshot and its parent only by those two SHAs. Entries for cards that `tasks/*.md` lacks are true. Fails, with the reason, when the snapshot is missing, not valid JSON or refused by `approvalLedgerProblems`, dated in the future, older than 24 hours (also when no claim needed it), or incomplete. Logs the commit SHA, the parent, the date, the age and the number of cards, or `unavailable` for what it could not read. A failed fetch fails the job; there is no other copy to fall back to |
-| `src/lib/approvalCheck.js` (`scripts/checkApproval.js`) | Asks the board first. Only when the board is unreachable: the snapshot a plain `git fetch` last left in `origin/board/approval-data`, if under 5 minutes old, stands in for it, and "approval not required" is trusted at any age. With no fetched snapshot the answer is "could not be verified", never approved |
-| `src/runner/approvalLedgerWatch.js` (T-0505) | Reads `origin/board/approval-data` after a fetch of that branch. Alerts above 18 hours; CI refuses at 24 |
+| `scripts/checkApprovalProvenanceDrift.js` (CI) | Fetches `board/approval-data` from this repository, works out the commit SHA once (the head, or exactly the commit named by `BOARD_APPROVAL_SNAPSHOT_SHA`, which the data branch's workflow sets to the triggering commit; a value that is empty, short, not a commit id, not on the branch or not itself a commit fails and never falls back to the head), and reads the snapshot and its parent only by those two SHAs. The age limit `BOARD_APPROVAL_LEDGER_STALE_HOURS` is a finite number above 0 (unset or empty: 24), else the job fails before any git command. Entries for cards that `tasks/*.md` lacks are true. Fails, with the reason, when the snapshot is missing, not valid JSON or refused by `approvalLedgerProblems`, dated in the future, older than 24 hours (also when no claim needed it), or incomplete. Logs the commit SHA, the parent, the date, the age and the number of cards, or `unavailable` for what it could not read. A failed fetch fails the job; there is no other copy to fall back to |
+| `src/lib/approvalCheck.js` (`scripts/checkApproval.js`) | Asks the board first. Only when the board is unreachable: the snapshot a plain `git fetch` last left in `origin/board/approval-data`, if `approvalLedgerProblems` finds nothing wrong and it is under `BOARD_APPROVAL_FRESHNESS_BUDGET_MS` (finite and above 0, else 5 minutes, with a note on stderr) old, stands in for it, and "approval not required" is trusted at any age. With no fetched snapshot the answer is "could not be verified", never approved |
+| `src/runner/approvalLedgerWatch.js` (T-0505) | Reads `origin/board/approval-data` after a fetch of that branch, through the same `checkSnapshotCommit` as CI (a refused list, or a branch gone from origin, raises the alert with its reason). Alerts above 18 hours (every run publishes, so a healthy snapshot is a little over 4 hours old at most while the PC is on); CI refuses at 24. After any other failed fetch the last copy is judged but an open alert is not retired |
 
 ### What "incomplete" means
 
 The publisher records `card_count` and `removed_ids` (the cards that were in the previous snapshot and are
 confirmed deleted from the task store). A snapshot is incomplete when `card_count` is not the number of
-cards it lists, or when a card of its parent commit's snapshot is in neither `cards` nor `removed_ids`. A
-data branch of one commit has no parent to compare with, and that is not an error.
+cards it lists, when a card of its parent commit's snapshot is in neither `cards` nor `removed_ids`, or when
+`removed_ids` holds an id that is not text, an id twice, an id still in `cards`, an id that was not in the
+parent, or anything at all on a first commit. The parent's id is taken from the raw commit (`git cat-file
+commit`), never from `rev-list`, which hides it in a shallow clone; a failed read is a failure, not a first
+commit. A parent that exists must have a readable list whose `cards` is a non-empty list of objects with a
+text `id`; anything else is incomplete. Only a data branch commit without a parent has nothing to compare
+with, and that is not an error.
 
 ### Open branches
 
