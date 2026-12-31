@@ -7,7 +7,9 @@ T-0156: Fold chain-key consumption into this sweep; report chain crossings per
 The core question (docs/HANDOFF.md §13.1-13.4):
   - unique_count is a fixed absolute count (~5); it does NOT scale with P.
   - At P=50: ~10% of players can hold one; at P=10^5: ~0.005%.
-  - Does per-player chain-crossing rate fall as P grows? (expected: yes)
+  - Does per-player chain-crossing rate fall as P grows? (expected: no. The key is
+    a rare item (DL-13), and the room for rares grows with P, so crossings do not
+    fall; see results/RESULTS-chain-key-rare.md)
   - Is rooms-per-run (items received per universe) P-invariant? (expected: yes,
     because common+rare supply scales with k_c*P / k_r*P).
 """
@@ -22,6 +24,7 @@ from sim.run_inv14 import (
     _iqr_stats,
     _run_one_point,
     _run_one_point_ttc,
+    _write_inv14_report,
     monotonicity_verdict,
     p_invariance_verdict,
     run_chain_key_population_sweep,
@@ -672,3 +675,59 @@ class TestMonotonicityVerdict:
         rows = self._make_ttc_rows({2: None, 20: None})
         v = monotonicity_verdict(rows)
         assert v["monotonic"] is True
+
+
+# ---------------------------------------------------------------------------
+# _write_inv14_report
+# ---------------------------------------------------------------------------
+
+
+class TestWriteInv14Report:
+    def test_zero_completion_note_does_not_claim_ttc_diverges_with_p(self, tmp_path):
+        """The 0% note says TTC exceeds the window, not 'TTC -> inf as P grows'.
+
+        The old sentence belonged to the fixed unique-count key; with the rare-tier
+        key (DL-13) crossings do not fall as P grows.
+        """
+        ttc_rows = [
+            {
+                "population": 2,
+                "fraction_completed": 0.0,
+                "median_ttc": None,
+                "q1_ttc": None,
+                "q3_ttc": None,
+                "iqr_ttc": None,
+            },
+            {
+                "population": 20,
+                "fraction_completed": 0.25,
+                "median_ttc": 120.0,
+                "q1_ttc": 80.0,
+                "q3_ttc": 160.0,
+                "iqr_ttc": 80.0,
+            },
+        ]
+        ck_rows = [
+            {
+                "population": 2,
+                "unique_density": 2.5,
+                "chain_crossings_median": 0.0,
+                "chain_crossings_q1": 0.0,
+                "chain_crossings_q3": 0.0,
+                "rooms_per_run_median": 10.0,
+                "rooms_per_run_q1": 9.0,
+                "rooms_per_run_q3": 11.0,
+            }
+        ]
+        path = tmp_path / "inv14_report.md"
+        _write_inv14_report(
+            ttc_rows,
+            {"verdict": "indeterminate"},
+            ck_rows,
+            {"verdict": "invariant"},
+            path,
+        )
+        text = path.read_text(encoding="utf-8")
+        assert "exceeds the" in text
+        assert "tick measurement window" in text
+        assert "TTC → ∞" not in text
