@@ -604,9 +604,11 @@ export class ClaudeCliRunner extends AgentRunner {
     // A "not loaded" answer means "gone" only if the question was asked after the leader ended
     // (the leader is a member of its own scope). Asked earlier, the scope may just not exist yet.
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (this.halted) return "failed"; // after the stopAll() limit nothing starts a new call
       const askedWhileAlive = leaderAlive();
       const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
       if (target.gone) return "gone";
+      if (this.halted) return res.state === "sent" ? "sent" : "failed";
       if (res.state === "sent") return "sent";
       if (res.state === "gone") {
         if (!askedWhileAlive) {
@@ -634,6 +636,7 @@ export class ClaudeCliRunner extends AgentRunner {
   async stopAll({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
     // From this moment no new child can start (see start()).
     this.closing = true;
+    if (this.halted) return; // the limit was hit before: nothing signals any more
     const children = [...this.activeChildren];
     if (children.length === 0 && this.endingGroups.size === 0) return;
     // A child that failed to start emits 'error' and 'close' but never 'exit': either ends the wait.
@@ -732,6 +735,7 @@ export class ClaudeCliRunner extends AgentRunner {
     if (!child || typeof child.kill !== "function") {
       return;
     }
+    if (this.halted) return; // after the stopAll() limit nothing starts a new signal
 
     const pid = typeof child.pid === "number" ? child.pid : null;
     // The run's shared mark: once any part of the runner saw it gone, no signal goes to it.
