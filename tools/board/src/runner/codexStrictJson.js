@@ -15,9 +15,26 @@ function syntaxError(message, pos) {
   return new SyntaxError(`${message} at position ${pos}`);
 }
 
-export function parseStrictJson(text) {
+const PLAIN_WHOLE_NUMBER_RE = /^(?:0|[1-9][0-9]*)$/;
+
+/**
+ * True for a number as WRITTEN that is a plain whole number: `0`, or digits without a leading
+ * zero. No sign (so no `-0`), no fraction and no exponent. `500000.00000000001` reads as 500000
+ * and `-1e-400` as -0 once decoded, so only the text can tell them from a plain number.
+ */
+export function isPlainWholeNumberText(raw) {
+  return typeof raw === "string" && PLAIN_WHOLE_NUMBER_RE.test(raw);
+}
+
+/**
+ * `options.rawNumbers`: a WeakMap that is filled with, for every object that has number members,
+ * `{ name: "<number as written>" }`. Numbers are still returned as numbers; the side table is how
+ * a caller checks the written form of the few fields where it matters.
+ */
+export function parseStrictJson(text, { rawNumbers = null } = {}) {
   const src = String(text);
   let pos = 0;
+  let lastNumberText = null;
 
   const skipWs = () => {
     while (pos < src.length && WS.has(src[pos])) pos += 1;
@@ -61,6 +78,7 @@ export function parseStrictJson(text) {
     const match = NUMBER_RE.exec(src);
     if (!match) throw syntaxError("bad number", pos);
     pos += match[0].length;
+    lastNumberText = match[0];
     return Number(match[0]);
   };
 
@@ -131,6 +149,14 @@ export function parseStrictJson(text) {
       if (src[pos] !== ":") throw syntaxError("expected :", pos);
       pos += 1;
       const value = parseValue();
+      if (rawNumbers && typeof value === "number") {
+        let table = rawNumbers.get(out);
+        if (!table) {
+          table = {};
+          rawNumbers.set(out, table);
+        }
+        Object.defineProperty(table, name, { value: lastNumberText, enumerable: true, writable: true, configurable: true });
+      }
       // defineProperty so a "__proto__" name stays an own property and never changes the prototype
       Object.defineProperty(out, name, { value, enumerable: true, writable: true, configurable: true });
       skipWs();

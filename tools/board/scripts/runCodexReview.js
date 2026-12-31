@@ -292,14 +292,15 @@ export async function runCodexReviewJob({
 
     const closed = await run.closed;
     parser.end();
-    await logChain;
     const exitCode = closed && closed.exitCode !== undefined ? closed.exitCode : null;
     const durationMs = now() - startedAt;
 
-    // End the process group BEFORE publishing; a verdict must never be published while parts of
+    // End the process group FIRST (a held-back write to the run log must not delay it), then wait
+    // for the run log, and only then publish: a verdict must never be published while parts of
     // the review may still be running.
     const termResult = await endProcessGroup();
     processGroupGone = termResult.gone === true;
+    await logChain;
 
     const stdout = run.stdout ?? "";
     const stderr = run.stderr ?? "";
@@ -323,6 +324,9 @@ export async function runCodexReviewJob({
       runResult = { kind: "process-failure", reason: "output-not-utf8", detail: { exitCode } };
     } else if (run.usageInvalid) {
       runResult = { kind: "process-failure", reason: "usage-invalid", detail: { exitCode } };
+    } else if (run.killed) {
+      // Ended on purpose by a kill that no limit explains: a clean exit code after it proves nothing.
+      runResult = { kind: "process-failure", reason: "killed", detail: { exitCode } };
     } else if (exitCode !== 0) {
       runResult = { kind: "process-failure", reason: "non-zero-exit", detail: { exitCode, stderr: stderr.slice(-2000) } };
     } else {

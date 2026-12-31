@@ -1,7 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { AgentRunner } from "./agentRunner.js";
 import { DEFAULT_KILL_ESCALATION_MS } from "./runState.js";
-import { parseStrictJson } from "./codexStrictJson.js";
+import { parseStrictJson, isPlainWholeNumberText } from "./codexStrictJson.js";
 
 /**
  * T-0460: env vars the spawned `codex exec` child actually needs, and nothing else.
@@ -55,11 +55,14 @@ export const DEFAULT_MAX_STDERR_CHARS = 64 * 1024;
  * not usable: `input_tokens` and `output_tokens` must be safe whole numbers from 0, and so must
  * `reasoning_output_tokens` when it is there. A missing or bad usage is never read as "0 tokens".
  */
-function usageTokens(usage) {
+function usageTokens(usage, rawNumbers) {
   if (usage === null || typeof usage !== "object" || Array.isArray(usage)) return null;
-  const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
-  if (!isCount(usage.input_tokens) || !isCount(usage.output_tokens)) return null;
-  if (usage.reasoning_output_tokens !== undefined && !isCount(usage.reasoning_output_tokens)) return null;
+  const written = rawNumbers.get(usage) || {};
+  // A count is usable only when it was WRITTEN as a plain whole number (`500000.00000000001`
+  // decodes to 500000 and `-1e-400` to -0) and is a safe whole number.
+  const isCount = (name) => Number.isSafeInteger(usage[name]) && usage[name] >= 0 && isPlainWholeNumberText(written[name]);
+  if (!isCount("input_tokens") || !isCount("output_tokens")) return null;
+  if (usage.reasoning_output_tokens !== undefined && !isCount("reasoning_output_tokens")) return null;
   return usage.input_tokens + usage.output_tokens + (usage.reasoning_output_tokens ?? 0);
 }
 
@@ -74,6 +77,9 @@ function usageTokens(usage) {
  * travels over stdin and is never parsed as argv.
  */
 export class CodexCliRunner extends AgentRunner {
+  /** run -> callback that ties a started ending to the settling of `run.closed` (see start()). */
+  #afterKill = new WeakMap();
+
   constructor({
     spawnFn = nodeSpawn,
     command = "codex",
@@ -86,10 +92,12 @@ export class CodexCliRunner extends AgentRunner {
     closeGraceMs = DEFAULT_CLOSE_GRACE_MS,
     killWaitMs = DEFAULT_KILL_WAIT_MS,
     pollMs = DEFAULT_GROUP_POLL_MS,
+    escalationMs = DEFAULT_KILL_ESCALATION_MS,
     maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
     maxStderrChars = DEFAULT_MAX_STDERR_CHARS
   } = {}) {
     super();
+    this.escalationMs = escalationMs;
     this.maxStdoutBytes = maxStdoutBytes;
     this.maxStderrChars = maxStderrChars;
     this.killFn = killFn;
@@ -197,6 +205,7 @@ export class CodexCliRunner extends AgentRunner {
       invocation,
       spawnError: null,
       setupError: null,
+      killed: false,
       timedOut: false,
       budgetExceeded: false,
       closeTimedOut: false,
@@ -214,7 +223,25 @@ export class CodexCliRunner extends AgentRunner {
     });
     let settled = false;
     let finalizeHook = null;
-    const settle = (value) => {
+    // When the run settles WITHOUT `close` (a kill, a close timeout, a pipe error, a failed spawn),
+    // a leftover process may still hold a pipe. Destroy the child's pipes and unref the child, or
+    // that process keeps Node alive although the exit code is already decided. The error
+    // handlers stay in place, so a late error on a destroyed pipe throws nothing.
+    const releaseHandles = () => {
+      for (const pipe of [child.stdin, child.stdout, child.stderr]) {
+        try {
+          if (pipe && typeof pipe.destroy === "function") pipe.destroy();
+        } catch {
+          // nothing to do: the pipe is being given up on
+        }
+      }
+      try {
+        if (typeof child.unref === "function") child.unref();
+      } catch {
+        // same
+      }
+    };
+    const settle = (value, { viaClose = false } = {}) => {
       if (settled) return;
       settled = true;
       if (finalizeHook) {
@@ -227,7 +254,28 @@ export class CodexCliRunner extends AgentRunner {
       if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
       if (graceTimer) this.clearTimeoutFn(graceTimer);
       settleClosed(value);
+      if (!viaClose) releaseHandles();
     };
+
+    // A kill (timeout, token limit, output limit, or `kill(run)`) must always end in a settled
+    // `run.closed`, even when neither `exit` nor `close` ever follows. `gone: false` settles at
+    // once; `gone: true` waits at most `closeGraceMs` for `close`, and a grace time that is
+    // already running is never extended.
+    this.#afterKill.set(run, (ending) => {
+      ending.then(({ gone }) => {
+        if (settled) return;
+        if (gone !== true) {
+          settle({ exitCode: null, signal: null });
+          return;
+        }
+        if (!(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) {
+          settle({ exitCode: run.exitCode, signal: null });
+          return;
+        }
+        if (graceTimer) return;
+        graceTimer = this.setTimeoutFn(() => settle({ exitCode: run.exitCode, signal: null }), this.closeGraceMs);
+      });
+    });
 
     let timeoutTimer = null;
     let graceTimer = null;
@@ -250,8 +298,9 @@ export class CodexCliRunner extends AgentRunner {
       const handleLine = (line) => {
         if (line.trim().length === 0) return;
         let event;
+        const rawNumbers = new WeakMap();
         try {
-          event = parseStrictJson(line);
+          event = parseStrictJson(line, { rawNumbers });
         } catch (err) {
           // A name twice is never stray text. Other unreadable text is tolerated until the first
           // readable event (same tolerance as codexResultExtractor.js), and a fault afterwards.
@@ -261,7 +310,7 @@ export class CodexCliRunner extends AgentRunner {
         if (event === null || typeof event !== "object") return;
         seenEvent = true;
         if (event.type !== "turn.completed") return;
-        const tokens = usageTokens(event.usage);
+        const tokens = usageTokens(event.usage, rawNumbers);
         if (tokens === null) {
           run.usageInvalid = true;
           return;
@@ -334,6 +383,17 @@ export class CodexCliRunner extends AgentRunner {
         if (finalized) return;
         run.stderr = (run.stderr + chunk.toString()).slice(-this.maxStderrChars);
       });
+      // An error on stdout or stderr before the run has settled: remember it, end the group the
+      // same way as any other ending, settle. Only the first one counts; a later one (also after
+      // the pipes were destroyed) neither throws nor starts a second ending.
+      const onPipeError = (err) => {
+        if (settled || run.setupError) return;
+        run.setupError = err;
+        const done = () => settle({ exitCode: null, signal: null, setupError: err });
+        this.terminateGroup(run).then(done, done);
+      };
+      on(child.stdout, "error", onPipeError);
+      on(child.stderr, "error", onPipeError);
       on(child, "error", (err) => {
         run.spawnError = err;
         settle({ exitCode: null, signal: null, spawnError: err });
@@ -341,7 +401,7 @@ export class CodexCliRunner extends AgentRunner {
       on(child, "exit", (code, signal) => {
         run.exitCode = code;
         if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
-        if (settled || !(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) return;
+        if (settled || graceTimer || !(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) return;
         graceTimer = this.setTimeoutFn(() => {
           // A leftover child still holds a pipe open: stop waiting, end the group, report it.
           run.closeTimedOut = true;
@@ -350,7 +410,7 @@ export class CodexCliRunner extends AgentRunner {
         }, this.closeGraceMs);
       });
       on(child, "close", (code, signal) => {
-        settle({ exitCode: code ?? run.exitCode, signal: signal ?? null });
+        settle({ exitCode: code ?? run.exitCode, signal: signal ?? null }, { viaClose: true });
       });
 
       if (child.stdin) {
@@ -383,10 +443,18 @@ export class CodexCliRunner extends AgentRunner {
     return run.child;
   }
 
-  /** Starts ending the run's process group without waiting for the outcome; see terminateGroup. */
-  kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS } = {}) {
+  /**
+   * Starts ending the run's process group without waiting for the outcome; see terminateGroup.
+   * Marks the run as ended on purpose (`run.killed`) before the first signal, and ties the ending
+   * to `run.closed`: it always settles, whether or not `exit`/`close` ever follow. The job's own
+   * clean-up after a normal end calls terminateGroup directly and does not set the mark.
+   */
+  kill(run, { escalationMs = this.escalationMs } = {}) {
     if (!run) return;
-    this.terminateGroup(run, { escalationMs }).catch(() => {});
+    run.killed = true;
+    const ending = this.terminateGroup(run, { escalationMs });
+    const tie = this.#afterKill.get(run);
+    if (tie) tie(ending);
   }
 
   /**
@@ -405,24 +473,55 @@ export class CodexCliRunner extends AgentRunner {
    *  - A missing or invalid pid is never signalled as a group; the child handle is signalled
    *    instead (nothing else is known about such a run).
    */
-  terminateGroup(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS } = {}) {
+  terminateGroup(run, { escalationMs = this.escalationMs } = {}) {
     if (!run || !run.child) return Promise.resolve({ gone: true });
-    if (!run.terminationPromise) {
-      run.terminationPromise = this.#terminate(run, escalationMs);
-    }
+    if (!run.terminationPromise) this.#beginEnding(run, escalationMs);
     return run.terminationPromise;
   }
 
-  async #terminate(run, escalationMs) {
+  /**
+   * Starts the one ending of a run and stores it on `run.terminationPromise` BEFORE the first
+   * probe; the first probe and the first SIGTERM still go out at once, before this returns.
+   *
+   * The promise never rejects and always settles. It has its own time limit (escalation + wait
+   * after SIGKILL + a small margin) on a timer that does not depend on the waits between probes
+   * and is not unref'd; an unexpected error anywhere inside the ending, or that limit, gives
+   * `{ gone: false }`. EPERM from a probe or a signal is no proof that the group is gone and does
+   * not stop the escalation; ESRCH from a probe OR a signal is, and then nothing is probed or
+   * signalled again. Once the ending has settled, its timers are cancelled and a late callback
+   * (a wait that was held back) probes and signals nothing.
+   */
+  #beginEnding(run, escalationMs) {
     const child = run.child;
     const pid = child.pid;
+    let finishEnding;
+    run.terminationPromise = new Promise((resolve) => {
+      finishEnding = resolve;
+    });
+    let done = false;
+    const timers = new Set();
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      for (const timer of timers) {
+        try {
+          this.clearTimeoutFn(timer);
+        } catch {
+          // a timer that cannot be cleared must not keep the ending open
+        }
+      }
+      timers.clear();
+      finishEnding(value);
+    };
+
     if (!isValidPid(pid)) {
       // Without a valid pid nothing can be proved about the group. The one exception is a spawn
       // that is confirmed to have failed: no pid and an error whose syscall is the spawn itself
       // (`run.spawnError` alone is no proof -- it is set on every `error` event).
       const err = run.spawnError;
       if ((pid === undefined || pid === null) && err && typeof err.syscall === "string" && err.syscall.startsWith("spawn")) {
-        return { gone: true, signalledGroup: false };
+        finish({ gone: true, signalledGroup: false });
+        return;
       }
       if (typeof child.kill === "function") {
         try {
@@ -431,40 +530,56 @@ export class CodexCliRunner extends AgentRunner {
           // already dead
         }
       }
-      return { gone: false, signalledGroup: false };
+      finish({ gone: false, signalledGroup: false });
+      return;
     }
 
+    /** True when ESRCH proves the group is empty. */
     const probe = () => {
+      if (done) return false;
       try {
         this.killFn(-pid, 0);
-        return false; // something is still in the group (EPERM also means it exists)
       } catch (err) {
         return Boolean(err && err.code === "ESRCH");
       }
+      return false; // something is still in the group (EPERM also means it exists)
     };
+    /** Sends `sig`; true when the signal itself got ESRCH (the group is gone). */
     const signal = (sig) => {
+      if (done) return false;
       try {
         this.killFn(-pid, sig);
-      } catch {
-        // gone, or not ours to signal -- the next probe tells which
+      } catch (err) {
+        return Boolean(err && err.code === "ESRCH");
       }
+      return false;
     };
-    const sleep = (ms) => new Promise((resolve) => this.setTimeoutFn(resolve, ms));
+    const sleep = (ms) =>
+      new Promise((resolve) => {
+        timers.add(this.setTimeoutFn(resolve, ms));
+      });
+    // Measured with performance.now(): a clock that jumps cannot lengthen or shorten a wait.
     const waitGone = async (ms) => {
-      const deadline = Date.now() + ms;
+      const deadline = performance.now() + ms;
       for (;;) {
+        if (done) return false;
         if (probe()) return true;
-        const remaining = deadline - Date.now();
+        const remaining = deadline - performance.now();
         if (remaining <= 0) return false;
         await sleep(Math.min(this.pollMs, remaining));
       }
     };
 
-    if (probe()) return { gone: true, signalledGroup: false };
-    signal("SIGTERM");
-    if (await waitGone(escalationMs)) return { gone: true, signalledGroup: true };
-    signal("SIGKILL");
-    const gone = await waitGone(this.killWaitMs);
-    return { gone, signalledGroup: true };
+    const work = async () => {
+      timers.add(this.setTimeoutFn(() => finish({ gone: false, signalledGroup: true }), escalationMs + this.killWaitMs + Math.max(100, this.pollMs * 4)));
+      if (probe()) return finish({ gone: true, signalledGroup: false });
+      if (signal("SIGTERM")) return finish({ gone: true, signalledGroup: true });
+      if (await waitGone(escalationMs)) return finish({ gone: true, signalledGroup: true });
+      if (done) return undefined;
+      if (signal("SIGKILL")) return finish({ gone: true, signalledGroup: true });
+      const gone = await waitGone(this.killWaitMs);
+      return finish({ gone, signalledGroup: true });
+    };
+    work().catch(() => finish({ gone: false, signalledGroup: true }));
   }
 }

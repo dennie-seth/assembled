@@ -22,7 +22,7 @@
  *    nothing but whitespace around it, or bare JSON, and parses to an object.
  * (The token counter in codexCliRunner.js still adds up several turns; this rule is only here.)
  */
-import { parseStrictJson } from "./codexStrictJson.js";
+import { parseStrictJson, isPlainWholeNumberText } from "./codexStrictJson.js";
 
 const SINGLE_FENCED_BLOCK_RE = /^\s*```(?:json)?[ \t]*\n([\s\S]*?)\n```\s*$/;
 
@@ -112,14 +112,26 @@ export function extractCodexResult(stdout) {
   }
 
   let payload;
+  const rawNumbers = new WeakMap();
   try {
-    payload = parseStrictJson(jsonText);
+    payload = parseStrictJson(jsonText, { rawNumbers });
   } catch (err) {
     if (err && err.duplicateKey) return failure("duplicate-name", "the result holds a name twice in one object");
     return failure("invalid-json", err.message);
   }
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
     return failure("not-an-object", "the result is not a JSON object");
+  }
+
+  // `line` of a finding must be WRITTEN as a plain whole number: `1.0`, `1e3`, `-0` and
+  // `0.99999999999999999999` all decode to a safe whole number. Where the written form is not
+  // plain, the text itself replaces the number, so the schema refuses it (`schema-invalid`).
+  if (Array.isArray(payload.findings)) {
+    for (const finding of payload.findings) {
+      if (finding === null || typeof finding !== "object" || typeof finding.line !== "number") continue;
+      const raw = (rawNumbers.get(finding) || {}).line;
+      if (!isPlainWholeNumberText(raw)) finding.line = String(raw);
+    }
   }
 
   return { kind: "payload", payload };
