@@ -1,38 +1,66 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { EventEmitter } from "node:events";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   runCodexReviewJob,
   reviewRunStateKey,
   claimReviewSlot,
-  releaseOwnedReviewSlot,
+  removeOwnReviewLease,
+  buildReviewPrompt,
+  isEntryPoint,
+  exitCodeForResult,
   REVIEW_SLOT_EXECUTION_ID,
   REVIEW_SLOT_INVOCATION_ID
 } from "../../scripts/runCodexReview.js";
+import { CodexCliRunner } from "../../src/runner/codexCliRunner.js";
 import { reservationLeasePath } from "../../src/runner/launchReservation.js";
+import { createRunLog } from "../../src/runner/runLog.js";
+import { readVerdictEntries } from "../../src/lib/verdictArchive.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
 const SHA = "a".repeat(40);
 const WORKTREE_DIR = "/repo/worktrees/T-0460";
 
-function makeFakeChild({ pid = 4242 } = {}) {
-  const child = new EventEmitter();
-  child.stdout = new EventEmitter();
-  child.stderr = new EventEmitter();
-  child.pid = pid;
-  return child;
+/** A runner double with the new contract: start() returns a run whose `closed` promise settles at close; terminateGroup() reports whether the group is provably empty. */
+function fakeRunner({ exitCode = 0, stdout = "", stderr = "", gone = true, order, run: runOverrides = {}, startImpl } = {}) {
+  const run = {
+    child: { pid: 4242 },
+    stdout,
+    stderr,
+    spawnError: null,
+    timedOut: false,
+    budgetExceeded: false,
+    closeTimedOut: false,
+    closed: Promise.resolve({ exitCode, signal: null }),
+    ...runOverrides
+  };
+  const runner = {
+    start: vi.fn(async (opts) => {
+      if (order) order.push("start");
+      if (startImpl) return startImpl(opts, run);
+      if (stdout && opts.onStdout) opts.onStdout(Buffer.from(stdout));
+      return run;
+    }),
+    terminateGroup: vi.fn(async () => {
+      if (order) order.push("terminate");
+      return { gone };
+    })
+  };
+  return { runner, run };
 }
 
 function baseDeps(overrides = {}) {
+  const { runner } = fakeRunner();
   return {
     taskId: "T-0460",
     worktreeDir: WORKTREE_DIR,
-    codexBin: "/usr/local/bin/codex",
-    codexHome: "/home/dennieseth/.codex",
+    codexBin: "/opt/codex/bin/codex",
+    codexHome: "/opt/codex-home",
     acceptanceCriteriaVersion: "2026-10-21",
     gitHeadFn: vi.fn(() => SHA),
+    randomUUIDFn: vi.fn(() => "11111111-1111-4111-8111-111111111111"),
     createRunLogFn: vi.fn(async ({ taskId }) => ({
       runId: `${taskId}-2026-10-21T18-00-00-000Z`,
       path: "/tmp/fake-run.jsonl",
@@ -44,27 +72,14 @@ function baseDeps(overrides = {}) {
     writeRunStateFn: vi.fn(async () => {}),
     clearRunStateFn: vi.fn(async () => {}),
     claimReviewSlotFn: vi.fn(async () => ({ claimed: true, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID })),
-    releaseReviewSlotFn: vi.fn(async () => {}),
+    removeOwnLeaseFn: vi.fn(async () => {}),
     publishCodexVerdictFn: vi.fn(async () => ({ status: "published", outcome: "PASS" })),
+    createRunner: vi.fn(() => runner),
     writeFileFn: vi.fn(async () => {}),
     mkdirFn: vi.fn(async () => {}),
     now: vi.fn(() => 0),
     ...overrides
   };
-}
-
-async function settle() {
-  await new Promise((resolve) => setTimeout(resolve, 10));
-}
-
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 describe("runCodexReviewJob -- the subject card being mid-run (precondition)", () => {
@@ -73,452 +88,472 @@ describe("runCodexReviewJob -- the subject card being mid-run (precondition)", (
     const subjectState = { pid: 555, updatedAt: "2026-10-21T18:00:00.000Z" };
     const isRunLiveFn = vi.fn(async ({ state }) => state === subjectState);
     const readRunStateFn = vi.fn(async ({ taskId }) => (taskId === "T-0460" ? subjectState : null));
+    const claimReviewSlotFn = vi.fn();
 
-    const result = await runCodexReviewJob(
-      baseDeps({ createRunner, isRunLiveFn, readRunStateFn })
-    );
+    const result = await runCodexReviewJob(baseDeps({ createRunner, isRunLiveFn, readRunStateFn, claimReviewSlotFn }));
 
     expect(result.refused).toBe("subject-mid-run");
     expect(createRunner).not.toHaveBeenCalled();
+    expect(claimReviewSlotFn).not.toHaveBeenCalled();
     expect(result.publishResult.status).toBe("published");
   });
 });
 
-describe("runCodexReviewJob -- duplicate-start refusal, taken ATOMICALLY before any child is spawned (FIX ROUND 2, human comment (b))", () => {
-  it("refuses a second invocation while a review of the same card is already in flight, never constructing a runner, when claimReviewSlotFn refuses", async () => {
+describe("runCodexReviewJob -- one review at a time, no reclaim", () => {
+  it("a refused claim never constructs a runner, writes no runstate, creates no run log, and publishes a BLOCKED naming the lease", async () => {
     const createRunner = vi.fn();
-    const claimReviewSlotFn = vi.fn(async () => ({ claimed: false, reason: "review-already-in-flight", existing: { owner: { pid: 777 } } }));
-    const writeRunStateFn = vi.fn(async () => {});
+    const claimReviewSlotFn = vi.fn(async () => ({
+      claimed: false,
+      reason: "review-lease-present",
+      leasePath: "<board-checkout>/tasks/.runs/.launch-reservations/x.json",
+      message: "a person must check"
+    }));
+    const writeRunStateFn = vi.fn();
+    const createRunLogFn = vi.fn();
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
 
-    const result = await runCodexReviewJob(
-      baseDeps({ createRunner, claimReviewSlotFn, writeRunStateFn })
-    );
+    const result = await runCodexReviewJob(baseDeps({ createRunner, claimReviewSlotFn, writeRunStateFn, createRunLogFn, publishCodexVerdictFn }));
 
-    expect(result.refused).toBe("review-already-in-flight");
+    expect(result.refused).toBe("review-lease-present");
     expect(createRunner).not.toHaveBeenCalled();
-    // The refusal itself never writes a review runstate -- nothing to overwrite the live one with.
     expect(writeRunStateFn).not.toHaveBeenCalled();
+    expect(createRunLogFn).not.toHaveBeenCalled();
+    const call = publishCodexVerdictFn.mock.calls[0][0];
+    expect(call.runResult.reason).toBe("review-lease-present");
+    expect(JSON.stringify(call.runResult.detail)).toContain("x.json");
   });
 
-  it("claims the review job's OWN reservation key (reviewRunStateKey), never the subject's bare taskId -- so a live SUBJECT run and a live REVIEW run are distinguishable", async () => {
+  it("claims the review job's OWN key (never the subject's bare taskId), and the owner carries this job's id", async () => {
     const claimReviewSlotFn = vi.fn(async () => ({ claimed: true, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID }));
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: false }))
-    }));
-
-    const jobPromise = runCodexReviewJob(baseDeps({ claimReviewSlotFn, createRunner }));
-    await settle();
-    child.emit("exit", 0);
-    await jobPromise;
-
-    expect(claimReviewSlotFn).toHaveBeenCalledTimes(1);
-    const claimArgs = claimReviewSlotFn.mock.calls[0][0];
-    expect(claimArgs.cardId).toBe(reviewRunStateKey("T-0460"));
-    expect(claimArgs.cardId).not.toBe("T-0460");
+    await runCodexReviewJob(baseDeps({ claimReviewSlotFn }));
+    const args = claimReviewSlotFn.mock.calls[0][0];
+    expect(args.cardId).toBe(reviewRunStateKey("T-0460"));
+    expect(args.owner.jobId).toBe("11111111-1111-4111-8111-111111111111");
   });
 
-  it("claims the slot BEFORE constructing a runner or calling start() -- the claim is taken first, not the read-then-write check it replaces", async () => {
+  it("order: claim, then run log, then start -- the log is created only once the claim is held", async () => {
     const order = [];
-    const claimReviewSlotFn = vi.fn(async () => {
-      order.push("claim");
-      return { claimed: true, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID };
-    });
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => {
-      order.push("createRunner");
-      return {
-        start: vi.fn(async () => {
-          order.push("start");
-          return { child, spawnError: null, timedOut: false, budgetExceeded: false };
+    const { runner } = fakeRunner({ order });
+    const result = await runCodexReviewJob(
+      baseDeps({
+        createRunner: () => runner,
+        claimReviewSlotFn: vi.fn(async () => {
+          order.push("claim");
+          return { claimed: true, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID };
+        }),
+        createRunLogFn: vi.fn(async ({ taskId }) => {
+          order.push("runlog");
+          return { runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: vi.fn(async () => {}) };
         })
-      };
-    });
-
-    const jobPromise = runCodexReviewJob(baseDeps({ claimReviewSlotFn, createRunner }));
-    await settle();
-    child.emit("exit", 0);
-    await jobPromise;
-
-    expect(order).toEqual(["claim", "createRunner", "start"]);
-  });
-
-  it("releases the claimed slot once the review's own span ends (happy path)", async () => {
-    const releaseReviewSlotFn = vi.fn(async () => {});
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: false }))
-    }));
-
-    const jobPromise = runCodexReviewJob(baseDeps({ releaseReviewSlotFn, createRunner }));
-    await settle();
-    child.emit("exit", 0);
-    await jobPromise;
-
-    expect(releaseReviewSlotFn).toHaveBeenCalledTimes(1);
-    const releaseArgs = releaseReviewSlotFn.mock.calls[0][0];
-    expect(releaseArgs.cardId).toBe(reviewRunStateKey("T-0460"));
-    expect(releaseArgs.executionId).toBe(REVIEW_SLOT_EXECUTION_ID);
-    expect(releaseArgs.invocationId).toBe(REVIEW_SLOT_INVOCATION_ID);
-  });
-
-  it("releases the claimed slot when runner.start() itself throws, rather than stranding the card forever behind an un-released claim", async () => {
-    const releaseReviewSlotFn = vi.fn(async () => {});
-    const startError = new Error("spawn EMFILE");
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => {
-        throw startError;
       })
-    }));
-
-    await expect(runCodexReviewJob(baseDeps({ releaseReviewSlotFn, createRunner }))).rejects.toThrow(startError);
-
-    expect(releaseReviewSlotFn).toHaveBeenCalledTimes(1);
+    );
+    expect(result.jobId).toBe("11111111-1111-4111-8111-111111111111");
+    expect(order.slice(0, 3)).toEqual(["claim", "runlog", "start"]);
   });
 });
 
-describe("claimReviewSlot / releaseOwnedReviewSlot -- launchReservation.js's own atomic lifecycle, not a read-then-write check", () => {
+describe("claimReviewSlot -- one attempt, any existing lease refuses and is never removed", () => {
   let runsDir;
+  const cardId = reviewRunStateKey("T-0460");
 
   beforeEach(async () => {
     runsDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-slot-test-"));
   });
-
   afterEach(async () => {
     await rmTemp(runsDir);
   });
 
-  it("two simultaneous claims for the same cardId: exactly one wins, the other is refused as already in flight", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const [first, second] = await Promise.all([
+  function leaseFile() {
+    return reservationLeasePath(runsDir, { cardId, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID });
+  }
+
+  it("claims a free slot, writing a lease that names this job", async () => {
+    const claim = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-a" } });
+    expect(claim.claimed).toBe(true);
+    expect(JSON.parse(await fs.readFile(leaseFile(), "utf8")).owner.jobId).toBe("job-a");
+  });
+
+  it.each([
+    ["a live owner", JSON.stringify({ owner: { pid: process.pid, jobId: "other" }, released: false })],
+    ["a dead owner", JSON.stringify({ owner: { pid: 999999, jobId: "other" }, released: false })],
+    ["a released lease", JSON.stringify({ owner: { pid: 999999, jobId: "other" }, released: true })],
+    ["an unreadable lease", "{not json"],
+    ["a lease with no owner", JSON.stringify({ released: false })]
+  ])("%s: answers claimed:false, names the file, and leaves it byte-for-byte in place", async (_label, content) => {
+    await fs.mkdir(path.dirname(leaseFile()), { recursive: true });
+    await fs.writeFile(leaseFile(), content, "utf8");
+    const unlinkFn = vi.fn();
+
+    const claim = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-b" }, unlinkFn });
+
+    expect(claim.claimed).toBe(false);
+    expect(claim.reason).toBe("review-lease-present");
+    expect(claim.leasePath).toBe(leaseFile());
+    expect(claim.message).toContain(leaseFile());
+    expect(unlinkFn).not.toHaveBeenCalled();
+    expect(await fs.readFile(leaseFile(), "utf8")).toBe(content);
+  });
+
+  it("two simultaneous claims: exactly one wins", async () => {
+    const [a, b] = await Promise.all([
       claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-a" } }),
       claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-b" } })
     ]);
-
-    const claimedCount = [first, second].filter((r) => r.claimed).length;
-    expect(claimedCount).toBe(1);
-    const refused = [first, second].find((r) => !r.claimed);
-    expect(refused.reason).toBe("review-already-in-flight");
+    expect([a, b].filter((r) => r.claimed)).toHaveLength(1);
   });
 
-  it("a prior review's RELEASED lease does not block a later review of the same card", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const owner1 = { pid: process.pid, jobId: "job-a" };
-    const first = await claimReviewSlot({ runsDir, cardId, owner: owner1 });
-    expect(first.claimed).toBe(true);
-    await releaseOwnedReviewSlot({ runsDir, cardId, executionId: first.executionId, invocationId: first.invocationId, owner: owner1, outcome: { status: "completed" } });
-
-    const owner2 = { pid: process.pid, jobId: "job-b" };
-    const second = await claimReviewSlot({ runsDir, cardId, owner: owner2 });
-    expect(second.claimed).toBe(true);
-  });
-
-  it("a claim recorded under a pid that is no longer alive is reclaimable (process-crash recovery, not merely a clean release)", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const deadOwner = { pid: 999999, jobId: "job-dead" };
-    const first = await claimReviewSlot({ runsDir, cardId, owner: deadOwner });
-    expect(first.claimed).toBe(true);
-
-    const second = await claimReviewSlot({
-      runsDir,
-      cardId,
-      owner: { pid: process.pid, jobId: "job-recovering" },
-      isPidAliveFn: (pid) => pid !== 999999
+  it("a non-duplicate error from the reservation is thrown, not turned into a refusal", async () => {
+    const reserveLaunchSlotFn = vi.fn(async () => {
+      throw new Error("disk exploded");
     });
-    expect(second.claimed).toBe(true);
+    await expect(claimReviewSlot({ runsDir, cardId, owner: { pid: 1, jobId: "j" }, reserveLaunchSlotFn })).rejects.toThrow("disk exploded");
+    expect(reserveLaunchSlotFn).toHaveBeenCalledTimes(1);
   });
 
-  it("a claim recorded under a pid that IS still alive is not reclaimable -- a genuinely concurrent review is refused, not raced", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const liveOwner = { pid: 123456, jobId: "job-live" };
-    const first = await claimReviewSlot({ runsDir, cardId, owner: liveOwner, isPidAliveFn: () => true });
-    expect(first.claimed).toBe(true);
-
-    const second = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-b" }, isPidAliveFn: (pid) => pid === 123456 });
-    expect(second.claimed).toBe(false);
-    expect(second.reason).toBe("review-already-in-flight");
+  it("removeOwnReviewLease deletes the lease only when it still names this job's jobId", async () => {
+    await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-a" } });
+    expect(await removeOwnReviewLease({ runsDir, cardId, jobId: "somebody-else" })).toBe(false);
+    expect(await fs.readFile(leaseFile(), "utf8")).toContain("job-a");
+    expect(await removeOwnReviewLease({ runsDir, cardId, jobId: "job-a" })).toBe(true);
+    await expect(fs.readFile(leaseFile(), "utf8")).rejects.toThrow();
   });
 
-  it("releaseOwnedReviewSlot only releases a claim THIS owner (pid) actually holds -- a claim recorded under a different pid is left untouched and survives", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const foreignOwner = { pid: 555555, jobId: "foreign-job" };
-    const claim = await claimReviewSlot({ runsDir, cardId, owner: foreignOwner, isPidAliveFn: () => true });
-    expect(claim.claimed).toBe(true);
-
-    const result = await releaseOwnedReviewSlot({
-      runsDir,
-      cardId,
-      executionId: claim.executionId,
-      invocationId: claim.invocationId,
-      owner: { pid: process.pid }, // a DIFFERENT pid than the one that actually holds the claim
-      outcome: { status: "completed" }
-    });
-
-    expect(result).toBeNull();
-
-    const leasePath = reservationLeasePath(runsDir, { cardId, executionId: claim.executionId, invocationId: claim.invocationId });
-    const lease = JSON.parse(await fs.readFile(leasePath, "utf8"));
-    expect(lease.released).toBe(false);
-    expect(lease.owner.pid).toBe(555555);
-  });
-
-  // FIX ROUND 3 (Dennie, human comment (a), P1): reproduces the exact interleave Codex's
-  // probes.mjs found -- A and B both read the SAME already-used, already-RELEASED lease (the
-  // ordinary resting state after any completed review, not an exotic crash state). A judges it
-  // stale, unlinks it, and reserves a fresh LIVE lease. B, still holding its earlier observation,
-  // must not then remove A's live replacement just because the filename is unchanged.
-  it("a removal decided from a stale read must not delete a DIFFERENT, live generation reclaimed in the meantime -- exactly one of two callers ends up holding the slot", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const ownerPrior = { pid: process.pid, jobId: "job-prior" };
-    const prior = await claimReviewSlot({ runsDir, cardId, owner: ownerPrior });
-    await releaseOwnedReviewSlot({
-      runsDir,
-      cardId,
-      executionId: prior.executionId,
-      invocationId: prior.invocationId,
-      owner: ownerPrior,
-      outcome: { status: "completed" }
-    });
-
-    const leasePath = reservationLeasePath(runsDir, { cardId, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID });
-
-    // B reads the released lease -- captured eagerly via the real fs call -- then is suspended
-    // before it gets to act on that observation, exactly like a process pre-empted between its
-    // read and its destructive unlink. The value returned once released is provably the STALE
-    // one, not a fresh re-read made after resuming.
-    const bCaptured = deferred();
-    const bGate = deferred();
-    let bReadCalls = 0;
-    const bReadFileFn = async (p) => {
-      if (p === leasePath && bReadCalls === 0) {
-        bReadCalls += 1;
-        const content = await fs.readFile(p, "utf8");
-        bCaptured.resolve();
-        await bGate.promise;
-        return content;
-      }
-      return fs.readFile(p, "utf8");
-    };
-
-    const bPromise = claimReviewSlot({
-      runsDir,
-      cardId,
-      owner: { pid: process.pid, jobId: "job-b" },
-      readFileFn: bReadFileFn
-    });
-    await bCaptured.promise;
-
-    // A now fully reclaims the slot while B is suspended: A's own read sees the SAME released
-    // lease (B only read it, never removed it), decides stale, and reclaims a brand-new live one.
-    const aResult = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-a" } });
-    expect(aResult.claimed).toBe(true);
-
-    bGate.resolve();
-    const bResult = await bPromise;
-
-    expect(bResult.claimed).toBe(false);
-    const lease = JSON.parse(await fs.readFile(leasePath, "utf8"));
-    expect(lease.owner.jobId).toBe("job-a");
-    expect(lease.released).toBe(false);
-  });
-
-  // Edge case: a lease removed by a third party in the exact window between the staleness
-  // decision and the re-verification read must resolve to a retry, never an exception escaping
-  // the claim path.
-  it("a lease removed by a third party between the stale decision and the re-verification read results in a clean retry, not a thrown error", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const ownerPrior = { pid: process.pid, jobId: "job-prior" };
-    const prior = await claimReviewSlot({ runsDir, cardId, owner: ownerPrior });
-    await releaseOwnedReviewSlot({
-      runsDir,
-      cardId,
-      executionId: prior.executionId,
-      invocationId: prior.invocationId,
-      owner: ownerPrior,
-      outcome: { status: "completed" }
-    });
-
-    const leasePath = reservationLeasePath(runsDir, { cardId, executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID });
-    let readCalls = 0;
-    const readFileFn = async (p) => {
-      readCalls += 1;
-      if (p === leasePath && readCalls === 2) {
-        // The third party: removes the lease entirely right as the caller is about to
-        // re-verify it, simulating a concurrent recoverer that already won the slot and moved
-        // on (e.g. released it again) before this caller's re-check lands.
-        await fs.unlink(leasePath).catch(() => {});
-      }
-      return fs.readFile(p, "utf8");
-    };
-
-    const result = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-b" }, readFileFn });
-
-    // The lease was removed out from under it by the time of the re-check -- this caller must
-    // never throw, and its retry finds the slot genuinely free to claim.
-    expect(result.claimed).toBe(true);
-  });
-
-  // Edge case: a lease file with a malformed/absent owner record must never be read as a live
-  // claim -- it is reclaimable, the same as any other stale lease.
-  it("a lease with a malformed/absent owner record is treated as unclaimable (reclaimable), not as a live claim", async () => {
-    const cardId = reviewRunStateKey("T-0460");
-    const executionId = REVIEW_SLOT_EXECUTION_ID;
-    const invocationId = REVIEW_SLOT_INVOCATION_ID;
-    const leasePath = reservationLeasePath(runsDir, { cardId, executionId, invocationId });
-    await fs.mkdir(path.dirname(leasePath), { recursive: true });
-    // No `owner` field at all -- the shape a corrupted or hand-edited lease file could have.
-    await fs.writeFile(leasePath, JSON.stringify({ cardId, executionId, invocationId, released: false }), "utf8");
-
-    const result = await claimReviewSlot({ runsDir, cardId, owner: { pid: process.pid, jobId: "job-new" } });
-
-    expect(result.claimed).toBe(true);
+  it("removeOwnReviewLease never calls releaseReservation for this slot and tolerates a missing lease", async () => {
+    expect(await removeOwnReviewLease({ runsDir, cardId, jobId: "job-a" })).toBe(false);
+    const source = await fs.readFile(new URL("../../scripts/runCodexReview.js", import.meta.url), "utf8");
+    expect(source).not.toMatch(/releaseReservation\s*[(,]/);
   });
 });
 
-describe("runCodexReviewJob -- real concurrency: two simultaneous starts for the same card", () => {
-  let worktreeDir;
-
-  beforeEach(async () => {
-    worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-concurrency-test-"));
+describe("runCodexReviewJob -- always cleans up, but only once the process group is provably empty", () => {
+  it("happy path: the group is ended BEFORE the verdict is published, then runstate is cleared, own lease removed and the log closed", async () => {
+    const order = [];
+    const { runner } = fakeRunner({ order, stdout: "" });
+    const closeSpy = vi.fn(async () => {
+      order.push("log-close");
+    });
+    const result = await runCodexReviewJob(
+      baseDeps({
+        createRunner: () => runner,
+        createRunLogFn: vi.fn(async ({ taskId }) => ({ runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: closeSpy })),
+        publishCodexVerdictFn: vi.fn(async () => {
+          order.push("publish");
+          return { status: "published", outcome: "PASS" };
+        }),
+        clearRunStateFn: vi.fn(async () => {
+          order.push("clear-runstate");
+        }),
+        removeOwnLeaseFn: vi.fn(async () => {
+          order.push("remove-lease");
+        })
+      })
+    );
+    expect(result.publishResult.status).toBe("published");
+    expect(order.indexOf("terminate")).toBeLessThan(order.indexOf("publish"));
+    expect(order.indexOf("publish")).toBeLessThan(order.indexOf("clear-runstate"));
+    expect(order).toContain("remove-lease");
+    expect(order).toContain("log-close");
   });
 
+  it("writes its OWN runstate key and clears only that key", async () => {
+    const writeRunStateFn = vi.fn(async () => {});
+    const clearRunStateFn = vi.fn(async () => {});
+    await runCodexReviewJob(baseDeps({ writeRunStateFn, clearRunStateFn }));
+    expect(writeRunStateFn.mock.calls[0][0].taskId).toBe(reviewRunStateKey("T-0460"));
+    expect(clearRunStateFn.mock.calls[0][0].taskId).toBe(reviewRunStateKey("T-0460"));
+  });
+
+  it("the lease is removed with this job's own id", async () => {
+    const removeOwnLeaseFn = vi.fn(async () => {});
+    await runCodexReviewJob(baseDeps({ removeOwnLeaseFn }));
+    expect(removeOwnLeaseFn).toHaveBeenCalledTimes(1);
+    expect(removeOwnLeaseFn.mock.calls[0][0].jobId).toBe("11111111-1111-4111-8111-111111111111");
+    expect(removeOwnLeaseFn.mock.calls[0][0].cardId).toBe(reviewRunStateKey("T-0460"));
+  });
+
+  it("when the group cannot be confirmed gone: lease and runstate stay, BLOCKED is published with that reason, never PASS -- even for a valid PASS payload", async () => {
+    const payload = {
+      job: { jobId: "11111111-1111-4111-8111-111111111111", ticketId: "T-0460", sprintId: "spike" },
+      reviewedSha: SHA,
+      acceptanceCriteriaVersion: "2026-10-21",
+      outcome: "PASS",
+      findings: [],
+      checksPerformed: [],
+      limitations: []
+    };
+    const stdout = `${JSON.stringify({ type: "item.completed", item: { id: "i", type: "agent_message", text: JSON.stringify(payload) } })}\n`;
+    const { runner } = fakeRunner({ stdout, gone: false });
+    const clearRunStateFn = vi.fn();
+    const removeOwnLeaseFn = vi.fn();
+    const closeSpy = vi.fn(async () => {});
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+
+    const result = await runCodexReviewJob(
+      baseDeps({
+        createRunner: () => runner,
+        clearRunStateFn,
+        removeOwnLeaseFn,
+        publishCodexVerdictFn,
+        createRunLogFn: vi.fn(async ({ taskId }) => ({ runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: closeSpy }))
+      })
+    );
+
+    expect(clearRunStateFn).not.toHaveBeenCalled();
+    expect(removeOwnLeaseFn).not.toHaveBeenCalled();
+    expect(closeSpy).toHaveBeenCalled();
+    const call = publishCodexVerdictFn.mock.calls[0][0];
+    expect(call.runResult.kind).toBe("process-failure");
+    expect(call.runResult.reason).toBe("process-group-not-confirmed-gone");
+    expect(result.processGroupGone).toBe(false);
+    expect(exitCodeForResult(result)).not.toBe(0);
+  });
+
+  it("with the REAL lease: a group that could not be confirmed gone leaves the lease, and the next start is refused", async () => {
+    const worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-stuck-test-"));
+    try {
+      const { runner } = fakeRunner({ gone: false });
+      const deps = baseDeps({
+        worktreeDir,
+        createRunner: () => runner,
+        claimReviewSlotFn: claimReviewSlot,
+        removeOwnLeaseFn: removeOwnReviewLease,
+        createRunLogFn: createRunLog,
+        clearRunStateFn: undefined,
+        writeRunStateFn: undefined,
+        publishCodexVerdictFn: vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }))
+      });
+      delete deps.clearRunStateFn;
+      delete deps.writeRunStateFn;
+      delete deps.randomUUIDFn;
+      const first = await runCodexReviewJob(deps);
+      expect(first.processGroupGone).toBe(false);
+      const second = await runCodexReviewJob({ ...deps, createRunner: vi.fn() });
+      expect(second.refused).toBe("review-lease-present");
+      expect(second.jobId).not.toBe(first.jobId);
+    } finally {
+      await rmTemp(worktreeDir);
+    }
+  });
+
+  it("start() throwing: lease removed, runstate cleared, log closed, error rethrown", async () => {
+    const removeOwnLeaseFn = vi.fn(async () => {});
+    const clearRunStateFn = vi.fn(async () => {});
+    const closeSpy = vi.fn(async () => {});
+    const startError = new Error("spawn EMFILE");
+    const createRunner = () => ({
+      start: vi.fn(async () => {
+        throw startError;
+      }),
+      terminateGroup: vi.fn(async () => ({ gone: true }))
+    });
+    await expect(
+      runCodexReviewJob(
+        baseDeps({
+          createRunner,
+          removeOwnLeaseFn,
+          clearRunStateFn,
+          createRunLogFn: vi.fn(async ({ taskId }) => ({ runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: closeSpy }))
+        })
+      )
+    ).rejects.toThrow(startError);
+    expect(removeOwnLeaseFn).toHaveBeenCalledTimes(1);
+    expect(clearRunStateFn).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("the publisher throwing still ends the group, cleans up and closes the log", async () => {
+    const { runner } = fakeRunner();
+    const removeOwnLeaseFn = vi.fn(async () => {});
+    const closeSpy = vi.fn(async () => {});
+    await expect(
+      runCodexReviewJob(
+        baseDeps({
+          createRunner: () => runner,
+          removeOwnLeaseFn,
+          publishCodexVerdictFn: vi.fn(async () => {
+            throw new Error("publish exploded");
+          }),
+          createRunLogFn: vi.fn(async ({ taskId }) => ({ runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: closeSpy }))
+        })
+      )
+    ).rejects.toThrow("publish exploded");
+    expect(removeOwnLeaseFn).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("a thrown run (waiting on close rejects) still runs the one clean-up function", async () => {
+    const { runner } = fakeRunner({ run: { closed: Promise.reject(new Error("closed rejected")) } });
+    runner.terminateGroup.mockClear();
+    await expect(runCodexReviewJob(baseDeps({ createRunner: () => runner }))).rejects.toThrow("closed rejected");
+    expect(runner.terminateGroup).toHaveBeenCalled();
+  });
+});
+
+describe("runCodexReviewJob -- how a run ends", () => {
+  it("a start that reports spawn-error later settles BLOCKED/spawn-error and the job result is a non-zero exit", async () => {
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+    const result = await runCodexReviewJob(
+      baseDeps({
+        createRunner: (opts) => new CodexCliRunner({ ...opts, command: "/nonexistent-dir/definitely-not-codex" }),
+        publishCodexVerdictFn,
+        worktreeDir: process.cwd()
+      })
+    );
+    const call = publishCodexVerdictFn.mock.calls[0][0];
+    expect(call.runResult.reason).toBe("spawn-error");
+    expect(exitCodeForResult(result)).not.toBe(0);
+  });
+
+  it("close never following exit surfaces as BLOCKED/close-timeout", async () => {
+    const { runner } = fakeRunner({ run: { closeTimedOut: true, closed: Promise.resolve({ exitCode: 0, signal: null, closeTimedOut: true }) } });
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+    await runCodexReviewJob(baseDeps({ createRunner: () => runner, publishCodexVerdictFn }));
+    expect(publishCodexVerdictFn.mock.calls[0][0].runResult.reason).toBe("close-timeout");
+  });
+
+  it("a budget kill surfaces as BLOCKED/budget-exceeded", async () => {
+    const { runner } = fakeRunner({ exitCode: null, run: { budgetExceeded: true } });
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+    const result = await runCodexReviewJob(baseDeps({ createRunner: () => runner, publishCodexVerdictFn }));
+    expect(result.budgetExceeded).toBe(true);
+    expect(publishCodexVerdictFn.mock.calls[0][0].runResult.reason).toBe("budget-exceeded");
+  });
+
+  it("a timeout surfaces as BLOCKED/timeout", async () => {
+    const { runner } = fakeRunner({ exitCode: null, run: { timedOut: true } });
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+    await runCodexReviewJob(baseDeps({ createRunner: () => runner, publishCodexVerdictFn }));
+    expect(publishCodexVerdictFn.mock.calls[0][0].runResult.reason).toBe("timeout");
+  });
+
+  it("a non-zero exit surfaces as BLOCKED/non-zero-exit", async () => {
+    const { runner } = fakeRunner({ exitCode: 3, stderr: "bad" });
+    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+    await runCodexReviewJob(baseDeps({ createRunner: () => runner, publishCodexVerdictFn }));
+    expect(publishCodexVerdictFn.mock.calls[0][0].runResult.reason).toBe("non-zero-exit");
+  });
+
+  it("streams NDJSON events into the run log as they arrive", async () => {
+    const appended = [];
+    const stdout = `${JSON.stringify({ type: "thread.started", thread_id: "t1" })}\n`;
+    const { runner } = fakeRunner({ stdout });
+    await runCodexReviewJob(
+      baseDeps({
+        createRunner: () => runner,
+        createRunLogFn: vi.fn(async ({ taskId }) => ({
+          runId: `${taskId}-x`,
+          path: "/tmp/x",
+          append: vi.fn(async (e) => {
+            appended.push(e);
+          }),
+          close: vi.fn(async () => {})
+        }))
+      })
+    );
+    expect(appended).toEqual([{ type: "thread.started", thread_id: "t1" }]);
+  });
+
+  it("start() is handed an onStdout callback (listeners are attached by the runner itself, not after an await)", async () => {
+    const { runner } = fakeRunner();
+    await runCodexReviewJob(baseDeps({ createRunner: () => runner }));
+    expect(typeof runner.start.mock.calls[0][0].onStdout).toBe("function");
+  });
+});
+
+describe("runCodexReviewJob -- unique job ids", () => {
+  let worktreeDir;
+  beforeEach(async () => {
+    worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-ids-test-"));
+  });
   afterEach(async () => {
     await rmTemp(worktreeDir);
   });
 
-  it("exactly one child is spawned; the other refuses with a stated reason, using the REAL launchReservation.js atomic claim (not a mock)", async () => {
-    const children = [];
-    const createRunner = vi.fn(() => {
-      const child = makeFakeChild({ pid: 4000 + children.length });
-      children.push(child);
-      return {
-        start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: false }))
-      };
-    });
-
-    const deps = baseDeps({
+  it("with a frozen clock, two simultaneous starts get different job ids, exactly one child is spawned, and the refused one does not hide the other's verdict", async () => {
+    const frozen = new Date("2026-12-31T10:00:00.000Z");
+    const createRunner = vi.fn(() => fakeRunner().runner);
+    const deps = {
+      taskId: "T-0460",
       worktreeDir,
+      codexBin: "/opt/codex/bin/codex",
+      codexHome: "/opt/codex-home",
+      acceptanceCriteriaVersion: "2026-10-21",
+      gitHeadFn: () => SHA,
+      createRunLogFn: ({ runsDir, taskId }) => createRunLog({ runsDir, taskId, now: () => frozen }),
       createRunner,
-      // Real claim/release lifecycle -- deliberately NOT overridden with the mocked defaults, so
-      // the two calls below race on the genuine atomic `link()` in launchReservation.js. Exactly
-      // one wins regardless of scheduling, so this test does not depend on any fixed timing
-      // window between the two `runCodexReviewJob` calls below.
-      claimReviewSlotFn: claimReviewSlot,
-      releaseReviewSlotFn: releaseOwnedReviewSlot
-    });
+      now: () => frozen.getTime()
+    };
+    const [a, b] = await Promise.all([runCodexReviewJob(deps), runCodexReviewJob(deps)]);
 
-    const jobPromiseA = runCodexReviewJob(deps);
-    const jobPromiseB = runCodexReviewJob(deps);
-
-    // Poll for the winner's child to exist rather than a fixed-delay settle() -- under heavy
-    // parallel-suite load the real fs-backed claim can legitimately take longer than any small
-    // fixed delay, and a hardcoded wait would either emit "exit" too early (nothing created yet)
-    // or needlessly slow every run down to cover a worst case.
-    const deadline = Date.now() + 5000;
-    while (children.length === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    for (const child of children) child.emit("exit", 0);
-
-    const [resultA, resultB] = await Promise.all([jobPromiseA, jobPromiseB]);
-
+    expect(a.jobId).not.toBe(b.jobId);
     expect(createRunner).toHaveBeenCalledTimes(1);
-    const refused = [resultA, resultB].find((r) => r.refused);
-    const started = [resultA, resultB].find((r) => !r.refused);
-    expect(refused.refused).toBe("review-already-in-flight");
-    expect(started).toBeDefined();
+    const refused = [a, b].find((r) => r.refused);
+    expect(refused.refused).toBe("review-lease-present");
+    const entries = await readVerdictEntries(path.join(worktreeDir, "tasks"), "T-0460");
+    expect(entries).toHaveLength(2);
+    expect(new Set(entries.map((e) => e.deliveryId))).toEqual(new Set([a.jobId, b.jobId]));
+  });
+
+  it("two sequential starts under the same frozen clock never share a run log", async () => {
+    const frozen = new Date("2026-12-31T10:00:00.000Z");
+    const paths = [];
+    const deps = {
+      taskId: "T-0460",
+      worktreeDir,
+      codexBin: "/opt/codex/bin/codex",
+      codexHome: "/opt/codex-home",
+      acceptanceCriteriaVersion: "2026-10-21",
+      gitHeadFn: () => SHA,
+      createRunLogFn: async ({ runsDir, taskId }) => {
+        const log = await createRunLog({ runsDir, taskId, now: () => frozen });
+        paths.push(log.path);
+        return log;
+      },
+      createRunner: () => fakeRunner().runner,
+      now: () => frozen.getTime()
+    };
+    await runCodexReviewJob(deps);
+    await runCodexReviewJob(deps);
+    expect(paths).toHaveLength(2);
+    expect(paths[0]).not.toBe(paths[1]);
   });
 });
 
-describe("runCodexReviewJob -- the governed lifecycle it now makes", () => {
-  it("writes this review job's OWN runstate (never the subject's bare taskId), then clears only that key when done", async () => {
-    const writeRunStateFn = vi.fn(async () => {});
-    const clearRunStateFn = vi.fn(async () => {});
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: false }))
-    }));
+describe("review prompt", () => {
+  const prompt = buildReviewPrompt({ taskId: "T-0460", reviewedSha: SHA, acceptanceCriteriaVersion: "v", sprintId: "spike", jobId: "j" });
 
-    const jobPromise = runCodexReviewJob(baseDeps({ writeRunStateFn, clearRunStateFn, createRunner }));
-    await settle();
-    child.emit("exit", 0);
-    await jobPromise;
-
-    expect(writeRunStateFn).toHaveBeenCalledTimes(1);
-    expect(writeRunStateFn.mock.calls[0][0].taskId).toBe(reviewRunStateKey("T-0460"));
-    expect(clearRunStateFn).toHaveBeenCalledTimes(1);
-    expect(clearRunStateFn.mock.calls[0][0].taskId).toBe(reviewRunStateKey("T-0460"));
+  it("does not ask the read-only reviewer to run the tests", () => {
+    expect(prompt).not.toMatch(/npx vitest/);
+    expect(prompt).not.toMatch(/run `?npx/);
   });
 
-  it("streams NDJSON events into the run log durably as they arrive, not only after the child exits", async () => {
-    const appended = [];
-    const createRunLogFn = vi.fn(async ({ taskId }) => ({
-      runId: `${taskId}-2026-10-21T18-00-00-000Z`,
-      path: "/tmp/fake-run.jsonl",
-      append: vi.fn(async (event) => {
-        appended.push(event);
-      }),
-      close: vi.fn(async () => {})
-    }));
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: false }))
-    }));
-    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "PASS" }));
+  it("says tests cannot run in the read-only sandbox, are checked elsewhere, and must be listed under limitations", () => {
+    expect(prompt).toMatch(/cannot run/i);
+    expect(prompt).toMatch(/checked elsewhere/i);
+    expect(prompt).toMatch(/limitations/);
+  });
+});
 
-    const jobPromise = runCodexReviewJob(baseDeps({ createRunLogFn, createRunner, publishCodexVerdictFn }));
-    await settle();
-
-    // Emitted BEFORE the exit event -- proves the append happens as data streams, not in a
-    // post-hoc loop over the fully-buffered stdout after the child has already exited.
-    child.stdout.emit("data", Buffer.from(`${JSON.stringify({ type: "thread.started", thread_id: "t1" })}\n`));
-    await settle();
-    expect(appended).toEqual([{ type: "thread.started", thread_id: "t1" }]);
-
-    child.stdout.emit(
-      "data",
-      Buffer.from(`${JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: JSON.stringify({ job: { jobId: "x", ticketId: "T-0460", sprintId: "spike" }, reviewedSha: SHA, acceptanceCriteriaVersion: "2026-10-21", outcome: "PASS", findings: [], checksPerformed: [], limitations: [] }) } })}\n`
-      )
-    );
-    child.emit("exit", 0);
-
-    const result = await jobPromise;
-    expect(appended.length).toBe(2);
-    expect(result.exitCode).toBe(0);
-    expect(publishCodexVerdictFn).toHaveBeenCalledTimes(1);
+describe("entry point detection", () => {
+  it("matches via pathToFileURL, including a path with a space", () => {
+    const file = "/tmp/some dir/runCodexReview.js";
+    expect(isEntryPoint(pathToFileURL(file).href, file)).toBe(true);
   });
 
-  it("inspects run.budgetExceeded -- a budget kill surfaces as BLOCKED/budget-exceeded, not a generic non-zero exit", async () => {
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: false, budgetExceeded: true }))
-    }));
-    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
-
-    const jobPromise = runCodexReviewJob(baseDeps({ createRunner, publishCodexVerdictFn }));
-    await settle();
-    child.emit("exit", null);
-
-    const result = await jobPromise;
-    expect(result.budgetExceeded).toBe(true);
-    expect(publishCodexVerdictFn).toHaveBeenCalledTimes(1);
-    const call = publishCodexVerdictFn.mock.calls[0][0];
-    expect(call.runResult).toEqual({ kind: "process-failure", reason: "budget-exceeded", detail: { maxTotalTokens: expect.any(Number) } });
+  it("is false for a different file and for a missing argv[1]", () => {
+    expect(isEntryPoint(pathToFileURL("/a/b.js").href, "/a/c.js")).toBe(false);
+    expect(isEntryPoint(pathToFileURL("/a/b.js").href, undefined)).toBe(false);
+    expect(isEntryPoint(pathToFileURL("/a/b.js").href, "")).toBe(false);
   });
+});
 
-  it("a timeout surfaces as BLOCKED/timeout", async () => {
-    const child = makeFakeChild();
-    const createRunner = vi.fn(() => ({
-      start: vi.fn(async () => ({ child, spawnError: null, timedOut: true, budgetExceeded: false }))
-    }));
-    const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
-
-    const jobPromise = runCodexReviewJob(baseDeps({ createRunner, publishCodexVerdictFn }));
-    await settle();
-    child.emit("exit", null);
-
-    await jobPromise;
-    const [call] = publishCodexVerdictFn.mock.calls[0];
-    expect(call.runResult.reason).toBe("timeout");
+describe("exitCodeForResult", () => {
+  it("is zero only for a published non-BLOCKED verdict", () => {
+    expect(exitCodeForResult({ publishResult: { status: "published", outcome: "PASS" } })).toBe(0);
+    expect(exitCodeForResult({ publishResult: { status: "superseded", outcome: "PASS" } })).toBe(0);
+    expect(exitCodeForResult({ publishResult: { status: "published", outcome: "BLOCKED" } })).not.toBe(0);
+    expect(exitCodeForResult({ publishResult: { status: "needs-person" } })).not.toBe(0);
+    expect(exitCodeForResult({ refused: "review-lease-present", publishResult: { status: "published", outcome: "BLOCKED" } })).not.toBe(0);
+    expect(exitCodeForResult({ publishResult: { status: "rejected" } })).not.toBe(0);
   });
 });
