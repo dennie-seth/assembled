@@ -2,7 +2,6 @@ import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { readVerdictEntries as defaultReadVerdictEntries, appendVerdictEntry as defaultAppendVerdictEntry, verdictArchiveDir } from "../lib/verdictArchive.js";
 import { validateCodexVerdictPayload } from "./codexVerdictSchema.js";
-import { isPidAlive as defaultIsPidAlive } from "./runState.js";
 
 /**
  * T-0460: the deterministic publisher. Ordinary code, not the model -- the model's own output
@@ -12,7 +11,7 @@ import { isPidAlive as defaultIsPidAlive } from "./runState.js";
  * value is a verdict-archive entry, never a merge flag, a status transition, or a protected-flag
  * change -- see this file's own "ordinary, deterministic code" test for what that rules out.
  *
- * Reuses `verdictArchive.js` (the board's existing exactly-once-per-card append machinery, see
+ * Reuses `verdictArchive.js` (the board's existing per-card append machinery, see
  * `tools/board/src/lib/verdictArchive.js` -- the same file `runOrchestrator.js`'s
  * `_handlePass`/`_handleFailValidation` already call) rather than inventing a second verdict
  * store: that is "reuses the board's existing machinery" for T-0460's own acceptance criterion.
@@ -24,27 +23,40 @@ function defaultNow() {
   return new Date().toISOString();
 }
 
+/**
+ * Every line that comes from the model or from process output starts with `> `, so none of it can
+ * start a line with `## Validation: FAIL (...)` and be read by selfImprovementTrigger.js as a real
+ * validation note. Lines are split on every terminator a JS regex treats as a line break (LF, CR,
+ * CRLF, U+2028, U+2029), and the prefix is applied after each of them.
+ */
+function quoteLines(text) {
+  return String(text)
+    .split(/\r\n|\r|\n|\u2028|\u2029/)
+    .map((line) => `> ${line}`)
+    .join("\n");
+}
+
 function renderText({ reason, detail, payload }) {
   const lines = [];
   if (reason) {
-    lines.push(`Reason: ${reason}`);
+    lines.push(quoteLines(`Reason: ${reason}`));
   }
   if (detail !== undefined) {
-    lines.push(`Detail: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
+    lines.push(quoteLines(`Detail: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`));
   }
   if (payload) {
-    lines.push(`Acceptance criteria version: ${payload.acceptanceCriteriaVersion}`);
-    lines.push(`Checks performed: ${payload.checksPerformed.join(", ") || "(none)"}`);
+    lines.push(quoteLines(`Acceptance criteria version: ${payload.acceptanceCriteriaVersion}`));
+    lines.push(quoteLines(`Checks performed: ${payload.checksPerformed.join(", ") || "(none)"}`));
     if (payload.findings.length > 0) {
       lines.push("Findings:");
       for (const finding of payload.findings) {
-        lines.push(`- ${finding.file}:${finding.line} -- ${finding.evidence}`);
+        lines.push(quoteLines(`- ${finding.file}:${finding.line} -- ${finding.evidence}`));
       }
     } else {
       lines.push("Findings: none");
     }
     if (payload.limitations.length > 0) {
-      lines.push(`Limitations: ${payload.limitations.join("; ")}`);
+      lines.push(quoteLines(`Limitations: ${payload.limitations.join("; ")}`));
     }
   }
   return lines.join("\n");
@@ -92,167 +104,92 @@ async function overwriteMarkerAtomic(markerPath, content, { writeFileFn, mkdirFn
 }
 
 /**
- * Reads the marker's raw (unparsed) content -- the exact bytes the stale-reclaim recovery path
- * below re-verifies immediately before its destructive unlink (FIX ROUND 3, human comment (b)).
- * Returning the raw string, not the parsed object, is what lets the caller compare two reads for
- * byte-for-byte identity later without caring which fields happen to differ.
+ * Creates the one marker for `(taskId, deliveryId)` and, if this process created it, appends the
+ * entry. There is no reclaim: this function never removes or rewrites a marker it did not create
+ * itself, and it does not promise exactly-once delivery -- it promises at most one entry per
+ * delivery id from this code path, and asks a person when it cannot tell what a marker means.
+ *
+ *  - A completed marker, or an archive entry carrying this delivery id: `duplicate`.
+ *  - Any other existing marker (a crash, a failed append, another process still working):
+ *    `needs-person`, with the marker's path; nothing is appended and the marker stays.
+ *  - Reading the archive failed BEFORE the append: only the creator removes its own marker, then
+ *    passes the error on so a second try can work.
+ *  - Once the append has begun the marker stays on every failure: it is unknown whether the entry
+ *    arrived, so the next try finds the entry (duplicate) or answers needs-person.
+ *
+ * A small remaining gap: another process's marker can appear between our failed create and our
+ * read of it; that read then reports it as needs-person or duplicate, never removes it.
  */
-async function readMarkerRaw(markerPath, { readFileFn }) {
-  try {
-    return await readFileFn(markerPath);
-  } catch (err) {
-    if (err && err.code === "ENOENT") return null;
-    throw err;
-  }
-}
-
-/** Bounds the stale-claim reclaim loop below. Each non-returning iteration proves it removed a
- * genuinely dead claim before looping, so only a pathological number of simultaneous racers could
- * ever approach this -- it exists as a hard backstop against an unbounded loop, not a limit this
- * card's own tests (at most a handful of concurrent callers) should ever come close to. */
-const MAX_CLAIM_RECOVERY_ATTEMPTS = 25;
-
-/**
- * The real exactly-once primitive. Originally fixed for T-0460's "FIX ROUND" P2 finding (the
- * pre-fix mechanism created an exclusive marker BEFORE appending and never recovered it if the
- * append failed or the process died before completing) by making the marker a durable,
- * recoverable delivery record rather than a one-shot flag -- but that first fix recovered a stale
- * claim through a SECOND exclusive marker (`<marker>.takeover`), which turned out to carry the
- * identical defect one level up (FIX ROUND 2, human comment (a)): the `.takeover` marker's mere
- * existence proved a takeover was CLAIMED, never that it FINISHED, so a crash between creating it
- * and its own append returning left it behind forever, and every later attempt lost the race to a
- * dead pid's marker and returned duplicate/empty permanently -- exactly the bug the first marker
- * was fixed for, reintroduced one level up.
- *
- * There is now exactly ONE marker file per `(taskId, deliveryId)`, and recovering a stale claim
- * never creates a second one: it removes the stale marker and loops back to the SAME
- * `createMarkerAtomic` exclusivity check a brand-new claim uses. Two concurrent recoverers of the
- * same stale claim race on that one atomic `link`; the filesystem -- not either caller's own
- * bookkeeping -- decides which one wins, exactly like the very first claim ever made for this
- * deliveryId. "Crash during a recovery attempt" and "crash during the original claim" are
- * therefore the identical code path and the identical recoverable shape; there is no
- * recovery-specific state that can get permanently stuck.
- *
- * On EVERY successful claim -- the first attempt ever, or a recovery that just reclaimed a stale
- * one -- the verdict archive (the authoritative record) is re-read and checked BEFORE appending,
- * never after: a dead claimant may have completed its append and died before marking its own
- * marker complete, and the archive is the only source that can tell "never ran" apart from "ran,
- * just didn't get to say so."
- *
- * A claim is only ever removed once proven stale: not completed, no matching archive entry, and
- * its recorded `pid` is not alive. A live claimant's marker is left untouched (reported as a
- * genuine in-flight duplicate) -- this function never races a claimant that might still be
- * writing.
- *
- * FIX ROUND 3 (Dennie, human comment (b), P1): the stale-decision-then-unlink pair above used to
- * have no exclusivity joining them, the identical shape as the `claimReviewSlot` bug this same
- * round fixed in `runCodexReview.js`. Two recoverers can both observe the SAME dead marker; the
- * first fully reclaims it (unlinks the dead marker, creates its own live one, re-checks the
- * archive, and is in flight toward its own append); the second -- still holding only its EARLIER
- * observation of the now-gone dead marker -- reaches its own `unlinkFn(markerPath)` and deletes
- * the first's live replacement, since `unlink(path)` removes whatever currently occupies the
- * path, not specifically the stale generation that was actually observed. Both then proceed to
- * append, producing two archive entries for one delivery -- the exact double-publish the single
- * marker was introduced to prevent, reappearing one level up. The comment this replaced said
- * "the next loop iteration re-reads the true current state rather than assuming" -- true for the
- * NEXT iteration, but it does nothing to undo a removal the CURRENT iteration already committed.
- * The stale branch now re-reads the marker's raw bytes immediately before the destructive unlink
- * and compares them, byte-for-byte, against the raw bytes this observation was originally decided
- * from (never a parsed-field or filesystem-inode comparison -- an inode can be reused by the OS
- * the instant it's freed, which would silently defeat an inode-based check on exactly the kind of
- * fast tmpfs this card's own tests run on). A mismatch, or the marker already gone, means a
- * concurrent recoverer already acted on it, so this caller must never remove it -- it loops back
- * and re-evaluates from scratch instead.
- */
-async function publishEntryExactlyOnce({
-  tasksDir,
-  taskId,
-  deliveryId,
-  entry,
-  readEntriesFn,
-  appendEntryFn,
-  isPidAliveFn,
-  now,
-  writeFileFn,
-  mkdirFn,
-  linkFn,
-  renameFn,
-  unlinkFn,
-  readFileFn
-}) {
+async function publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, readEntriesFn, appendEntryFn, now, writeFileFn, mkdirFn, linkFn, renameFn, unlinkFn, readFileFn }) {
   const io = { writeFileFn, mkdirFn, linkFn, renameFn, unlinkFn, readFileFn };
   const markerPath = deliveryMarkerPath(tasksDir, taskId, deliveryId);
 
-  for (let attempt = 0; attempt < MAX_CLAIM_RECOVERY_ATTEMPTS; attempt += 1) {
-    const claimed = await createMarkerAtomic(markerPath, { pid: process.pid, claimedAt: now() }, io);
-    if (claimed) {
-      // Authoritative re-check before appending, whether this claim is brand new or just
-      // reclaimed a stale one left by a dead process -- see docstring above.
-      const existing = await readEntriesFn(tasksDir, taskId);
-      const already = existing.find((e) => e.deliveryId === deliveryId);
-      if (already) {
-        await overwriteMarkerAtomic(markerPath, { completed: true, entry: already }, io).catch(() => {});
-        return { alreadyPublished: true, entry: already };
-      }
+  // A failed create can race with the creator removing its marker after a failed archive read;
+  // the marker is then simply absent again, so try to create it a few more times.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const created = await createMarkerAtomic(markerPath, { pid: process.pid, claimedAt: now() }, io);
+    if (created) {
+      let existing;
       try {
-        await appendEntryFn(tasksDir, taskId, entry);
+        existing = await readEntriesFn(tasksDir, taskId);
       } catch (err) {
+        // The append has not begun: remove only the marker THIS call created.
         await unlinkFn(markerPath).catch(() => {});
         throw err;
       }
+      const already = existing.find((e) => e.deliveryId === deliveryId);
+      if (already) {
+        await overwriteMarkerAtomic(markerPath, { completed: true, entry: already }, io).catch(() => {});
+        return { kind: "duplicate", entry: already };
+      }
+      // From here the marker stays whatever happens: we cannot know whether the entry arrived.
+      await appendEntryFn(tasksDir, taskId, entry);
       await overwriteMarkerAtomic(markerPath, { completed: true, entry }, io).catch(() => {});
-      return { alreadyPublished: false, entry };
+      return { kind: "published", entry };
     }
 
-    const observedRaw = await readMarkerRaw(markerPath, io);
-    if (observedRaw === null) {
-      // Raced with someone else's removal of the marker we just failed to create -- the slot is
-      // free again; loop back and try to claim it fresh rather than giving up.
-      continue;
-    }
-    let marker;
+    let raw;
     try {
-      marker = JSON.parse(observedRaw);
+      raw = await readFileFn(markerPath);
+    } catch (err) {
+      if (err && err.code === "ENOENT") continue;
+      throw err;
+    }
+    let marker = null;
+    try {
+      marker = JSON.parse(raw);
     } catch {
-      continue; // mid-write or corrupted; re-read fresh rather than trusting a partial parse
+      marker = null;
     }
-    if (marker.completed) {
-      return { alreadyPublished: true, entry: marker.entry };
+    if (marker && marker.completed) {
+      return { kind: "duplicate", entry: marker.entry ?? null };
     }
-
     const existing = await readEntriesFn(tasksDir, taskId);
     const already = existing.find((e) => e.deliveryId === deliveryId);
     if (already) {
-      await overwriteMarkerAtomic(markerPath, { completed: true, entry: already }, io).catch(() => {});
-      return { alreadyPublished: true, entry: already };
+      return { kind: "duplicate", entry: already };
     }
-
-    if (typeof marker.pid === "number" && isPidAliveFn(marker.pid)) {
-      // Genuinely concurrent in-flight delivery, not a crash -- defer to it rather than racing
-      // its own append.
-      return { alreadyPublished: true, entry: null };
-    }
-
-    // Stale: not completed, no archive entry, recorded claimant is dead. Re-verify immediately
-    // before the destructive act that the marker on disk is still byte-for-byte the SAME content
-    // this observation was decided from (see this function's own docstring, FIX ROUND 3). A
-    // concurrent recoverer may already have reclaimed this same stale marker and be actively
-    // working a brand-new, live one in its place.
-    let currentRaw;
-    try {
-      currentRaw = await readFileFn(markerPath);
-    } catch {
-      continue; // already gone -- someone else reclaimed or completed it; re-read fresh
-    }
-    if (currentRaw !== observedRaw) {
-      continue; // changed since we looked -- never remove it, re-evaluate from scratch
-    }
-    await unlinkFn(markerPath).catch(() => {});
+    return { kind: "needs-person", markerPath };
   }
+  return { kind: "needs-person", markerPath };
+}
 
-  throw new Error(
-    `publishCodexVerdict: exceeded ${MAX_CLAIM_RECOVERY_ATTEMPTS} attempts reclaiming the delivery claim for ${taskId}/${deliveryId} -- a live claimant never settled`
-  );
+function needsPersonResult(markerPath) {
+  return {
+    status: "needs-person",
+    markerPath,
+    reason: "unfinished-delivery-marker",
+    message: `A delivery marker without a matching archive entry exists at ${markerPath}. Nothing was appended and the marker was left alone. A person must check whether the job that made it is still running, and whether the entry reached the archive, before anyone removes the file.`
+  };
+}
+
+/** Maps the publish outcome to the caller-facing result; `publishedResult` is what a fresh publish returns. */
+function finishPublish(published, publishedResult) {
+  if (published.kind === "needs-person") return needsPersonResult(published.markerPath);
+  if (published.kind === "duplicate") {
+    return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
+  }
+  return publishedResult(published.entry);
 }
 
 function processFailureReason(runResult) {
@@ -264,7 +201,7 @@ function processFailureReason(runResult) {
 }
 
 /**
- * Validates and (exactly once per deliveryId) appends a Codex review verdict for `taskId`.
+ * Validates and (at most once per deliveryId) appends a Codex review verdict for `taskId`.
  *
  * `runResult` is one of:
  *  - `{ kind: "process-failure", reason, detail }` -- non-zero exit, spawn error, timeout, ...
@@ -279,7 +216,7 @@ function processFailureReason(runResult) {
  * job/ticket/sprint/sha.
  *
  * Returns `{ status, outcome, entry, reason, errors, freshReviewRequested, currentHead }` where
- * `status` is one of "duplicate" | "rejected" | "superseded" | "published".
+ * `status` is one of "duplicate" | "rejected" | "superseded" | "published" | "needs-person".
  */
 export async function publishCodexVerdict({
   tasksDir,
@@ -292,7 +229,6 @@ export async function publishCodexVerdict({
   now = defaultNow,
   readEntriesFn = defaultReadVerdictEntries,
   appendEntryFn = defaultAppendVerdictEntry,
-  isPidAliveFn = defaultIsPidAlive,
   writeFileFn = fsp.writeFile,
   mkdirFn = fsp.mkdir,
   linkFn = fsp.link,
@@ -319,7 +255,7 @@ export async function publishCodexVerdict({
     throw new Error("publishCodexVerdict requires currentHead");
   }
 
-  const io = { readEntriesFn, appendEntryFn, isPidAliveFn, now, writeFileFn, mkdirFn, linkFn, renameFn, unlinkFn, readFileFn };
+  const io = { readEntriesFn, appendEntryFn, now, writeFileFn, mkdirFn, linkFn, renameFn, unlinkFn, readFileFn };
 
   // A result for a job that was cancelled never publishes, regardless of validity -- cancellation
   // overrides everything else a payload might otherwise have gotten right. Nothing is written, so
@@ -340,11 +276,8 @@ export async function publishCodexVerdict({
       reason,
       text: renderText({ reason, detail: runResult && runResult.detail })
     };
-    const published = await publishEntryExactlyOnce({ tasksDir, taskId, deliveryId, entry, ...io });
-    if (!published.alreadyPublished) {
-      return { status: "published", outcome: "BLOCKED", entry: published.entry, reason };
-    }
-    return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
+    const published = await publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, ...io });
+    return finishPublish(published, (e) => ({ status: "published", outcome: "BLOCKED", entry: e, reason }));
   }
 
   const { payload } = runResult;
@@ -358,11 +291,8 @@ export async function publishCodexVerdict({
       reason: "schema-invalid",
       text: renderText({ reason: "schema-invalid", detail: schemaResult.errors })
     };
-    const published = await publishEntryExactlyOnce({ tasksDir, taskId, deliveryId, entry, ...io });
-    if (!published.alreadyPublished) {
-      return { status: "published", outcome: "BLOCKED", entry: published.entry, reason: "schema-invalid", errors: schemaResult.errors };
-    }
-    return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
+    const published = await publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, ...io });
+    return finishPublish(published, (e) => ({ status: "published", outcome: "BLOCKED", entry: e, reason: "schema-invalid", errors: schemaResult.errors }));
   }
 
   const identityOk =
@@ -388,11 +318,8 @@ export async function publishCodexVerdict({
       currentHead,
       text: renderText({ reason: `head moved to ${currentHead} during review`, payload })
     };
-    const published = await publishEntryExactlyOnce({ tasksDir, taskId, deliveryId, entry, ...io });
-    if (!published.alreadyPublished) {
-      return { status: "superseded", outcome: payload.outcome, entry: published.entry, freshReviewRequested: true, currentHead };
-    }
-    return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
+    const published = await publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, ...io });
+    return finishPublish(published, (e) => ({ status: "superseded", outcome: payload.outcome, entry: e, freshReviewRequested: true, currentHead }));
   }
 
   const entry = {
@@ -403,9 +330,6 @@ export async function publishCodexVerdict({
     acceptanceCriteriaVersion: payload.acceptanceCriteriaVersion,
     text: renderText({ payload })
   };
-  const published = await publishEntryExactlyOnce({ tasksDir, taskId, deliveryId, entry, ...io });
-  if (!published.alreadyPublished) {
-    return { status: "published", outcome: payload.outcome, entry: published.entry };
-  }
-  return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
+  const published = await publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, ...io });
+  return finishPublish(published, (e) => ({ status: "published", outcome: payload.outcome, entry: e }));
 }
