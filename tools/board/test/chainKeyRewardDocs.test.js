@@ -1,0 +1,325 @@
+/**
+ * T-0522: the chain-tear keys are rewards of their room's puzzle, not of what a universe hosts
+ * (DL-13, DL-14, DL-17, and the four rules of DL-38). Every check reads the text without the
+ * changelog rows, because changelog rows are history and may still say "unique".
+ */
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const readDoc = (...p) => fs.readFileSync(path.join(REPO_ROOT, "docs", ...p), "utf8");
+const isChangelogRow = (l) => /^\| \d{4}-\d{2}-\d{2} \|/.test(l);
+const body = (text) =>
+  text
+    .split("\n")
+    .filter((l) => !isChangelogRow(l))
+    .join("\n");
+const design = (name) => readDoc("design", name);
+const lines = (text) => body(text).split("\n");
+const line = (text, re) => lines(text).find((l) => re.test(l)) ?? "";
+/** Text from the heading matching `re` up to the next heading of the same or higher level. */
+const section = (text, re) => {
+  const all = lines(text);
+  const start = all.findIndex((l) => /^#{2,3} /.test(l) && re.test(l));
+  if (start < 0) return "";
+  const level = all[start].match(/^#+/)[0].length;
+  let end = all.length;
+  for (let i = start + 1; i < all.length; i++) {
+    const m = all[i].match(/^(#+) /);
+    if (m && m[1].length <= level) {
+      end = i;
+      break;
+    }
+  }
+  return all.slice(start, end).join("\n");
+};
+
+const DOCS = {
+  "01": "01-vision.md",
+  "03": "03-net-protocol.md",
+  10: "10-time-and-progression.md",
+  12: "12-tears.md",
+  14: "14-vertical-slice.md",
+  16: "16-level-design.md",
+  19: "19-vertical-slice-hospital.md",
+};
+
+describe("Resonance Key — 14", () => {
+  const text = design(DOCS[14]);
+  const s5 = section(text, /^## 5\./);
+  const s6 = section(text, /^## 6\./);
+  it("§5 says solving the Records Room puzzle grants a rare-tier key from the capped pool", () => {
+    expect(s5).toMatch(/Solving the Records Room puzzle grants the Resonance Key/);
+    expect(s5).toMatch(/rare-tier item/);
+    expect(s5).toMatch(/DL-13/);
+    expect(s5).toMatch(/`11` §6/);
+    expect(s5).toMatch(/capped spawn pool/);
+  });
+  it("§5 does not tie the key to a hosted unique, T-0107 or the old justification", () => {
+    expect(s5).not.toMatch(/unique/i);
+    expect(s5).not.toMatch(/hosted/i);
+    expect(s5).not.toMatch(/T-0107/);
+    expect(s5).not.toMatch(/deliberate, not an oversight/i);
+    expect(s5).not.toMatch(/social gate/i);
+  });
+  it("§5 keeps the Climax slot separate from the key (DL-17)", () => {
+    expect(s5).toMatch(/Climax room/i);
+    expect(s5).toMatch(/`11` §7/);
+    expect(s5).toMatch(/separate from the key/);
+    expect(s5).toMatch(/DL-17/);
+  });
+  it("§5 and §6 point at 12 §3a for the transfer and the duration", () => {
+    expect(s5).toMatch(/`12` §3a/);
+    expect(s6).toMatch(/`12` §3a/);
+  });
+  it("§6 cost row names a rare-tier Resonance Key", () => {
+    const row = line(s6, /^\| Cost \|/);
+    expect(row).toMatch(/Resonance Key/);
+    expect(row).toMatch(/rare-tier/);
+    expect(row).toMatch(/DL-13/);
+    expect(row).not.toMatch(/unique/i);
+  });
+  it("item table: rare, source is the puzzle reward of the Records Room", () => {
+    const row = line(text, /^\| \*\*Resonance Key\*\* \|/);
+    expect(row).toMatch(/\| Rare \|/);
+    expect(row).toMatch(/Puzzle reward, Records Room/);
+    expect(row).not.toMatch(/unique|Climax/i);
+  });
+  it("room table: Records Room is the Climax room by DL-17, slot separate from the key", () => {
+    const row = line(text, /^\| `signal_tower\.records_room` \|/);
+    expect(row).toMatch(/Climax Room/);
+    expect(row).toMatch(/`11` §7/);
+    expect(row).toMatch(/DL-17/);
+    expect(row).toMatch(/separate from the key/);
+    expect(row).not.toMatch(/unique/i);
+  });
+  it("the entry circularity sentence no longer calls the room the source of a unique", () => {
+    expect(body(text)).not.toMatch(/source\* of a unique/);
+    expect(body(text)).not.toMatch(/T-0107/);
+    expect(body(text)).not.toMatch(/depends on a unique/i);
+  });
+});
+
+describe("Release Order — 19", () => {
+  const text = design(DOCS[19]);
+  const s5 = section(text, /^## 5\./);
+  const s6 = section(text, /^## 6\./);
+  it("§5 says solving the Nurses' Station puzzle grants a rare-tier key from the capped pool", () => {
+    expect(s5).toMatch(/Solving the Nurses' Station puzzle grants the Release Order/);
+    expect(s5).toMatch(/rare-tier item/);
+    expect(s5).toMatch(/DL-13/);
+    expect(s5).toMatch(/`11` §6/);
+    expect(s5).toMatch(/capped spawn pool/);
+  });
+  it("§5 does not tie the key to a hosted unique", () => {
+    expect(s5).not.toMatch(/unique/i);
+    expect(s5).not.toMatch(/hosted/i);
+    expect(s5).not.toMatch(/social gate/i);
+  });
+  it("§5 keeps the Climax slot separate from the key (DL-17)", () => {
+    expect(s5).toMatch(/Climax room/i);
+    expect(s5).toMatch(/`11` §7/);
+    expect(s5).toMatch(/separate from the key/);
+    expect(s5).toMatch(/DL-17/);
+  });
+  it("§5 and §6 point at 12 §3a for the transfer and the duration", () => {
+    expect(s5).toMatch(/`12` §3a/);
+    expect(s6).toMatch(/`12` §3a/);
+  });
+  it("§6 cost row names a rare-tier Release Order", () => {
+    const row = line(s6, /^\| Cost \|/);
+    expect(row).toMatch(/Release Order/);
+    expect(row).toMatch(/rare-tier/);
+    expect(row).toMatch(/DL-13/);
+    expect(row).not.toMatch(/unique/i);
+  });
+  it("item table: rare, source is the puzzle reward of the Nurses' Station", () => {
+    const row = line(text, /^\| \*\*Release Order\*\* \|/);
+    expect(row).toMatch(/\| Rare \|/);
+    expect(row).toMatch(/Puzzle reward, Nurses' Station/);
+    expect(row).not.toMatch(/unique|Climax/i);
+  });
+  it("room table: Nurses' Station says the same, with the Climax slot separate (DL-17)", () => {
+    const row = line(text, /^\| `hospital\.nurses_station` \|/);
+    expect(row).toMatch(/Climax/);
+    expect(row).toMatch(/puzzle grants/);
+    expect(row).toMatch(/Release Order/);
+    expect(row).toMatch(/rare-tier/);
+    expect(row).toMatch(/DL-17/);
+    expect(row).toMatch(/separate from the key/);
+    expect(row).not.toMatch(/unique/i);
+  });
+});
+
+describe("12 — Tears", () => {
+  const text = design(DOCS[12]);
+  const s3a = section(text, /^### 3a\./);
+  const s4 = section(text, /^## 4\./);
+  it("§3a states transfer, never destroy, and about one week per identity and variant", () => {
+    expect(s3a).toMatch(/`transfer`, never `destroy`/);
+    expect(s3a).toMatch(/about one week/);
+    expect(s3a).toMatch(/identity and variant/);
+    expect(s3a).toMatch(/not only for this run/);
+    expect(s3a).toMatch(/DL-13/);
+  });
+  it("§3a keeps the tear open until a run under way ends, unless the universe collapses", () => {
+    expect(s3a).toMatch(/If the week ends during a run, the tear stays open until that run ends/);
+    expect(s3a).toMatch(/unless the universe collapses first/);
+  });
+  it("§3a no longer says the tear stays open for the rest of the run", () => {
+    expect(body(text)).not.toMatch(/rest of the run/);
+  });
+  it("§3a names the key as a rare-tier item without a unique", () => {
+    expect(s3a).not.toMatch(/unique/i);
+  });
+  it("§4 no longer says tears are always crossable", () => {
+    expect(s4).not.toMatch(/always crossable/i);
+    expect(s4).toMatch(/pocket tear can always be crossed/);
+    expect(s4).toMatch(/chain tear needs its key while it is not open/);
+  });
+  it("§4 keeps that another player's trace is no hard gate", () => {
+    expect(s4).toMatch(/thematic, not a hard gate/);
+  });
+});
+
+describe("16 — Level Design", () => {
+  const l = line(design(DOCS[16]), /^- \*\*Tear — exactly one per archetype/);
+  it("says a chain tear is opened with a rare-tier key (DL-13)", () => {
+    expect(l).toMatch(/opened with a rare-tier key/);
+    expect(l).toMatch(/DL-13/);
+    expect(l).not.toMatch(/unique-keyed/);
+  });
+  it("keeps the rest of the line", () => {
+    expect(l).toMatch(/exactly 3 archetypes per run/);
+    expect(l).toMatch(/free pocket tear/);
+    expect(l).toMatch(/chain crossings stay home-palette/);
+  });
+});
+
+describe("10 — Time and progression", () => {
+  const text = design(DOCS[10]);
+  const s3 = section(text, /^## 3\./);
+  const s4 = section(text, /^## 4\./);
+  it("§3 keeps the three tiers and adds a chain-tear row", () => {
+    expect(line(s3, /^\| \*\*Tactical\*\* \| minutes/)).not.toBe("");
+    expect(line(s3, /^\| \*\*Session\*\* \| hours – days/)).not.toBe("");
+    expect(line(s3, /^\| \*\*Unique-keyed\*\* \| \*\*~1 week\*\*/)).not.toBe("");
+    const row = line(s3, /^\| \*\*Chain tear\*\*/);
+    expect(row).toMatch(/rare-tier key/);
+    expect(row).toMatch(/about one week/);
+    expect(row).toMatch(/until the end of a run that is under way/);
+    expect(row).toMatch(/DL-13/);
+  });
+  it("§3 no longer claims only unique-keyed unlocks accumulate or survive", () => {
+    expect(s3).not.toMatch(/The only thing that accumulates/);
+    expect(s3).not.toMatch(/Nothing else survives/);
+    expect(s3).toMatch(/chain-tear unlocks/);
+  });
+  it("§4 limits the race to locks that a unique opened", () => {
+    expect(s4).toMatch(/only locks that a unique opened, not chain tears/);
+    expect(s4).toMatch(/does not replace the exit condition in `01` §5/);
+    expect(s4).toMatch(/several uniques held at the same time/);
+  });
+});
+
+describe("01 — Vision", () => {
+  const l = line(design(DOCS["01"]), /^\*\*The 3 archetypes have a sequence/);
+  it("says the key is a rare-tier puzzle reward, not a social gate", () => {
+    expect(l).toMatch(/rare-tier puzzle reward/);
+    expect(l).toMatch(/DL-13/);
+    expect(l).not.toMatch(/social gate/);
+    expect(l).not.toMatch(/exit-condition/);
+  });
+  it("keeps the exit condition on uniques", () => {
+    expect(body(design(DOCS["01"]))).toMatch(/several unique items held simultaneously/);
+  });
+});
+
+describe("DESIGN.md — the open question is closed", () => {
+  const text = readDoc("DESIGN.md");
+  const row = line(text, /Settle the chain-tear key/);
+  it("marks the row closed by DL-13 with both answers", () => {
+    expect(row).toMatch(/closed by DL-13/i);
+    expect(row).toMatch(/about one week for each identity and variant/);
+    expect(row).toMatch(/rare-tier key/);
+  });
+  it("leaves the other rows alone", () => {
+    expect(text).toMatch(/\| 2 \| \*\*Clean up two self-contradictions in `12`\*\*/);
+    expect(text).toMatch(/\| 4 \| \*\*A-3 estimate\*\*/);
+  });
+});
+
+describe("03 — the protocol carries the rules", () => {
+  const text = design(DOCS["03"]);
+  const b = body(text);
+  it("POST /v1/unlocks needs transfer_id exactly when via_item_id is present", () => {
+    expect(b).toMatch(/POST\s+\/v1\/unlocks\s+\{[^}]*via_item_id\?[^}]*transfer_id\?/);
+    expect(b).toMatch(/`transfer_id` exactly when `via_item_id` is present/);
+    expect(b).toMatch(/transfer of the kind `use`/);
+    expect(b).toMatch(/An unlock without an item carries none/);
+  });
+  it("the receipt of such a transfer carries the expires_at of the unlock", () => {
+    expect(b).toMatch(/receipt[^\n]*`expires_at` of the unlock/);
+  });
+  it("3006 ALREADY_UNLOCKED is in the error table: lost, key and expiry unchanged", () => {
+    const row = line(text, /^\| 3006 \|/);
+    expect(row).toMatch(/`ALREADY_UNLOCKED`/);
+    expect(row).toMatch(/`lost`/);
+    expect(row).toMatch(/key and expiry unchanged/);
+  });
+});
+
+describe("decision log — DL-38 holds the four rules", () => {
+  const log = readDoc("decision-log.md");
+  const heads = [...log.matchAll(/^## (DL-\d+) /gm)].map((m) => m[1]);
+  const entry = log.slice(log.indexOf("## DL-38 "));
+  it("is the last entry, with the next free number", () => {
+    expect(heads.at(-1)).toBe("DL-38");
+    expect(heads.filter((h) => h === "DL-38")).toHaveLength(1);
+  });
+  it("names Claude and Codex, the date and the basis", () => {
+    expect(entry).toMatch(/\*\*Decided by:\*\* Claude and Codex/);
+    expect(entry).toMatch(/\*\*Date:\*\* 2026-12-29/);
+    expect(entry).toMatch(/DL-13/);
+  });
+  it("holds rule 1: the tear stays open until the run ends; a collapse ends it at once", () => {
+    expect(entry).toMatch(/until that run ends/);
+    expect(entry).toMatch(/collapse of the universe still ends it at once/);
+  });
+  it("holds rule 2: chain tears are not part of the final race", () => {
+    expect(entry).toMatch(/Chain tears do not count towards the final race/);
+    expect(entry).toMatch(/`10` section 4/);
+    expect(entry).toMatch(/`01` section 5/);
+  });
+  it("holds rule 3: a key on an open lock is refused", () => {
+    expect(entry).toMatch(/already open is refused/);
+    expect(entry).toMatch(/keeps the key/);
+    expect(entry).toMatch(/keeps its expiry time/);
+  });
+  it("holds rule 4: an unlock that spends an item carries a transfer_id", () => {
+    expect(entry).toMatch(/spends an item is a transfer/);
+    expect(entry).toMatch(/`transfer_id`/);
+  });
+});
+
+describe("changelog rows", () => {
+  for (const key of ["01", "03", "10", "12", "14", "16", "19"]) {
+    it(`${DOCS[key]} has one new row naming T-0522, DL-13 and DL-17`, () => {
+      const rows = design(DOCS[key])
+        .split("\n")
+        .filter((l) => isChangelogRow(l) && /T-0522/.test(l));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatch(/DL-13/);
+      expect(rows[0]).toMatch(/DL-17/);
+    });
+  }
+  it("T-0493's row in 14 points at T-0522 instead of the open question", () => {
+    const row = design(DOCS[14])
+      .split("\n")
+      .find((l) => /^\| 2026-12-28 \|[^\n]*T-0493/.test(l));
+    expect(row).not.toMatch(/Open question for @DennieSeth/);
+    expect(row).toMatch(/T-0522 settles/);
+  });
+});
