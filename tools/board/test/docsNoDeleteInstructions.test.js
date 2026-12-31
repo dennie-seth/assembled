@@ -59,6 +59,16 @@ describe("findDeleteOrders (the detector can fail)", () => {
     expect(findDeleteOrders(l)).toEqual([]);
   });
 
+  it("reports a line with a quoted old instruction followed by a real order", () => {
+    const l = 'Step 4 said *"Delete `03-net-protocol.md` and rewrite."* Do that: delete `04-data-model.md` now.';
+    expect(findDeleteOrders(l)).toHaveLength(1);
+  });
+
+  it("does not report a line whose only order is inside the quotation", () => {
+    const l = "Step 4 said \u201cDelete `03-net-protocol.md` first\u201d, which was wrong for `04`.";
+    expect(findDeleteOrders(l)).toEqual([]);
+  });
+
   it("does not report deleting rows or a deleted radius query", () => {
     expect(findDeleteOrders("The sweep worker in `04` deletes expired rows.")).toEqual([]);
     expect(findDeleteOrders("The radius query in `03` was deleted.")).toEqual([]);
