@@ -403,14 +403,12 @@ convention `formatBlockerReportComment`/`parkedForApprovalComment` (§10 above) 
 is a FAIL, not an unverified pass — is untouched. This changes what a planner writes, never what a
 reviewer accepts.
 
-**The planner-guidance edit could not land in this session.** The natural place for this
-convention in prose is `.claude/rules/planner.md`; every attempt to write to it (and, to rule out a
-per-file cause, to the unrelated `.claude/rules/js.md`) was refused by the harness itself —
-the identical `.claude/**`-wide block T-0286 already hit and documented in
-`docs/T-0286-claude-instruction-edit-blocked-attempt-log.md`. See
-`docs/T-0300-planner-rule-edit-blocked-attempt-log.md` for this session's own attempts and the
-exact bullet to paste in once a session with `.claude/**` write access is available. This document
-and `docs/card-authoring-agent-satisfiability.md` are the durable record in the meantime.
+**The planner-guidance edit has landed.** It was first blocked: every attempt to write to
+`.claude/**` in the session that wrote this section was refused by the harness (history:
+`docs/T-0286-claude-instruction-edit-blocked-attempt-log.md` and
+`docs/T-0300-planner-rule-edit-blocked-attempt-log.md`). The convention is now in
+`.claude/rules/planner.md`, in the bullet "Never write a criterion the in-run agent structurally
+cannot satisfy". This document and `docs/card-authoring-agent-satisfiability.md` give the reasoning.
 
 | ID | Invariant | Why it matters | Status |
 |----|-----------|-----------------|--------|
