@@ -283,7 +283,7 @@ class TestCompletionRateReporting:
             seed=1,
             unique_count=5,
             n_exit=1,
-            chain_key_enabled=False,  # keep uniques in circulation
+            chain_key_enabled=False,  # key off: no chain-key spending; the exit condition is unaffected
         )
         assert result["completion_rate"] > 0.0
 

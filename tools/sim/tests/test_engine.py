@@ -9,8 +9,8 @@ See docs/design/08-invariants.md §4 and docs/design/07-items-economy.md.
 from __future__ import annotations
 
 from conftest import make_cfg
-from sim.engine import SimEngine
 from sim.config import SimConfig
+from sim.engine import SimEngine
 from sim.types import AgentState, ItemInstance, Rarity
 
 # ---------------------------------------------------------------------------
@@ -576,7 +576,7 @@ class TestRecipientPolicy:
 
 
 # ---------------------------------------------------------------------------
-# Chain-tear key consumption (Q4 — unique drain)
+# Chain-tear key consumption (Q4 — rare-tier key, DL-13)
 # ---------------------------------------------------------------------------
 
 
