@@ -612,7 +612,7 @@ def _write_inv14_report(
         f"**Monotonicity verdict:** {mono['verdict']}",
         "",
         "> *Populations where `fraction_completed ≈ 0%` indicate that TTC exceeds the "
-        f"{TICKS_PER_RUN}-tick measurement window, consistent with TTC → ∞ as P grows.*",
+        f"{TICKS_PER_RUN}-tick measurement window.*",
         "",
         "---",
         "",
