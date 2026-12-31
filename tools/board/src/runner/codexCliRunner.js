@@ -29,6 +29,20 @@ export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
  */
 export const DEFAULT_MAX_TOTAL_TOKENS = 500_000;
 
+/** How long after `exit` the run waits for `close` (all pipes drained) before it gives up and ends the process group. */
+export const DEFAULT_CLOSE_GRACE_MS = 5000;
+
+/** After SIGKILL, how long to keep checking that the process group has really disappeared. */
+export const DEFAULT_KILL_WAIT_MS = 5000;
+
+/** How often the process group is probed (signal 0) while waiting for it to disappear. */
+export const DEFAULT_GROUP_POLL_MS = 50;
+
+/** A pid is only ever used as a process-group target when it is a plain integer above 1. */
+function isValidPid(pid) {
+  return Number.isInteger(pid) && pid > 1;
+}
+
 /** Sums the token fields `turn.completed`'s `usage` object carries -- never throws on a missing field. */
 function sumUsageTokens(usage) {
   return (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.reasoning_output_tokens || 0);
@@ -52,9 +66,17 @@ export class CodexCliRunner extends AgentRunner {
     extraEnv = {},
     hostEnv = process.env,
     setTimeoutFn = setTimeout,
-    clearTimeoutFn = clearTimeout
+    clearTimeoutFn = clearTimeout,
+    killFn = (pid, signal) => process.kill(pid, signal),
+    closeGraceMs = DEFAULT_CLOSE_GRACE_MS,
+    killWaitMs = DEFAULT_KILL_WAIT_MS,
+    pollMs = DEFAULT_GROUP_POLL_MS
   } = {}) {
     super();
+    this.killFn = killFn;
+    this.closeGraceMs = closeGraceMs;
+    this.killWaitMs = killWaitMs;
+    this.pollMs = pollMs;
     this.spawnFn = spawnFn;
     this.command = command;
     this.envAllowlist = envAllowlist;
@@ -106,6 +128,14 @@ export class CodexCliRunner extends AgentRunner {
     return { command: this.command, args, cwd: worktreeDir, env, prompt };
   }
 
+  /**
+   * Spawns the child and attaches every listener (stdout, stderr, error, exit, close) in the same
+   * tick as the spawn -- before any `await`, before the returned promise settles -- so no output,
+   * early exit or spawn failure can happen unobserved. `run.closed` settles once, on `close`
+   * (all pipes drained), on a spawn `error`, or -- if `close` does not follow `exit` within
+   * `closeGraceMs` because a leftover child holds the pipe -- with `closeTimedOut` after the
+   * process group has been told to end. `run.stdout` / `run.stderr` hold everything read so far.
+   */
   async start({
     task,
     prompt,
@@ -113,7 +143,8 @@ export class CodexCliRunner extends AgentRunner {
     boardRunId,
     outputSchemaPath,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    maxTotalTokens = DEFAULT_MAX_TOTAL_TOKENS
+    maxTotalTokens = DEFAULT_MAX_TOTAL_TOKENS,
+    onStdout = null
   }) {
     const invocation = this.buildInvocation({ task, prompt, worktreeDir, boardRunId, outputSchemaPath });
     let child;
@@ -121,76 +152,126 @@ export class CodexCliRunner extends AgentRunner {
       child = this.spawnFn(invocation.command, invocation.args, {
         cwd: invocation.cwd,
         env: invocation.env,
-        // Detached so kill() can target the whole process group -- codex itself spawns
+        // Detached so the whole process group can be targeted -- codex itself spawns
         // command-execution children for tool calls, and a plain child.kill() would orphan them.
         detached: true,
         stdio: ["pipe", "pipe", "pipe"]
       });
     } catch (err) {
-      return { runId: task.id, child: null, invocation, spawnError: err, timedOut: false };
+      return {
+        runId: task.id,
+        child: null,
+        invocation,
+        spawnError: err,
+        timedOut: false,
+        budgetExceeded: false,
+        closeTimedOut: false,
+        stdout: "",
+        stderr: "",
+        closed: Promise.resolve({ exitCode: null, signal: null, spawnError: err })
+      };
     }
 
-    const run = { runId: task.id, child, invocation, spawnError: null, timedOut: false, budgetExceeded: false };
+    const run = {
+      runId: task.id,
+      child,
+      invocation,
+      spawnError: null,
+      timedOut: false,
+      budgetExceeded: false,
+      closeTimedOut: false,
+      exitCode: null,
+      stdout: "",
+      stderr: ""
+    };
 
-    child.on("error", (err) => {
-      run.spawnError = err;
+    let settleClosed;
+    run.closed = new Promise((resolve) => {
+      settleClosed = resolve;
     });
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
+      if (graceTimer) this.clearTimeoutFn(graceTimer);
+      settleClosed(value);
+    };
+
+    let timeoutTimer = null;
+    let graceTimer = null;
+    const on = (emitter, event, handler) => {
+      if (emitter && typeof emitter.on === "function") emitter.on(event, handler);
+    };
+
+    // Spend ceiling (reactive, see DEFAULT_MAX_TOTAL_TOKENS): cumulative usage is tallied off the
+    // same NDJSON stream the caller reads.
+    let budgetBuffer = "";
+    let cumulativeTokens = 0;
+    const trackBudget = (chunk) => {
+      if (!(typeof maxTotalTokens === "number" && maxTotalTokens > 0) || run.budgetExceeded) return;
+      budgetBuffer += chunk.toString();
+      let newlineIndex;
+      while ((newlineIndex = budgetBuffer.indexOf("\n")) !== -1) {
+        const line = budgetBuffer.slice(0, newlineIndex);
+        budgetBuffer = budgetBuffer.slice(newlineIndex + 1);
+        if (line.trim().length === 0) continue;
+        let event;
+        try {
+          event = JSON.parse(line);
+        } catch {
+          continue; // a stray non-JSON line -- same tolerance as codexResultExtractor.js
+        }
+        if (event && event.type === "turn.completed" && event.usage) {
+          cumulativeTokens += sumUsageTokens(event.usage);
+          if (cumulativeTokens > maxTotalTokens) {
+            run.budgetExceeded = true;
+            this.kill(run);
+            return;
+          }
+        }
+      }
+    };
+
+    on(child.stdout, "data", (chunk) => {
+      run.stdout += chunk.toString();
+      if (typeof onStdout === "function") onStdout(chunk);
+      trackBudget(chunk);
+    });
+    on(child.stderr, "data", (chunk) => {
+      run.stderr += chunk.toString();
+    });
+    on(child, "error", (err) => {
+      run.spawnError = err;
+      settle({ exitCode: null, signal: null, spawnError: err });
+    });
+    on(child, "exit", (code, signal) => {
+      run.exitCode = code;
+      if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
+      if (settled || !(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) return;
+      graceTimer = this.setTimeoutFn(() => {
+        // A leftover child still holds a pipe open: stop waiting, end the group, report it.
+        run.closeTimedOut = true;
+        this.terminateGroup(run).catch(() => {});
+        settle({ exitCode: code, signal: signal ?? null, closeTimedOut: true });
+      }, this.closeGraceMs);
+    });
+    on(child, "close", (code, signal) => {
+      settle({ exitCode: code ?? run.exitCode, signal: signal ?? null });
+    });
+
     if (child.stdin) {
-      child.stdin.on("error", () => {});
+      if (typeof child.stdin.on === "function") child.stdin.on("error", () => {});
       child.stdin.write(invocation.prompt);
       child.stdin.end();
     }
 
-    // Spend ceiling (T-0460 acceptance: "the one real review is bounded in runtime AND budget,
-    // and both bounds are enforced"). Reactive, not preventative -- see DEFAULT_MAX_TOTAL_TOKENS's
-    // docstring for why that's the only kind available from this CLI -- but it does take effect:
-    // cumulative usage is tallied off the same NDJSON stream the caller reads for its own
-    // purposes (multiple 'data' listeners on one stream coexist fine), and a breach kills the run
-    // the identical way the wall-clock timeout above does.
-    if (typeof maxTotalTokens === "number" && maxTotalTokens > 0 && child.stdout && typeof child.stdout.on === "function") {
-      let buffer = "";
-      let cumulativeTokens = 0;
-      child.stdout.on("data", (chunk) => {
-        if (run.budgetExceeded) return;
-        buffer += chunk.toString();
-        let newlineIndex;
-        while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-          const line = buffer.slice(0, newlineIndex);
-          buffer = buffer.slice(newlineIndex + 1);
-          if (line.trim().length === 0) continue;
-          let event;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            continue; // a stray non-JSON line -- same tolerance as codexResultExtractor.js
-          }
-          if (event && event.type === "turn.completed" && event.usage) {
-            cumulativeTokens += sumUsageTokens(event.usage);
-            if (cumulativeTokens > maxTotalTokens) {
-              run.budgetExceeded = true;
-              this.kill(run);
-              return;
-            }
-          }
-        }
-      });
-    }
-
-    // Bounded runtime (T-0460 acceptance: "the one real review is bounded in runtime ... and
-    // both bounds are enforced"). A review that never exits -- a hang, a stuck tool call -- gets
-    // killed rather than left running indefinitely; see codexVerdictPublisher.js for the
-    // corresponding BLOCKED-on-timeout outcome this produces.
+    // Bounded runtime: a review that never exits gets ended rather than left running.
     if (typeof timeoutMs === "number" && timeoutMs > 0) {
-      const timer = this.setTimeoutFn(() => {
+      timeoutTimer = this.setTimeoutFn(() => {
         run.timedOut = true;
         this.kill(run);
       }, timeoutMs);
-      if (typeof timer.unref === "function") {
-        timer.unref();
-      }
-      if (typeof child.once === "function") {
-        child.once("exit", () => this.clearTimeoutFn(timer));
-      }
     }
 
     return run;
@@ -200,38 +281,81 @@ export class CodexCliRunner extends AgentRunner {
     return run.child;
   }
 
-  /** Identical process-group SIGTERM/SIGKILL escalation to ClaudeCliRunner.kill -- see its docstring. */
-  kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS, setTimeoutFn = this.setTimeoutFn, clearTimeoutFn = this.clearTimeoutFn } = {}) {
-    const child = run && run.child ? run.child : run;
-    if (!child || typeof child.kill !== "function") {
-      return;
-    }
+  /** Starts ending the run's process group without waiting for the outcome; see terminateGroup. */
+  kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS } = {}) {
+    if (!run) return;
+    this.terminateGroup(run, { escalationMs }).catch(() => {});
+  }
 
-    const pid = typeof child.pid === "number" ? child.pid : null;
-    const sendSignal = (signal) => {
-      if (pid !== null) {
+  /**
+   * Ends the run's whole process group and reports whether it is provably empty: `{ gone }`.
+   * One function for every way a run can end (timeout, budget, close timeout, normal exit); the
+   * outcome is memoized on the run, so calling it twice is safe and signals nothing extra.
+   *
+   *  - The group is probed with signal 0 first and after every wait. Only ESRCH proves it empty;
+   *    from then on nothing is signalled again, because the number can be reused by an unrelated
+   *    process. (A small gap between a probe and a signal remains and cannot be closed from here.)
+   *  - SIGTERM goes out once. The leader exiting does NOT cancel the SIGKILL: after
+   *    `escalationMs`, anyone still in the group gets SIGKILL. The timers are never unref'd, so
+   *    the process stays alive until the SIGKILL has had its chance.
+   *  - After SIGKILL the group is probed for up to `killWaitMs`; if ESRCH never arrives the
+   *    result is `gone: false` -- the caller must keep its lease and runstate.
+   *  - A missing or invalid pid is never signalled as a group; the child handle is signalled
+   *    instead (nothing else is known about such a run).
+   */
+  terminateGroup(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS } = {}) {
+    if (!run || !run.child) return Promise.resolve({ gone: true });
+    if (!run.terminationPromise) {
+      run.terminationPromise = this.#terminate(run, escalationMs);
+    }
+    return run.terminationPromise;
+  }
+
+  async #terminate(run, escalationMs) {
+    const child = run.child;
+    const pid = child.pid;
+    if (!isValidPid(pid)) {
+      if (typeof child.kill === "function") {
         try {
-          process.kill(-pid, signal);
-          return;
+          child.kill("SIGTERM");
         } catch {
-          // Not a process group leader (or already dead) -- fall back below.
+          // already dead
         }
       }
+      return { gone: true, signalledGroup: false };
+    }
+
+    const probe = () => {
       try {
-        child.kill(signal);
+        this.killFn(-pid, 0);
+        return false; // something is still in the group (EPERM also means it exists)
+      } catch (err) {
+        return Boolean(err && err.code === "ESRCH");
+      }
+    };
+    const signal = (sig) => {
+      try {
+        this.killFn(-pid, sig);
       } catch {
-        // Already dead -- nothing left to signal.
+        // gone, or not ours to signal -- the next probe tells which
+      }
+    };
+    const sleep = (ms) => new Promise((resolve) => this.setTimeoutFn(resolve, ms));
+    const waitGone = async (ms) => {
+      const deadline = Date.now() + ms;
+      for (;;) {
+        if (probe()) return true;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return false;
+        await sleep(Math.min(this.pollMs, remaining));
       }
     };
 
-    sendSignal("SIGTERM");
-
-    const escalationTimer = setTimeoutFn(() => sendSignal("SIGKILL"), escalationMs);
-    if (typeof escalationTimer.unref === "function") {
-      escalationTimer.unref();
-    }
-    if (typeof child.once === "function") {
-      child.once("exit", () => clearTimeoutFn(escalationTimer));
-    }
+    if (probe()) return { gone: true, signalledGroup: false };
+    signal("SIGTERM");
+    if (await waitGone(escalationMs)) return { gone: true, signalledGroup: true };
+    signal("SIGKILL");
+    const gone = await waitGone(this.killWaitMs);
+    return { gone, signalledGroup: true };
   }
 }

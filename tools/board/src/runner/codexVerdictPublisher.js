@@ -90,7 +90,7 @@ async function createMarkerAtomic(markerPath, content, { writeFileFn, mkdirFn, l
   }
 }
 
-/** Overwrites an already-claimed marker with its final content. Best-effort: a failure here is exactly the "process death after append but before completion marking" case the recovery path below is built to handle on the next delivery attempt. */
+/** Overwrites an already-claimed marker with its final content. Only the process that created the marker calls this. Best-effort: if it fails, the marker stays unfinished and a later try finds the archive entry (duplicate) or asks a person. */
 async function overwriteMarkerAtomic(markerPath, content, { writeFileFn, mkdirFn, renameFn, unlinkFn }) {
   await mkdirFn(path.dirname(markerPath), { recursive: true });
   const tmpPath = `${markerPath}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;

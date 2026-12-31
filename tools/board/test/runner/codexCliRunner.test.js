@@ -198,12 +198,14 @@ describe("CodexCliRunner.start / kill", () => {
   it("kill() terminates the underlying child process", async () => {
     const child = fakeChild();
     const spawnFn = vi.fn(() => child);
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
-    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt" });
+    const killFn = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn, closeGraceMs: 0 });
+    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
 
     runner.kill(run);
 
-    expect(child.kill).toHaveBeenCalledTimes(1);
+    // the whole group is targeted (negative pid), never a bare child.kill() for a valid pid
+    expect(killFn).toHaveBeenCalledWith(-4242, "SIGTERM");
   });
 
   it("kill() is a no-op when given a handle with no child process", () => {
@@ -212,26 +214,23 @@ describe("CodexCliRunner.start / kill", () => {
     expect(() => runner.kill(null)).not.toThrow();
   });
 
-  it("escalates to SIGKILL on the process group if the child hasn't exited within the escalation window", () => {
-    vi.useFakeTimers();
-    try {
-      const child = new EventEmitter();
-      child.pid = 7777;
-      child.kill = vi.fn();
-      const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-      const runner = new CodexCliRunner({ spawnFn: vi.fn(), hostEnv: {} });
+  it("escalates to SIGKILL on the process group if anyone is still in it after the escalation window", async () => {
+    const child = new EventEmitter();
+    child.pid = 7777;
+    child.kill = vi.fn();
+    let killed = false;
+    const killFn = vi.fn((pid, sig) => {
+      if (sig === "SIGKILL") killed = true;
+      if (sig === 0 && killed) throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+    const runner = new CodexCliRunner({ spawnFn: vi.fn(), hostEnv: {}, killFn, pollMs: 5, killWaitMs: 200 });
 
-      runner.kill({ child });
-      expect(killSpy).toHaveBeenCalledWith(-7777, "SIGTERM");
-      expect(killSpy).not.toHaveBeenCalledWith(-7777, "SIGKILL");
+    const result = await runner.terminateGroup({ child }, { escalationMs: 60 });
 
-      vi.advanceTimersByTime(DEFAULT_KILL_ESCALATION_MS);
-
-      expect(killSpy).toHaveBeenCalledWith(-7777, "SIGKILL");
-      killSpy.mockRestore();
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(killFn).toHaveBeenCalledWith(-7777, "SIGTERM");
+    expect(killFn).toHaveBeenCalledWith(-7777, "SIGKILL");
+    expect(result.gone).toBe(true);
+    expect(DEFAULT_KILL_ESCALATION_MS).toBeGreaterThan(0);
   });
 });
 
@@ -248,8 +247,8 @@ describe("CodexCliRunner wall-clock timeout (bounded runtime)", () => {
       child.stdin = { write: vi.fn(), end: vi.fn(), on: vi.fn() };
       child.kill = vi.fn();
       const spawnFn = vi.fn(() => child);
-      const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-      const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+      const killSpy = vi.fn();
+      const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
       const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 5000 });
       expect(run.timedOut).toBe(false);
@@ -258,7 +257,6 @@ describe("CodexCliRunner wall-clock timeout (bounded runtime)", () => {
 
       expect(run.timedOut).toBe(true);
       expect(killSpy).toHaveBeenCalledWith(-8888, "SIGTERM");
-      killSpy.mockRestore();
     } finally {
       vi.useRealTimers();
     }
@@ -272,8 +270,8 @@ describe("CodexCliRunner wall-clock timeout (bounded runtime)", () => {
       child.stdin = { write: vi.fn(), end: vi.fn(), on: vi.fn() };
       child.kill = vi.fn();
       const spawnFn = vi.fn(() => child);
-      const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-      const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+      const killSpy = vi.fn();
+      const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
       const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 5000 });
       child.emit("exit", 0, null);
@@ -283,7 +281,6 @@ describe("CodexCliRunner wall-clock timeout (bounded runtime)", () => {
 
       expect(killSpy).not.toHaveBeenCalled();
       expect(run.timedOut).toBe(false);
-      killSpy.mockRestore();
     } finally {
       vi.useRealTimers();
     }
@@ -324,8 +321,8 @@ describe("CodexCliRunner token budget (bounded spend -- enforced, not just confi
   it("kills the run and marks it budgetExceeded once cumulative usage from turn.completed events crosses maxTotalTokens", async () => {
     const child = stubbedChild(5555);
     const spawnFn = vi.fn(() => child);
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+    const killSpy = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
     const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", maxTotalTokens: 1000 });
     expect(run.budgetExceeded).toBe(false);
@@ -338,54 +335,50 @@ describe("CodexCliRunner token budget (bounded spend -- enforced, not just confi
 
     expect(run.budgetExceeded).toBe(true);
     expect(killSpy).toHaveBeenCalledWith(-5555, "SIGTERM");
-    killSpy.mockRestore();
   });
 
   it("never fires while cumulative usage stays within maxTotalTokens", async () => {
     const child = stubbedChild(5556);
     const spawnFn = vi.fn(() => child);
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+    const killSpy = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
     const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", maxTotalTokens: 1000 });
     child.stdout.emit("data", Buffer.from(turnCompletedLine({ input_tokens: 200, output_tokens: 50 })));
 
     expect(run.budgetExceeded).toBe(false);
     expect(killSpy).not.toHaveBeenCalled();
-    killSpy.mockRestore();
   });
 
   it("applies DEFAULT_MAX_TOTAL_TOKENS when the caller does not override it", async () => {
     const child = stubbedChild(5557);
     const spawnFn = vi.fn(() => child);
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+    const killSpy = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
     const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt" });
     child.stdout.emit("data", Buffer.from(turnCompletedLine({ input_tokens: DEFAULT_MAX_TOTAL_TOKENS + 1, output_tokens: 0 })));
 
     expect(run.budgetExceeded).toBe(true);
-    killSpy.mockRestore();
   });
 
   it("ignores stray non-JSON stdout lines while still tracking usage from valid ones", async () => {
     const child = stubbedChild(5558);
     const spawnFn = vi.fn(() => child);
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+    const killSpy = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
     const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", maxTotalTokens: 500 });
     child.stdout.emit("data", Buffer.from(`Reading additional input from stdin...\n${turnCompletedLine({ input_tokens: 600, output_tokens: 0 })}`));
 
     expect(run.budgetExceeded).toBe(true);
-    killSpy.mockRestore();
   });
 
   it("does not double-kill once budgetExceeded has already fired", async () => {
     const child = stubbedChild(5559);
     const spawnFn = vi.fn(() => child);
-    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {});
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: {} });
+    const killSpy = vi.fn();
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: {}, killFn: killSpy, closeGraceMs: 0 });
 
     const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", maxTotalTokens: 100 });
     child.stdout.emit("data", Buffer.from(turnCompletedLine({ input_tokens: 200, output_tokens: 0 })));
@@ -394,6 +387,5 @@ describe("CodexCliRunner token budget (bounded spend -- enforced, not just confi
 
     expect(run.budgetExceeded).toBe(true);
     expect(killSpy.mock.calls.length).toBe(callsAfterFirstBreach);
-    killSpy.mockRestore();
   });
 });

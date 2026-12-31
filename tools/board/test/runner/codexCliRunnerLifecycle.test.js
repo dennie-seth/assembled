@@ -101,6 +101,7 @@ describe("CodexCliRunner -- output and failures are not lost", () => {
     const script = `
       const { spawn } = require("node:child_process");
       const c = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: ["ignore", "inherit", "inherit"] });
+      c.unref();
       process.stdout.write(String(c.pid) + "\\n");
     `;
     const runner = newRunner(script, { closeGraceMs: 200 });
@@ -119,8 +120,8 @@ describe("CodexCliRunner -- output and failures are not lost", () => {
 describe("CodexCliRunner.terminateGroup -- no process of a review survives it unnoticed", () => {
   const leaderScript = `
     const { spawn } = require("node:child_process");
-    const c = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); setInterval(()=>{},1000)"], { stdio: "ignore" });
-    process.stdout.write(String(c.pid) + "\\n");
+    const c = spawn(process.execPath, ["-e", "process.on('SIGTERM',()=>{}); process.stdout.write('ready\\\\n'); setInterval(()=>{},1000)"], { stdio: ["ignore", "pipe", "ignore"] });
+    c.stdout.on("data", () => process.stdout.write(String(c.pid) + "\\n"));
     process.on("SIGTERM", () => process.exit(0));
     setInterval(() => {}, 1000);
   `;
