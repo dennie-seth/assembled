@@ -11,9 +11,16 @@ extends SceneTree
 
 const LevelScript := preload("res://scripts/signal_tower_level_sideon.gd")
 
-## Frames long enough to cross the widest room many times at walking speed.
-const WALK_FRAMES: int = 520
-const RUN_FRAMES: int = 260
+const PlayerScript := preload("res://player_controller.gd")
+
+## Distance to walk, as a multiple of the widest room's width (from the layout).
+const TRAVEL_FACTOR: float = 3.0
+## Every physics step must still count as 1/60 s for the player.
+const STEP_SECONDS: float = 1.0 / 60.0
+
+## Worked out from the layout and the player's speeds in _run().
+var WALK_FRAMES: int = 0
+var RUN_FRAMES: int = 0
 const PLAYER_HALF_W: float = 6.0
 const PLAYER_HEIGHT: float = 14.0
 
@@ -25,6 +32,26 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	# Faster game time, same step: 1200 ticks/s at time_scale 20 is 1/60 s per step.
+	Engine.physics_ticks_per_second = 1200
+	Engine.time_scale = 20.0
+	Engine.max_physics_steps_per_frame = 64
+	await physics_frame
+	if not is_equal_approx(root.get_physics_process_delta_time(), STEP_SECONDS):
+		printerr("T-0545 FAIL: physics step is %s, not 1/60" % str(root.get_physics_process_delta_time()))
+		quit(1)
+		return
+	var probe: Node2D = await _new_level()
+	if probe.get_layout() == null:
+		printerr("T-0545 FAIL: level did not build")
+		quit(1)
+		return
+	var widest: float = 0.0
+	for tag: String in probe.get_built_room_tags():
+		widest = maxf(widest, probe.get_room_world_rect(tag).size.x)
+	_free_level(probe)
+	WALK_FRAMES = int(ceil(TRAVEL_FACTOR * widest / PlayerScript.WALK_SPEED / STEP_SECONDS)) + 1
+	RUN_FRAMES = int(ceil(TRAVEL_FACTOR * widest / PlayerScript.RUN_SPEED / STEP_SECONDS)) + 1
 	_failures += await _test_layout_has_doors()
 	_failures += await _test_doors_stop_player()
 	_failures += await _test_e_still_works()
@@ -123,7 +150,8 @@ func _body_rect(player: CharacterBody2D) -> Rect2:
 
 func _in_view(player: CharacterBody2D) -> bool:
 	var vp: Viewport = player.get_viewport()
-	return vp.get_visible_rect().has_point(vp.get_canvas_transform() * player.global_position)
+	var visible: Rect2 = vp.get_canvas_transform().affine_inverse() * vp.get_visible_rect()
+	return visible.encloses(_body_rect(player))
 
 
 ## Drives [param frames] frames in [param dir]; returns an error string ("" ok)
@@ -172,11 +200,9 @@ func _test_doors_stop_player() -> Array[String]:
 			for side: Array in [[rec["from"], rec["to"]], [rec["to"], rec["from"]]]:
 				var tag: String = side[0]
 				var bx: float = _boundary_x(level, rec)
-				var area: Rect2 = level.get_trigger_area(tag, side[1])
-				var start_x: float = area.get_center().x - (40.0 if area.position.x >= bx else -40.0) * -1.0
-				# Start well inside the room, on the side away from the door.
+				# Start well inside the room, away from the walls.
 				var room: Rect2 = level.get_room_world_rect(tag)
-				start_x = room.get_center().x
+				var start_x: float = room.get_center().x
 				await _place(level, tag, start_x)
 				var dir: float = 1.0 if bx >= start_x else -1.0
 				var err: String = await _drive(level, tag, dir, running, frames)
@@ -215,7 +241,12 @@ func _test_e_still_works() -> Array[String]:
 					f.append("E case %s->%s: floor_y not updated" % [tag, side[1]])
 				var cam: Camera2D = level.get_camera()
 				var r: Rect2 = level.get_room_world_rect(side[1])
-				if cam.limit_left != int(r.position.x) or cam.limit_right != int(r.end.x):
+				if (
+					cam.limit_left != int(r.position.x)
+					or cam.limit_right != int(r.end.x)
+					or cam.limit_top != int(r.position.y)
+					or cam.limit_bottom != int(r.end.y)
+				):
 					f.append("E case %s->%s: camera limits not updated" % [tag, side[1]])
 				if not _in_view(player):
 					f.append("E case %s->%s: player not in view after E" % [tag, side[1]])
@@ -283,7 +314,9 @@ func _test_arrive_and_continue() -> Array[String]:
 			await _place(level, tag, room.get_center().x)
 			var player: CharacterBody2D = level.get_player()
 			var dir: float = 1.0 if bx >= player.position.x else -1.0
-			await _drive(level, tag, dir, false, WALK_FRAMES)
+			var first_err: String = await _drive(level, tag, dir, false, WALK_FRAMES)
+			if first_err != "":
+				f.append("continue %s->%s approach: %s" % [tag, side[1], first_err])
 			player.interact_pressed.emit()
 			await physics_frame
 			var start_x: float = player.position.x
@@ -308,7 +341,9 @@ func _test_arrive_and_turn_back() -> Array[String]:
 			await _place(level, tag, room.get_center().x)
 			var player: CharacterBody2D = level.get_player()
 			var dir: float = 1.0 if bx >= player.position.x else -1.0
-			await _drive(level, tag, dir, false, WALK_FRAMES)
+			var first_err: String = await _drive(level, tag, dir, false, WALK_FRAMES)
+			if first_err != "":
+				f.append("turn back %s->%s approach: %s" % [tag, other, first_err])
 			player.interact_pressed.emit()
 			await physics_frame
 			var err: String = await _drive(level, other, -dir, false, WALK_FRAMES)
@@ -321,6 +356,8 @@ func _test_arrive_and_turn_back() -> Array[String]:
 			await physics_frame
 			if level.get_current_room_tag() != tag:
 				f.append("turn back %s->%s: E did not return the player" % [tag, other])
+			elif not _in_view(player):
+				f.append("turn back %s->%s: player not in view after last E" % [tag, other])
 	_free_level(level)
 	return f
 
