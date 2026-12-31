@@ -172,7 +172,7 @@ A run assembles **exactly 3 archetypes**, picks one **variant** of each (eligibi
 
 **A tear pocket (`12-tears.md` §3) counts as one of the archetype's own 5–8 rooms, never an addition on top.** The largest an archetype can be is `18 − 5 − 5 = 8`, tear pocket included — miscounting it as extra is exactly how Signal Tower briefly overflowed the cap (see `14-vertical-slice.md` changelog, corrected).
 
-**The 3 archetypes have a sequence, established by tears (`12-tears.md` §3a).** Archetypes 1 and 2 each carry a chain tear, unlocked with a held rare-tier item (DL-13), leading to the next archetype's own entry room. Archetype 3's tear is a free pocket tear, leading to a self-contained foreign pocket — there's nowhere further to chain to. A player who never finds the key for a chain tear stays in that archetype; this is the exit-condition's social gate applied one level down, not a bug.
+**The 3 archetypes have a sequence, established by tears (`12-tears.md` §3a).** Archetypes 1 and 2 each carry a chain tear, unlocked with a held rare-tier item (DL-13), leading to the next archetype's own entry room. Archetype 3's tear is a free pocket tear, leading to a self-contained foreign pocket — there's nowhere further to chain to. The key is a rare-tier puzzle reward (DL-13), solved for in the room's own puzzle and independent of what a universe hosts. A player who has not yet earned the key for a chain tear stays in that archetype until they do; that is the puzzle at work, not a bug.
 
 ### Anchor tags
 
@@ -286,3 +286,4 @@ The collapse clock is never shown as a number. **The screen is the clock.** A la
 | 2026-08-03 | v10: §7 clarified — a tear pocket counts as one of the archetype's own 5–8 rooms, not an addition on top. Guards against the Signal Tower room-count bug recurring for future archetypes | Claude, rev. @DennieSeth |
 | 2026-08-03 | v11: **§7 — archetype sequence added** (chain tears order the run's 3 archetypes; terminal archetype gets a pocket tear, `12-tears.md` §3a). **§6 — Try Again/New Game post-run screen added.** **V-7 resolved** — vertical slice now spans `14-vertical-slice.md`/`19-vertical-slice-hospital.md`/`20-vertical-slice-long-descent.md` | Claude, rev. @DennieSeth |
 | 2026-12-28 | **T-0493: §7 chain-tear key is a held rare-tier item** (DL-13; standing per DL-14 and DL-17), not a unique. The exit condition (§5) still needs uniques and is unchanged | Claude, rev. pending |
+| 2026-12-31 | **T-0522: §7 the chain-tear key is a rare-tier puzzle reward** (DL-13), no longer a missing "social gate" — the exit condition's social gate stays with uniques (§5). Climax rooms are independent of the key (DL-17) | Claude, rev. pending |

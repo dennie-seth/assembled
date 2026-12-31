@@ -21,7 +21,7 @@ Thematically apt: a tower built to receive and transmit is exactly where a tear 
 | Anchor tag | Room | Path | Contents |
 |---|---|---|---|
 | `signal_tower.ground_relay` | **Ground Relay** | Entry, main | Calm, no entity. Item: **Rusted Transit Pass**. Branch to Records Room. |
-| `signal_tower.records_room` | *Records Room* | Optional branch | **Puzzle-locked**, not item-locked (§5). **Climax Room** (`11` §7, `16` §1) — guaranteed rare/unique delivery, own declared tag. Notes-heavy, safe. `music_cue` tag here. |
+| `signal_tower.records_room` | *Records Room* | Optional branch | **Puzzle-locked**, not item-locked (§5). **Climax Room** (`11` §7, `16` §1, DL-17) — own declared tag; its slot is separate from the key. Puzzle reward: the Resonance Key (§5). Notes-heavy, safe. `music_cue` tag here. |
 | `signal_tower.power_substation` | **Power Substation** | Main | **The Watcher.** Puzzle: restore power — gates the climb, grants **Relay Fuse**. |
 | `signal_tower.equipment_floor` | **Equipment Floor** | Main | **The Sound.** Cluttered, punishes running. Branch to Storage Cache. |
 | `signal_tower.storage_cache` | *Storage Cache* | Optional branch | Item reward: **Copper Coil**. No/low danger. |
@@ -64,15 +64,15 @@ Escalating order, calmest at the base (`11` §1):
 
 ## 5. Puzzle-Locked Climax — Records Room
 
-**No longer item-locked.** Entry is gated by a puzzle, not a held item — resolving the circularity a solo player would otherwise hit (a room that's both the *source* of a unique and the thing a unique is needed to *enter*).
+**No longer item-locked.** Entry is gated by a puzzle, not a held item — resolving the circularity a solo player would otherwise hit (a room whose own reward is a key, and which a held item would also be needed to *enter*).
 
 **Mechanism:** environmental-logic type (`11` §6), distinct from Power Substation's light-chase. Archive drawers show faded wear-marks from repeated use — the correct opening order is read off which drawer faces are most worn, not an active light cue. Session-tier unlock (`10` §3), same as any puzzle gate.
 
-**Reward — Resonance Key (rare-tier key, DL-13).** On solve, the room's Climax slot resolves (`11` §7): the highest-tier item currently hosted by the player's universe, guaranteed *if available* — unique if hosted, else rare, else empty.
+**Reward — Resonance Key (rare-tier item, DL-13).** Solving the Records Room puzzle grants the Resonance Key. It is a rare-tier item and comes from the existing capped spawn pool (`11` §6, `07` §4), like any puzzle reward.
 
-**This is deliberate, not an oversight:** because the Resonance Key specifically is what opens Broadcast Deck's chain tear (§6), full progress through the archetype chain in one sitting depends on a unique currently being hosted — exactly the same social gate the exit condition itself rests on (`01` §5), just applied one level down. A solo playtester without network activity should use **T-0107** (debug grant) to guarantee a Resonance Key for deterministic testing; this is not a bug to fix, it's the pillar ("alone you endure; together you escape") working as intended.
+**Climax slot (DL-17).** The Records Room is still the archetype's Climax room. Its slot follows `11` §7 and is separate from the key.
 
-Using the Key at the tear sends it onward, same as any item-keyed unlock (`10` §3, `07` §3 "use").
+Using the Key at the tear sends it on to another player and keeps the tear open for about one week: see `12` §3a.
 
 ---
 
@@ -82,9 +82,9 @@ Using the Key at the tear sends it onward, same as any item-keyed unlock (`10` �
 |---|---|
 | Anchor tag | `signal_tower.tear` (fixed, one per archetype — `12` §3) |
 | Type | **Chain** (`12` §3a) — Signal Tower is archetype 1 of the run's sequence |
-| Cost | A held **Resonance Key** (§5) — same unlock semantics as an item-locked door |
+| Cost | A held **Resonance Key** (§5), a rare-tier item (DL-13) — same unlock semantics as an item-locked door, `12` §3a |
 | Danger | Whatever Hospital's own entry room holds — not a hazard in the crossing act itself |
-| Trip type | Round trip — the unlock persists once used, so re-crossing (either direction) needs no further key |
+| Trip type | Round trip — while the tear is open (`12` §3a), re-crossing (either direction) needs no further key |
 | Foreignness | **None.** Hospital is still your own assembled run, not another player's universe. Home palette throughout (`12` §3a) |
 | Room budget | Not counted in Signal Tower's own 7 — the destination is Hospital's own entry room, budgeted there (`19`) |
 
@@ -94,7 +94,7 @@ Using the Key at the tear sends it onward, same as any item-keyed unlock (`10` �
 
 | Item | Tier | Source | Notes |
 |---|---|---|---|
-| **Resonance Key** | Rare | Puzzle/Climax reward, Records Room | Opens Broadcast Deck's chain tear. Circulates onward after use. |
+| **Resonance Key** | Rare | Puzzle reward, Records Room | Opens Broadcast Deck's chain tear. Circulates onward after use. |
 | **Relay Fuse** | Common/Rare | Puzzle reward, Power Substation | Gates + rewards the climb. |
 | **Copper Coil** | Common | Spawn pool, Storage Cache | Optional-branch pickup. |
 | **Rusted Transit Pass** | Common | Spawn pool, Ground Relay | Flavor pickup, first thing a player can find. |
@@ -200,4 +200,5 @@ None — VS-1 through VS-4 all resolved. `14` is complete for the vertical-slice
 | 2026-08-03 | v4: **Climax made its own declared tag** (`signal_tower.climax`, co-located with `records_room`/`music_cue`), per `16` §1 — was previously an informal role description, not a lookup-able anchor | Claude, rev. @DennieSeth |
 | 2026-08-03 | v5: **Archetype-chain redesign.** Records Room switched from item-locked to **puzzle-locked** (resolves the entry circularity); its Climax reward renamed **Resonance Key**, which now opens Broadcast Deck's tear — reclassified as a **chain tear** to Hospital (`19`), not a foreign pocket. Dead Frequency Room and the foreign Watcher relocated to Long Descent (`20`) as the run's terminal pocket tear. Signal Tower now 7 rooms (was 8). Power Substation's gate made an explicit object (D). Scope note added (H) clarifying exit/multiplayer systems are deliberately untested solo. Raised by @DennieSeth against a full-playthrough review | Claude, rev. @DennieSeth |
 | 2026-08-18 | **DL-18 (T-0193): §10 sensor parameters updated from side-on blockout measurement.** Top-down estimates voided: "90° cone angle" (sensor is 1-D, no angle) and "~4 s pass, ~2 s pause" (measured: 3 s/direction, 0 s pause, 6 s cycle). Sound walk radius narrowed from "~1–2 tiles" to confirmed 1.5 tiles. M4 finding noted: no safe crossing from cover pillar to door in the physical-patrol model — Power Substation needs a mid-zone alcove or fixed-sweep Watcher redesign. | Claude, rev. pending |
-| 2026-12-28 | **T-0493: Resonance Key is a rare-tier chain-tear key** (DL-13; §5 reward line, §7 item table), not unique. Climax room and its resolution rule (DL-17) unchanged. Open question for @DennieSeth in the commit message of T-0493: §5's "deliberate, not an oversight" paragraph (line 73) still says the chain depends on a unique being hosted, and so does `19-vertical-slice-hospital.md` 56 ("guaranteed if a unique is currently hosted") | Claude, rev. pending |
+| 2026-12-28 | **T-0493: Resonance Key is a rare-tier chain-tear key** (DL-13; §5 reward line, §7 item table), not unique. Climax room and its resolution rule (DL-17) unchanged. T-0522 settles the texts that still tied the key to a hosted unique | Claude, rev. pending |
+| 2026-12-31 | **T-0522: the Resonance Key is the reward of the Records Room puzzle** (§5, §7), a rare-tier item from the capped spawn pool (DL-13), independent of what a universe hosts. The Records Room stays the Climax room, its slot separate from the key (DL-17). The "deliberate, not an oversight" paragraph and the T-0107 advice are removed; transfer and duration are in `12` §3a | Claude, rev. pending |

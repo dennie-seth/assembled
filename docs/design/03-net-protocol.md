@@ -60,6 +60,7 @@ HTTP status carries the class; the body carries the specific cause. The client m
 | 3003 | `ITEM_BLED` — expired before the request landed |
 | 3004 | `OFFERING_ALREADY_CLAIMED` — a **real** error, worth surfacing. Offerings are globally visible, so this means another player got there first |
 | 3005 | `PAYMENT_TYPE_MISMATCH` |
+| 3006 | `ALREADY_UNLOCKED` — a key used on a lock that is already open (`POST /v1/unlocks`, §5). Receipt outcome `lost`; key and expiry unchanged |
 | 4001 | `NO_PROOF_OF_PLAY` — archetype absent from this run (`02-notes-system.md` §7) |
 | 4002 | `VOCAB_TIER_LOCKED` |
 | 4003 | `NOTE_CAP_REACHED` — 5 active (`02-notes-system.md` §9) |
@@ -227,10 +228,15 @@ Claim is one transaction: payment and release together, or neither (INV-4). Beca
 ### Progression
 
 ```
-POST   /v1/unlocks  { variant_id, tag, via_item_id? }  -> 201 { expires_at }
+POST   /v1/unlocks  { variant_id, tag, via_item_id?, transfer_id? }  -> 201 { expires_at }   (no item)
+                                                                    -> 200 <receipt>          (via_item_id)
 GET    /v1/unlocks                                     -> 200 [ ... ]
 GET    /v1/vocabulary                                  -> 200 [ word_id ... ]
 ```
+
+**An unlock needs a `transfer_id` exactly when `via_item_id` is present** (DL-38). Spending an item is a custody change, so it is a transfer of the kind `use` (§4) and gets a receipt; the client mints the `transfer_id` as for any transfer, and a repeated one returns the stored receipt. The receipt of such a transfer also carries the `expires_at` of the unlock. An unlock without an item carries none.
+
+**A key used on a lock that is already open is refused** with 3006 `ALREADY_UNLOCKED`: the receipt reads `lost`, the player keeps the key, and the lock keeps its expiry time.
 
 ---
 
@@ -272,3 +278,4 @@ Exact ceilings: **open (NP-1)**.
 | 2026-08-02 | Initial — receipts with client-minted IDs, enum error codes, lease on mutations, no push, offline persists nothing | Claude, rev. pending |
 | 2026-08-02 | v2: hosting model folded into §3/§5 — items hosted per-universe, offerings global, three visibility classes in one snapshot; escrow row-lock documented; **NP-2 resolved** | Claude, rev. pending |
 | 2026-08-09 | v3: T-0124 — added full response shape for `GET /v1/anchors/{archetype}/{tag}` including field-level docs, error codes, and the items/offerings/notes visibility semantics | Claude, rev. pending |
+| 2026-12-31 | **T-0522: unlock and receipt** — `POST /v1/unlocks` carries a `transfer_id` exactly when `via_item_id` is present (a `use` transfer, receipt with the unlock's `expires_at`); new reason 3006 `ALREADY_UNLOCKED` (DL-38). Basis: DL-13 (rare-tier chain-tear key, transfer not destroy); Climax rooms stay independent of it (DL-17) | Claude, rev. pending |

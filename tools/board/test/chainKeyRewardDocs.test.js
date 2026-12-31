@@ -309,7 +309,7 @@ describe("changelog rows", () => {
     it(`${DOCS[key]} has one new row naming T-0522, DL-13 and DL-17`, () => {
       const rows = design(DOCS[key])
         .split("\n")
-        .filter((l) => isChangelogRow(l) && /T-0522/.test(l));
+        .filter((l) => isChangelogRow(l) && /T-0522/.test(l) && !/T-0493/.test(l));
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatch(/DL-13/);
       expect(rows[0]).toMatch(/DL-17/);

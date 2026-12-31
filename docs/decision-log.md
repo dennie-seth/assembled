@@ -2540,3 +2540,36 @@ branch board/approval-data", with the note "list pushes to develop end" (message
 
 - Switching CI to read the branch. The push to develop goes on unchanged until the next card.
 - The timer and service units, the 24-hour limit and GitHub settings.
+
+## DL-38 — Four rules for the chain-tear key's unlock
+
+**Date:** 2026-12-29
+**Raised by:** T-0522, after DL-13, DL-14 and DL-17 left these four points open.
+**Decided by:** Claude and Codex, from DL-13 and from the net protocol (`03`).
+**Status:** DECIDED. Takes effect once T-0522 is merged to develop.
+**Applies to:** `12` section 3a, `10` sections 3 and 4, `03` section 5, and the simulator, game code
+and server cards that follow (T-0519, T-0523, T-0524).
+
+### Decision
+
+The basis is DL-13: the chain-tear key is a rare-tier puzzle reward, a used key is transferred and
+not destroyed, and an opened tear lasts about one week for the same identity and variant.
+
+1. If the week of an open chain tear ends during a run, the tear stays open until that run ends. A
+   collapse of the universe still ends it at once.
+2. Chain tears do not count towards the final race in `10` section 4. That race is about locks that
+   a unique opened. It also does not replace the exit condition in `01` section 5, which needs several
+   uniques held at the same time.
+3. A key used on a lock that is already open is refused. The player keeps the key, and the lock
+   keeps its expiry time. The protocol reason is 3006 `ALREADY_UNLOCKED`, outcome `lost`.
+4. An unlock that spends an item is a transfer: it carries a `transfer_id` from the client, is a
+   transfer of the kind `use`, and has a receipt that also carries the `expires_at` of the unlock.
+   An unlock without an item carries none.
+
+### Not decided here
+
+- The exact length of the week (T-2 in `10`), shared with the unique-keyed tier.
+- The wording of `16` section 2 on gates ("the unique-keyed unlock economy") and the closing lines of
+  `docs/DESIGN.md` ("One card each"), which still speak of the chain-tear key as open. Both are
+  outside T-0522's scope.
+- Whether the Tactical and Session tiers of `10` section 3 also record an unlock with an expiry.

@@ -58,9 +58,10 @@ Decay duration turns "unlock" into a spectrum, and the ends are different mechan
 |---|---|---|
 | **Tactical** | minutes | A shortcut opened and used *now*. Not progression at all. |
 | **Session** | hours – days | Cross-session convenience. |
-| **Unique-keyed** | **~1 week** (T-2), always < collapse | **The only thing that accumulates.** |
+| **Unique-keyed** | **~1 week** (T-2), always < collapse | **Accumulates, and is the only tier the final race (§4) counts.** |
+| **Chain tear** (rare-tier key, DL-13) | **about one week**, and open until the end of a run that is under way | A chain tear opened with a rare-tier key (`12` §3a). Accumulates like a unique-keyed unlock, but is not part of the final race (§4). |
 
-A month of play is built from **unique-keyed unlocks plus vocabulary**. Nothing else survives.
+A month of play is built from **unique-keyed and chain-tear unlocks plus vocabulary**. These and the vocabulary are what survive between runs (until collapse).
 
 ### How a unique unlock works
 
@@ -79,6 +80,8 @@ unlock(identity, variant_id, tag, expires_at)
 Unique-keyed unlocks decay, and the unique that opened one has circulated away — so it is **not re-doable on demand**.
 
 Each unique unlock therefore starts a **window**. The final act becomes a race: open the remaining unique locks before the earliest ones lapse.
+
+**The race has limits (DL-38).** It covers only locks that a unique opened, not chain tears: a chain tear opened with a rare-tier key does not count towards it. It also does not replace the exit condition in `01` §5, which needs several uniques held at the same time.
 
 **Convergence under decay, socially gated, on a real clock.** This is a far better ending than "wait for the third item to arrive," and it emerged from the decay rule rather than being designed in. Nothing new is required to support it.
 
@@ -152,3 +155,4 @@ Known interaction risks:
 | 2026-08-01 | Collapse cluster: T-5/T-6 resolved — ending/restart flow, first-universe grace multiplier | Claude, rev. @DennieSeth |
 | 2026-08-01 | T-1/T-2 order of magnitude set: collapse ~2–4 weeks (~1.5× first universe), unique decay ~1 week | Claude, rev. @DennieSeth |
 | 2026-08-02 | v2: status line corrected | Claude, rev. pending |
+| 2026-12-31 | **T-0522: §3 gets a chain-tear row** (rare-tier key, about one week, open until a run under way ends; DL-13) and the claims that only unique-keyed unlocks accumulate or survive are corrected. **§4** names its limits: the race covers only locks a unique opened, and does not replace the exit condition (DL-38). Climax rooms are independent of the key (DL-17) | Claude, rev. pending |
