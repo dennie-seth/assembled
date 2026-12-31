@@ -108,6 +108,8 @@ assets/final/lora/*-step[0-9]*.safetensors
 
 # Board tool runtime state (not source)
 tasks/.id-allocator.json
+tasks/.runs/
+tasks/.verdicts/
 
 # Assets (generated, reproducible from assets/src/). "assets/out/" alone
 # anchors to the repo root (a mid-pattern slash anchors in gitignore), so
