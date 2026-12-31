@@ -152,6 +152,11 @@ export function exitCodeForResult(result) {
   const published = result.publishResult;
   if (!published) return 1;
   if (published.status === "needs-person" || published.status === "rejected") return 1;
+  // A duplicate carries the outcome of the entry that already exists; only a known, non-BLOCKED
+  // outcome counts as success. A missing or unknown outcome is never read as success.
+  if (published.status === "duplicate") {
+    return published.outcome === "PASS" || published.outcome === "CHANGES_REQUESTED" ? 0 : 1;
+  }
   if (published.outcome === "BLOCKED") return 1;
   return 0;
 }
@@ -240,6 +245,7 @@ export async function runCodexReviewJob({
   let run = null;
   let termination = null;
   let processGroupGone = true;
+  let startThrew = false;
 
   // The one clean-up function: safe to call twice, serves every way a run can end.
   const endProcessGroup = async () => {
@@ -264,15 +270,22 @@ export async function runCodexReviewJob({
       }
     });
 
-    run = await runner.start({
-      task: { id: taskId },
-      prompt,
-      worktreeDir,
-      boardRunId: runLog.runId,
-      timeoutMs,
-      maxTotalTokens,
-      onStdout: (chunk) => parser.push(chunk)
-    });
+    try {
+      run = await runner.start({
+        task: { id: taskId },
+        prompt,
+        worktreeDir,
+        boardRunId: runLog.runId,
+        timeoutMs,
+        maxTotalTokens,
+        onStdout: (chunk) => parser.push(chunk)
+      });
+    } catch (err) {
+      // start() reports a failed spawn through its returned run, so a throw means we do not know
+      // what exists: keep the lease (the next start is refused and a person looks), pass the error on.
+      startThrew = true;
+      throw err;
+    }
 
     // Liveness of THIS review job, under its own key, never the subject card's.
     await writeRunStateFn({ runsDir, taskId: reviewKey, pid: run.child ? run.child.pid : null, runLogPath: runLog.path });
@@ -293,6 +306,8 @@ export async function runCodexReviewJob({
     let runResult;
     if (!processGroupGone) {
       runResult = { kind: "process-failure", reason: "process-group-not-confirmed-gone", detail: { exitCode } };
+    } else if (run.setupError) {
+      runResult = { kind: "process-failure", reason: "setup-error", detail: run.setupError.message };
     } else if (run.spawnError) {
       runResult = { kind: "process-failure", reason: "spawn-error", detail: run.spawnError.message };
     } else if (run.budgetExceeded) {
@@ -347,7 +362,7 @@ export async function runCodexReviewJob({
       processGroupGone = false;
     }
     if (runLog) await runLog.close().catch(() => {});
-    if (processGroupGone) {
+    if (processGroupGone && !startThrew) {
       await clearRunStateFn({ runsDir, taskId: reviewKey }).catch(() => {});
       await removeOwnLeaseFn({ runsDir, cardId: reviewKey, jobId }).catch(() => {});
     }

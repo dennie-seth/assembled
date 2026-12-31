@@ -1,7 +1,7 @@
 import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { readVerdictEntries as defaultReadVerdictEntries, appendVerdictEntry as defaultAppendVerdictEntry, verdictArchiveDir } from "../lib/verdictArchive.js";
-import { validateCodexVerdictPayload } from "./codexVerdictSchema.js";
+import { validateCodexVerdictPayload, CODEX_VERDICT_OUTCOMES } from "./codexVerdictSchema.js";
 
 /**
  * T-0460: the deterministic publisher. Ordinary code, not the model -- the model's own output
@@ -153,7 +153,7 @@ async function publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, rea
       raw = await readFileFn(markerPath);
     } catch (err) {
       if (err && err.code === "ENOENT") continue;
-      throw err;
+      return { kind: "needs-person", markerPath, reason: "marker-unreadable", unreadable: `the delivery marker (${err && err.code ? err.code : "read error"})` };
     }
     let marker = null;
     try {
@@ -161,10 +161,17 @@ async function publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, rea
     } catch {
       marker = null;
     }
-    if (marker && marker.completed) {
-      return { kind: "duplicate", entry: marker.entry ?? null };
+    // A completed marker counts only when it says so exactly and carries an entry of THIS
+    // delivery with a known outcome; anything else is treated like an unfinished marker.
+    if (marker && marker.completed === true && marker.entry && marker.entry.deliveryId === deliveryId && CODEX_VERDICT_OUTCOMES.includes(marker.entry.outcome)) {
+      return { kind: "duplicate", entry: marker.entry };
     }
-    const existing = await readEntriesFn(tasksDir, taskId);
+    let existing;
+    try {
+      existing = await readEntriesFn(tasksDir, taskId);
+    } catch (err) {
+      return { kind: "needs-person", markerPath, reason: "archive-unreadable", unreadable: `the verdict archive (${err && err.message ? err.message : "read error"})` };
+    }
     const already = existing.find((e) => e.deliveryId === deliveryId);
     if (already) {
       return { kind: "duplicate", entry: already };
@@ -174,18 +181,19 @@ async function publishEntryAtMostOnce({ tasksDir, taskId, deliveryId, entry, rea
   return { kind: "needs-person", markerPath };
 }
 
-function needsPersonResult(markerPath) {
+function needsPersonResult(markerPath, { reason = "unfinished-delivery-marker", unreadable } = {}) {
+  const what = unreadable ? ` ${unreadable[0].toUpperCase()}${unreadable.slice(1)} could not be read.` : "";
   return {
     status: "needs-person",
     markerPath,
-    reason: "unfinished-delivery-marker",
-    message: `A delivery marker without a matching archive entry exists at ${markerPath}. Nothing was appended and the marker was left alone. A person must check whether the job that made it is still running, and whether the entry reached the archive, before anyone removes the file.`
+    reason,
+    message: `A delivery marker without a matching archive entry exists at ${markerPath}.${what} Nothing was appended and the marker was left alone. A person must check whether the job that made it is still running, and whether the entry reached the archive, before anyone removes the file.`
   };
 }
 
 /** Maps the publish outcome to the caller-facing result; `publishedResult` is what a fresh publish returns. */
 function finishPublish(published, publishedResult) {
-  if (published.kind === "needs-person") return needsPersonResult(published.markerPath);
+  if (published.kind === "needs-person") return needsPersonResult(published.markerPath, published);
   if (published.kind === "duplicate") {
     return { status: "duplicate", outcome: published.entry ? published.entry.outcome : undefined, entry: published.entry };
   }

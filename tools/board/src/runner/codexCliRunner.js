@@ -177,6 +177,7 @@ export class CodexCliRunner extends AgentRunner {
       child,
       invocation,
       spawnError: null,
+      setupError: null,
       timedOut: false,
       budgetExceeded: false,
       closeTimedOut: false,
@@ -204,74 +205,88 @@ export class CodexCliRunner extends AgentRunner {
       if (emitter && typeof emitter.on === "function") emitter.on(event, handler);
     };
 
-    // Spend ceiling (reactive, see DEFAULT_MAX_TOTAL_TOKENS): cumulative usage is tallied off the
-    // same NDJSON stream the caller reads.
-    let budgetBuffer = "";
-    let cumulativeTokens = 0;
-    const trackBudget = (chunk) => {
-      if (!(typeof maxTotalTokens === "number" && maxTotalTokens > 0) || run.budgetExceeded) return;
-      budgetBuffer += chunk.toString();
-      let newlineIndex;
-      while ((newlineIndex = budgetBuffer.indexOf("\n")) !== -1) {
-        const line = budgetBuffer.slice(0, newlineIndex);
-        budgetBuffer = budgetBuffer.slice(newlineIndex + 1);
-        if (line.trim().length === 0) continue;
-        let event;
-        try {
-          event = JSON.parse(line);
-        } catch {
-          continue; // a stray non-JSON line -- same tolerance as codexResultExtractor.js
-        }
-        if (event && event.type === "turn.completed" && event.usage) {
-          cumulativeTokens += sumUsageTokens(event.usage);
-          if (cumulativeTokens > maxTotalTokens) {
-            run.budgetExceeded = true;
-            this.kill(run);
-            return;
+    // After a successful spawn nothing below may throw out of start(): a failure to set up the
+    // listeners, stdin or the timer ends the process group, settles `run.closed` and is reported
+    // as `run.setupError`. The caller decides what that means (BLOCKED, never PASS).
+    try {
+
+      // Spend ceiling (reactive, see DEFAULT_MAX_TOTAL_TOKENS): cumulative usage is tallied off the
+      // same NDJSON stream the caller reads.
+      let budgetBuffer = "";
+      let cumulativeTokens = 0;
+      const trackBudget = (chunk) => {
+        if (!(typeof maxTotalTokens === "number" && maxTotalTokens > 0) || run.budgetExceeded) return;
+        budgetBuffer += chunk.toString();
+        let newlineIndex;
+        while ((newlineIndex = budgetBuffer.indexOf("\n")) !== -1) {
+          const line = budgetBuffer.slice(0, newlineIndex);
+          budgetBuffer = budgetBuffer.slice(newlineIndex + 1);
+          if (line.trim().length === 0) continue;
+          let event;
+          try {
+            event = JSON.parse(line);
+          } catch {
+            continue; // a stray non-JSON line -- same tolerance as codexResultExtractor.js
+          }
+          if (event && event.type === "turn.completed" && event.usage) {
+            cumulativeTokens += sumUsageTokens(event.usage);
+            if (cumulativeTokens > maxTotalTokens) {
+              run.budgetExceeded = true;
+              this.kill(run);
+              return;
+            }
           }
         }
+      };
+
+      on(child.stdout, "data", (chunk) => {
+        run.stdout += chunk.toString();
+        if (typeof onStdout === "function") onStdout(chunk);
+        trackBudget(chunk);
+      });
+      on(child.stderr, "data", (chunk) => {
+        run.stderr += chunk.toString();
+      });
+      on(child, "error", (err) => {
+        run.spawnError = err;
+        settle({ exitCode: null, signal: null, spawnError: err });
+      });
+      on(child, "exit", (code, signal) => {
+        run.exitCode = code;
+        if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
+        if (settled || !(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) return;
+        graceTimer = this.setTimeoutFn(() => {
+          // A leftover child still holds a pipe open: stop waiting, end the group, report it.
+          run.closeTimedOut = true;
+          this.terminateGroup(run).catch(() => {});
+          settle({ exitCode: code, signal: signal ?? null, closeTimedOut: true });
+        }, this.closeGraceMs);
+      });
+      on(child, "close", (code, signal) => {
+        settle({ exitCode: code ?? run.exitCode, signal: signal ?? null });
+      });
+
+      if (child.stdin) {
+        if (typeof child.stdin.on === "function") child.stdin.on("error", () => {});
+        child.stdin.write(invocation.prompt);
+        child.stdin.end();
       }
-    };
 
-    on(child.stdout, "data", (chunk) => {
-      run.stdout += chunk.toString();
-      if (typeof onStdout === "function") onStdout(chunk);
-      trackBudget(chunk);
-    });
-    on(child.stderr, "data", (chunk) => {
-      run.stderr += chunk.toString();
-    });
-    on(child, "error", (err) => {
-      run.spawnError = err;
-      settle({ exitCode: null, signal: null, spawnError: err });
-    });
-    on(child, "exit", (code, signal) => {
-      run.exitCode = code;
-      if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
-      if (settled || !(typeof this.closeGraceMs === "number" && this.closeGraceMs > 0)) return;
-      graceTimer = this.setTimeoutFn(() => {
-        // A leftover child still holds a pipe open: stop waiting, end the group, report it.
-        run.closeTimedOut = true;
-        this.terminateGroup(run).catch(() => {});
-        settle({ exitCode: code, signal: signal ?? null, closeTimedOut: true });
-      }, this.closeGraceMs);
-    });
-    on(child, "close", (code, signal) => {
-      settle({ exitCode: code ?? run.exitCode, signal: signal ?? null });
-    });
-
-    if (child.stdin) {
-      if (typeof child.stdin.on === "function") child.stdin.on("error", () => {});
-      child.stdin.write(invocation.prompt);
-      child.stdin.end();
-    }
-
-    // Bounded runtime: a review that never exits gets ended rather than left running.
-    if (typeof timeoutMs === "number" && timeoutMs > 0) {
-      timeoutTimer = this.setTimeoutFn(() => {
-        run.timedOut = true;
-        this.kill(run);
-      }, timeoutMs);
+      // Bounded runtime: a review that never exits gets ended rather than left running.
+      if (typeof timeoutMs === "number" && timeoutMs > 0) {
+        timeoutTimer = this.setTimeoutFn(() => {
+          run.timedOut = true;
+          this.kill(run);
+        }, timeoutMs);
+      }
+    } catch (err) {
+      run.setupError = err;
+      try {
+        await this.terminateGroup(run);
+      } catch {
+        // the outcome is memoized on the run; the caller reads it again through terminateGroup
+      }
+      settle({ exitCode: null, signal: null, setupError: err });
     }
 
     return run;
@@ -315,14 +330,21 @@ export class CodexCliRunner extends AgentRunner {
     const child = run.child;
     const pid = child.pid;
     if (!isValidPid(pid)) {
+      // Without a valid pid nothing can be proved about the group. The one exception is a spawn
+      // that is confirmed to have failed: no pid and an error whose syscall is the spawn itself
+      // (`run.spawnError` alone is no proof -- it is set on every `error` event).
+      const err = run.spawnError;
+      if ((pid === undefined || pid === null) && err && typeof err.syscall === "string" && err.syscall.startsWith("spawn")) {
+        return { gone: true, signalledGroup: false };
+      }
       if (typeof child.kill === "function") {
         try {
-          child.kill("SIGTERM");
+          child.kill("SIGTERM"); // the child handle, never a number: nothing is known about the group
         } catch {
           // already dead
         }
       }
-      return { gone: true, signalledGroup: false };
+      return { gone: false, signalledGroup: false };
     }
 
     const probe = () => {
