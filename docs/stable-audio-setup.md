@@ -248,7 +248,7 @@ New-NetFirewallRule -DisplayName "Stable Audio Open 8002 (WSL)" -Direction Inbou
 if it ever changes across a WSL restart.) Re-verify after applying with:
 
 ```sh
-wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8002/health"
+wsl -d Ubuntu-24.04 -- bash -lc "curl -s http://172.18.192.1:8002/health"
 ```
 
 ### Manual live smoke (not run by this agent — WSL can't reach this port yet)

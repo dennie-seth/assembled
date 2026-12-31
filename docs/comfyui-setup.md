@@ -71,7 +71,7 @@ command in a Scheduled Task or NSSM service as a follow-up.
 - The root cause then was that Windows Firewall had two pre-existing **Block** rules
   (`Get-NetFirewallRule -DisplayName python.exe`) — inbound TCP and UDP,
   Public profile, program
-  `C:\users\denni\appdata\local\programs\python\python312\python.exe`, any
+  `$env:LOCALAPPDATA\Programs\Python\Python312\python.exe`, any
   remote address. The primary Ethernet adapter was on the Public profile.
   The TCP Block rule applies to the connection from WSL if the receiving
   interface uses that profile and the program matches. Windows-local loopback
@@ -79,23 +79,44 @@ command in a Scheduled Task or NSSM service as a follow-up.
 - **The fix is two steps, both made by hand as admin on the Windows host (never by an agent).**
   The port rule alone is not enough: a matching Block rule beats an Allow rule, in whatever
   order the rules were made. (The UDP rule of the pair does not affect this HTTP connection.)
-  1. Get the two Block rules named above out of the way. First check that they are the inbound
-     Public-profile rules for that `python.exe`. Disabling them is the narrower way, because it
-     makes no new Allow rule (Allow rules that already exist may then take effect):
+  1. Get the TCP Block rule out of the way. First list the candidates; this changes nothing:
      ```powershell
-     Get-NetFirewallRule -DisplayName "python.exe" | Where-Object Action -eq Block | Disable-NetFirewallRule
+     $rules = @(Get-NetFirewallRule -DisplayName "python.exe" |
+       Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" -and $_.Enabled -eq "True" } |
+       ForEach-Object {
+         [pscustomobject]@{
+           Rule      = $_
+           Name      = $_.Name
+           Direction = $_.Direction
+           Profile   = $_.Profile
+           Protocol  = ($_ | Get-NetFirewallPortFilter).Protocol
+           Program   = ($_ | Get-NetFirewallApplicationFilter).Program
+         }
+       } | Where-Object Protocol -eq "TCP")
+     $rules | Format-List Name, Direction, Profile, Protocol, Program
      ```
-     The wider way is to set these two rules to Allow: that lets inbound TCP and UDP in on every
-     port of that `python.exe`, within the rules' profile. This PC is set up in the wider way
-     today: on 31 December 2026 both rules stood on Allow, with the port rule beside them (read
-     on the live machine).
+     Find the rule whose `Program` is the `python.exe` that runs ComfyUI (here
+     `$env:LOCALAPPDATA\Programs\Python\Python312\python.exe`) and whose `Profile` covers the network
+     that WSL comes in on (Public, when T-0070 was written). Then disable only that rule, in the same
+     window. `[0]` is the first entry of the list; use the number of the rule you checked.
+     The rule itself is passed on, because `-Name` would read characters such as `[` or `*` as wildcards:
+     ```powershell
+     $rules[0].Rule | Disable-NetFirewallRule
+     ```
+     If the list is empty, there is nothing to disable. The UDP rule stays as it is: ComfyUI uses TCP.
+     Disabling is the narrower way, because it makes no new Allow rule (Allow rules that already exist
+     may then take effect). The wider way is to set the checked rule to Allow
+     (`$rules[0].Rule | Set-NetFirewallRule -Action Allow`): that lets TCP in on every port of that
+     `python.exe`, within the rule's profile. This PC is set up in the wider way today: on 31 December
+     2026 its TCP and UDP rules both stood on Allow, with the port rule beside them (read on the live
+     machine).
   2. The port rule, limited to ComfyUI's port. Run it only if the rule does not exist yet. It
      does not narrow a wider Allow rule for the program.
      ```powershell
      New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
      ```
   After that, re-verify with:
-  `wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8188/system_stats"`
+  `wsl -d Ubuntu-24.04 -- bash -lc "curl -s http://172.18.192.1:8188/system_stats"`
   (the gateway IP, not `localhost` — this host is NAT-mode WSL networking,
   not mirrored, so `localhost` doesn't cross the boundary. Re-check the IP
   with `ip route show default` inside WSL if the network is ever
