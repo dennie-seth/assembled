@@ -60,7 +60,7 @@ Not decisions so much as estimates. Most need the first authored asset to exist 
 
 | # | Question | Unblocks |
 |---|---|---|
-| **V-5** | Home palette: colour count + hex values | **Phase 6 — last blocker for the art pipeline** |
+| ~~**V-5**~~ | ~~Home palette: colour count + hex values~~ — **resolved.** Resolved by T-0105: extracted from an approved concept sheet (`docs/design/13-asset-pipeline.md` §6.6; the palette is `assets/final/palette/home_palette.json`) | — |
 | **A-2** | Asset inventory: tiles / props / characters / VFX / UI | Phase 6 scope |
 | **A-3** | Variant authoring budget — hours for a second Hospital | V-9, and the whole variety model's affordability |
 | **A-4** | Chroma-intensity shader ramp vs. collapse proximity | Phase 6 |
@@ -75,7 +75,7 @@ Not decisions so much as estimates. Most need the first authored asset to exist 
 | **AU-5** | SFX inventory count | Phase 7 scope |
 | **V-12** | Archetype size distribution — how many of the 12–15 are "small" vs. "large" (`01` §7) | content budget, assembler tuning |
 
-> **V-5 is the only one blocking active work.** The rest can wait for the first tileset.
+> **Nothing here blocks active work.** V-5 was the last blocker and is resolved (above). The rest can wait for the first tileset.
 
 **Resolved — A-1: tile size is 16px**, rooms authored on a 24×14 grid with an 8px non-gameplay band (**05 Art Direction** §5, **13 Asset Pipeline** §3.3).
 
@@ -121,10 +121,10 @@ Partly answered by design decisions since. Recorded for completeness.
 3. ~~A-III secret drops~~ — cut.
 4. ~~V-11, T-6, T-5, S-6 — the collapse cluster.~~ — done, see §2.
 5. ~~NEW-1, NEW-2, E-5, E-9, N-5 — mechanical edges.~~ — done, see §2.
-6. **V-5** whenever the first tileset is being made. Not before.
+6. ~~V-5 whenever the first tileset is being made.~~ — resolved by T-0105, see §3.
 7. ~~E-7 before the sim's tuning sweep.~~ — done, see §4.
 
-**V-5 is now the only active blocker.** T-1/T-2 order of magnitude is set; the sim can run its tuning sweep whenever it's built. Everything else can wait for playtest data or the simulation.
+**No question blocks active work now** (V-5 is resolved). T-1/T-2 order of magnitude is set; the sim can run its tuning sweep whenever it's built. Everything else can wait for playtest data or the simulation.
 
 ## Changelog
 

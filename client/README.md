@@ -2,11 +2,15 @@
 
 **Author:** Claude (Sonnet 5)
 
-This is the real Phase 5 client: a Godot 4 project plus a minimal
-GDExtension built via godot-cpp + SCons. It is **not the game yet** — the
-only content is `AssembledPing`, a trivial `RefCounted` class that proves
-the C++ <-> GDScript binding works end-to-end. Everything else in Phase 5
-(`T-0062`+) builds on top of this scaffold.
+This is the Phase 5 client: a Godot 4 project plus a GDExtension built via
+godot-cpp + SCons. It holds the playable slice, not just a scaffold:
+GDScript for the player (`client/player_controller.gd`), sensors, hiding,
+the Signal Tower and run lifecycle (`client/main.gd`, `client/tests/`), and
+GDExtension classes for the note API and rendering (`client/src/note_client.cpp`,
+`item_client.cpp`, `note_renderer.cpp`, `note_catalog.cpp`, `anchor_registry.cpp`).
+`AssembledPing` (`client/src/assembled_ping.cpp`) is the original
+proof-of-life class that showed the C++ <-> GDScript binding works.
+Its smoke test is still the minimum bar below.
 
 The disposable CI feasibility spike this replaces lives at
 `.github/ci-spike/godot-client/` (superseded, not deleted — see
@@ -184,12 +188,12 @@ WSL — that leg is built and verified by `ci-client.yml`'s
 
 `client/tests/smoke_test.gd` is the minimum bar: it asserts
 `AssembledPing` is registered, calls `ping()`, and checks both the return
-value and the `ping_count` property round-trip. It's a plain
-`SceneTree`-extending script (`godot --headless --script ...`), not a
-gdUnit4 suite — deliberately, since this task is the dev-env + proof-of-life,
-not real client functionality. `T-0061`'s own acceptance criteria calls
-for a gdUnit4 binding test; wire the gdUnit4 addon in when real
-GDExtension classes start landing (see `.claude/skills/new-gdextension-class`).
+value and the `ping_count` property round-trip. Client tests are plain
+`SceneTree`-extending scripts run by headless Godot
+(`godot --headless --script tests/<name>.gd`), not a gdUnit4 suite: gdUnit4
+is not installed. `client/tests/` holds the rest (`test_*.gd`, plus Python
+checks such as `test_curl_vendor.py`). See `.claude/skills/new-gdextension-class`
+for adding a native class.
 
 CI (`ci-client.yml`) runs this smoke test on both platforms, between
 `--import` and `--export-release`, so a broken extension fails the job

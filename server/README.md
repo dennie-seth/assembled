@@ -1,9 +1,13 @@
 # server
 
-C++ / Drogon / PostgreSQL backend. This is the **dev-environment scaffold**
-(T-0040/T-0041/T-0042/T-0050): a real build/test/DB toolchain and a
-`GET /health` proof-of-life, not the notes/items/economy API from
-`docs/design/03-net-protocol.md` and `docs/design/04-data-model.md` yet.
+C++ / Drogon / PostgreSQL backend. It serves the API described in
+`docs/design/03-net-protocol.md` over the schema in
+`docs/design/04-data-model.md`: controllers in `server/src/` for notes
+(`NoteController.cpp`), anchors, identity, items, offerings, petitions and
+vocabulary, plus `/health` and `/healthz`, and a sweep worker
+(`SweepWorker.cpp`). Migrations `server/migrations/001`–`018` create the schema.
+It began as the dev-environment scaffold (T-0040/T-0041/T-0042/T-0050), whose
+build/test/DB toolchain is described below.
 
 ## Dependency manager: apt, not vcpkg/Conan
 
