@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from conftest import make_cfg
 from sim.engine import SimEngine
-from sim.types import AgentState, Rarity
+from sim.config import SimConfig
+from sim.types import AgentState, ItemInstance, Rarity
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -579,11 +580,30 @@ class TestRecipientPolicy:
 # ---------------------------------------------------------------------------
 
 
+FAR_FUTURE = 100_000
+
+
+def _put_world_item(engine: SimEngine, instance_id: int, type_id: int, rarity: Rarity) -> None:
+    engine.state.items[instance_id] = ItemInstance(
+        instance_id=instance_id,
+        type_id=type_id,
+        rarity=rarity,
+        holder=None,
+        anchor=0,
+        bleed_at=FAR_FUTURE,
+    )
+
+
 class TestChainKeyConsumption:
+    """The chain-tear key is a RARE item (DL-13); uniques are never spent."""
+
     def _pickup_cfg(self, **overrides):
+        # One player has room for no rare (int(0.2 * 1) == 0): the cap would remove a
+        # hand-placed rare before pickup, so these tests use k_r=1.0 and no uniques.
         defaults = dict(
             initial_population=1,
-            unique_count=1,
+            k_r=1.0,
+            unique_count=0,
             join_rate=0.0,
             quit_rate=0.0,
             idle_probability=0.0,
@@ -597,31 +617,37 @@ class TestChainKeyConsumption:
         defaults.update(overrides)
         return make_cfg(**defaults)
 
-    def test_destroy_mode_permanently_removes_the_unique(self):
-        cfg = self._pickup_cfg(chain_key_mode="destroy")
+    def _engine_with_rare(self, **overrides):
+        cfg = self._pickup_cfg(**overrides)
         engine = SimEngine(cfg, seed=0)
-        agent_id = next(iter(engine.state.agents))
+        _put_world_item(engine, 500, cfg.num_item_types_common, Rarity.RARE)
+        return cfg, engine, next(iter(engine.state.agents))
+
+    def test_default_mode_is_transfer_and_key_is_off_by_default(self):
+        assert SimConfig().chain_key_mode == "transfer"
+        assert SimConfig().chain_key_enabled is False
+
+    def test_destroy_mode_permanently_removes_the_rare(self):
+        _cfg, engine, agent_id = self._engine_with_rare(chain_key_mode="destroy")
 
         engine.tick()
 
-        assert _count(engine, Rarity.UNIQUE) == 0
+        assert _count(engine, Rarity.RARE) == 0
         assert engine.state.agents[agent_id].chain_progress == 1
 
-    def test_transfer_mode_keeps_the_unique_in_circulation(self):
-        cfg = self._pickup_cfg(chain_key_mode="transfer")
-        engine = SimEngine(cfg, seed=0)
-        agent_id = next(iter(engine.state.agents))
+    def test_transfer_mode_keeps_the_rare_in_circulation(self):
+        _cfg, engine, agent_id = self._engine_with_rare(chain_key_mode="transfer")
 
         engine.tick()
 
-        assert _count(engine, Rarity.UNIQUE) == 1
-        item = next(iter(engine.state.items.values()))
+        assert _count(engine, Rarity.RARE) == 1
+        item = engine.state.items[500]
         assert item.anchor is not None
         assert item.holder is None
         assert engine.state.agents[agent_id].chain_progress == 1
 
-    def test_disabled_by_default_falls_back_to_ordinary_held_bleed(self):
-        cfg = self._pickup_cfg(chain_key_enabled=False)
+    def test_unique_is_kept_with_longer_bleed_not_spent(self):
+        cfg = self._pickup_cfg(unique_count=1, chain_key_mode="destroy")
         engine = SimEngine(cfg, seed=0)
         agent_id = next(iter(engine.state.agents))
 
@@ -631,31 +657,135 @@ class TestChainKeyConsumption:
         item = next(iter(engine.state.items.values()))
         assert item.holder == agent_id
         assert engine.state.agents[agent_id].chain_progress == 0
+        mult = cfg.unique_held_bleed_multiplier
+        lo = 1 + int(cfg.held_bleed_min * mult)
+        hi = 1 + int(cfg.held_bleed_max * mult)
+        assert lo <= item.bleed_at <= hi
+
+    def test_disabled_falls_back_to_ordinary_held_bleed(self):
+        cfg, engine, agent_id = self._engine_with_rare(chain_key_enabled=False)
+
+        engine.tick()
+
+        assert _count(engine, Rarity.RARE) == 1
+        item = engine.state.items[500]
+        assert item.holder == agent_id
+        assert engine.state.agents[agent_id].chain_progress == 0
+        assert 1 + cfg.held_bleed_min <= item.bleed_at <= 1 + cfg.held_bleed_max
 
     def test_stops_consuming_once_crossings_required_reached(self):
-        cfg = self._pickup_cfg(chain_key_mode="destroy", chain_key_crossings_required=1)
-        engine = SimEngine(cfg, seed=0)
-        agent_id = next(iter(engine.state.agents))
+        cfg, engine, agent_id = self._engine_with_rare(
+            chain_key_mode="destroy", chain_key_crossings_required=1
+        )
 
-        engine.tick()  # crosses once, unique #1 destroyed
+        engine.tick()  # crosses once, rare #500 destroyed
         assert engine.state.agents[agent_id].chain_progress == 1
 
-        # Give the agent a second unique — it should NOT be consumed now.
-        from sim.types import ItemInstance
-
-        engine.state.items[7777] = ItemInstance(
-            instance_id=7777,
-            type_id=cfg.num_item_types_common + cfg.num_item_types_rare,
-            rarity=Rarity.UNIQUE,
-            holder=None,
-            anchor=0,
-            bleed_at=FAR_FUTURE,
-        )
+        # A player with all crossings keeps the next rare, with its usual bleed time.
+        _put_world_item(engine, 7777, cfg.num_item_types_common, Rarity.RARE)
         engine.tick()
 
         assert 7777 in engine.state.items
-        assert engine.state.items[7777].holder == agent_id
+        item = engine.state.items[7777]
+        assert item.holder == agent_id
         assert engine.state.agents[agent_id].chain_progress == 1
+        assert 2 + cfg.held_bleed_min <= item.bleed_at <= 2 + cfg.held_bleed_max
+
+    def test_destroyed_rare_frees_its_cap_slot_for_a_new_spawn(self):
+        # Fixed P=1, cap = int(1.0 * 1) = 1; a rare spawns every tick the slot is free.
+        cfg = self._pickup_cfg(chain_key_mode="destroy", spawn_rate_rare=1.0, num_anchors=1)
+        engine = SimEngine(cfg, seed=0)
+        agent_id = next(iter(engine.state.agents))
+        cap = int(cfg.k_r * engine.state.population)
+        assert _count(engine, Rarity.RARE) == 0
+
+        engine.tick()  # a rare spawns into the free slot, is picked up and spent
+        assert engine.state.agents[agent_id].chain_progress == 1
+        assert _count(engine, Rarity.RARE) == 0  # slot free again
+        assert engine.state.agents[agent_id].items_received == 1
+
+        engine.tick()  # a NEW rare spawns into the freed slot and is spent too
+        assert engine.state.agents[agent_id].chain_progress == 2
+        assert _count(engine, Rarity.RARE) == 0
+        assert engine.state.agents[agent_id].items_received == 2
+
+        engine.tick()  # crossings done: the next new rare is kept, within the cap
+        assert engine.state.agents[agent_id].chain_progress == 2
+        assert _count(engine, Rarity.RARE) == 1
+        assert _count(engine, Rarity.RARE) <= cap
+
+    def test_no_rare_spawning_means_nobody_crosses_and_nothing_fails(self):
+        cfg = make_cfg(
+            initial_population=5,
+            k_r=0.0,
+            spawn_rate_rare=0.0,
+            unique_count=5,
+            join_rate=0.0,
+            quit_rate=0.0,
+            chain_key_enabled=True,
+        )
+        engine = SimEngine(cfg, seed=3)
+        engine.run(200)
+        assert all(a.chain_progress == 0 for a in engine.state.agents.values())
+        assert _count(engine, Rarity.RARE) == 0
+
+    def test_spent_rare_still_counts_as_received_and_grants_its_unlock(self):
+        cfg, engine, agent_id = self._engine_with_rare(chain_key_mode="destroy")
+
+        engine.tick()
+
+        assert engine.state.agents[agent_id].items_received == 1
+        unlocks = [u for u in engine.state.unlocks.values() if u.agent_id == agent_id]
+        assert len(unlocks) == 1
+        assert unlocks[0].tag == cfg.num_item_types_common
+        assert unlocks[0].tier == "session"
 
 
-FAR_FUTURE = 100_000
+# ---------------------------------------------------------------------------
+# Nothing changes with the key off (values stored on the pre-DL-13 code)
+# ---------------------------------------------------------------------------
+
+_KEY_OFF_RUNS = [
+    (
+        dict(initial_population=10, join_rate=0.0, quit_rate=0.0),
+        7,
+        500,
+        dict(pop=10, counts=(20, 2, 5), received=233, progress=0, complete=2,
+             custody=230, unlocks=100, nxt=0.4363580400233249),
+    ),
+    (
+        dict(initial_population=30, join_rate=0.05, quit_rate=0.001),
+        42,
+        1500,
+        dict(pop=42, counts=(51, 8, 5), received=2378, progress=0, complete=3,
+             custody=2337, unlocks=811, nxt=0.012247419960103145),
+    ),
+    (
+        dict(initial_population=20, k_r=1.0, spawn_rate_rare=0.01),
+        3,
+        400,
+        dict(pop=45, counts=(17, 44, 5), received=596, progress=0, complete=0,
+             custody=537, unlocks=482, nxt=0.8289883901047786),
+    ),
+]
+
+
+class TestKeyOffRegression:
+    def test_runs_with_key_off_match_stored_values(self):
+        for overrides, seed, ticks, want in _KEY_OFF_RUNS:
+            engine = SimEngine(SimConfig(chain_key_enabled=False, **overrides), seed=seed)
+            engine.run(ticks)
+            st = engine.state
+            got_counts = (
+                _count(engine, Rarity.COMMON),
+                _count(engine, Rarity.RARE),
+                _count(engine, Rarity.UNIQUE),
+            )
+            assert st.population == want["pop"], (overrides, seed)
+            assert got_counts == want["counts"], (overrides, seed)
+            assert sum(a.items_received for a in st.agents.values()) == want["received"]
+            assert sum(a.chain_progress for a in st.agents.values()) == want["progress"]
+            assert sum(1 for a in st.agents.values() if a.is_complete) == want["complete"]
+            assert sum(it.custody_depth for it in st.items.values()) == want["custody"]
+            assert len(st.unlocks) == want["unlocks"]
+            assert engine._rng.random() == want["nxt"], (overrides, seed)
