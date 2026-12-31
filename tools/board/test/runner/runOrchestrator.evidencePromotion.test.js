@@ -14,7 +14,7 @@ import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
  * worktree being removed a few lines later in `_handlePass`. See evidencePromotion.js and
  * docs/assets/evidence-promotion.md. This drives a real PASS through `RunOrchestrator` with a
  * real temp directory standing in for the card's worktree (so the promoted files are actually
- * written to disk), the same split `runOrchestrator.approvalLedgerRegen.test.js` uses for the
+ * written to disk), the same split the (removed) ledger-regeneration test used for the
  * sibling pre-commit step.
  */
 

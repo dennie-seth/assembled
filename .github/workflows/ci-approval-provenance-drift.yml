@@ -15,9 +15,9 @@ on:
     paths:
       - "ASSET_PROVENANCE.md"
       - "tasks/**"
-      - "tools/board/approval-ledger.json"
       - "tools/board/src/lib/approvalGate.js"
       - "tools/board/src/lib/approvalLedger.js"
+      - "tools/board/src/lib/approvalSnapshotSource.js"
       - "tools/board/src/lib/approvalProvenanceDrift.js"
       - "tools/board/src/lib/gitAddedLines.js"
       - "tools/board/scripts/checkApprovalProvenanceDrift.js"
@@ -28,9 +28,9 @@ on:
     paths:
       - "ASSET_PROVENANCE.md"
       - "tasks/**"
-      - "tools/board/approval-ledger.json"
       - "tools/board/src/lib/approvalGate.js"
       - "tools/board/src/lib/approvalLedger.js"
+      - "tools/board/src/lib/approvalSnapshotSource.js"
       - "tools/board/src/lib/approvalProvenanceDrift.js"
       - "tools/board/src/lib/gitAddedLines.js"
       - "tools/board/scripts/checkApprovalProvenanceDrift.js"
@@ -63,18 +63,17 @@ jobs:
       - run: npm ci
         working-directory: tools/board
 
-      # NOTE (T-0292): this runs in fs mode (FsTaskStore over tasks/*.md), never db mode -- the
-      # board's sqlite db lives outside git by design (docs/design/cards-to-database.md) and is
-      # not reachable from this fresh checkout. FsTaskStore alone stops at T-0222, so on its own
-      # it cannot resolve any later card's real verdict. checkApprovalProvenanceDrift.js closes
-      # that gap by falling back to the committed tools/board/approval-ledger.json (see
-      # approvalLedger.js) for exactly the ids the live fs store can't resolve -- the board stays
-      # authoritative (the ledger never overrides a live task), and CI performs a real check
-      # instead of failing closed on every provenance PR the way it did before T-0292 (observed on
-      # PR #315: 3 unverifiable-approval-claim failures for db-mode-only ids). If an id resolves
-      # via neither the live store nor the ledger, this job still fails closed and reports
-      # unverifiable-approval-claim -- "couldn't check" never reads as "passed" (docs/decision-log.md
-      # DL-27). See docs/decision-log.md DL-27's addendum and
-      # docs/T-0286-claude-instruction-edit-blocked-attempt-log.md for the live board-side backstop
-      # (approvalProvenanceStaleNotice) that also covers approval-time staleness.
+      # NOTE (T-0292, T-0521): this runs in fs mode (FsTaskStore over tasks/*.md), never db mode -- the
+      # board's sqlite db lives outside git by design (docs/design/cards-to-database.md) and is not
+      # reachable from this fresh checkout. FsTaskStore alone stops at T-0222, so the approval record
+      # for later cards comes from the snapshot on the data branch `board/approval-data`
+      # (tools/board/src/lib/approvalSnapshotSource.js). The script fetches that branch from this
+      # repository, works out the head's commit SHA once, and reads the snapshot and its parent only
+      # by SHA, so a publication during the job changes nothing. It never reads a file of the pull
+      # request: a `tools/board/approval-ledger.json` there is ignored. The job fails, with the reason
+      # and the snapshot's commit, date, age and card count in its log, when the snapshot is missing,
+      # unreadable, dated in the future, older than 24h or incomplete -- also when no claim needed it.
+      # If an id resolves via neither the live store nor the snapshot, it still fails closed and
+      # reports unverifiable-approval-claim -- "couldn't check" never reads as "passed"
+      # (docs/decision-log.md DL-27). See docs/design/approval-ledger-invariants.md.
       - run: node tools/board/scripts/checkApprovalProvenanceDrift.js "$GITHUB_WORKSPACE/ASSET_PROVENANCE.md" "origin/develop"

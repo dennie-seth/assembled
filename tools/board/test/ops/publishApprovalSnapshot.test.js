@@ -14,7 +14,7 @@ import {
   publishApprovalSnapshot,
   runPublication
 } from "../../ops/publishApprovalSnapshot.js";
-import { runScheduledExport, runLedgerExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
+import { runScheduledExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
 import { serializeTask } from "../../src/lib/taskParser.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
@@ -517,7 +517,8 @@ describe("each publication starts the drift check", () => {
     expect(workflow).toContain("github.sha");
     expect(workflow).toMatch(/ref:\s*develop/);
     expect(workflow).toContain("checkApprovalProvenanceDrift.js");
-    expect(workflow).toContain("BOARD_APPROVAL_LEDGER");
+    expect(workflow).toContain("BOARD_APPROVAL_SNAPSHOT_SHA: ${{ github.sha }}");
+    expect(workflow).not.toMatch(/BOARD_APPROVAL_LEDGER(?![A-Z_])/);
     // the snapshot is read from the triggering commit, never from the branch's moving head
     expect(workflow).not.toMatch(/ref:\s*board\/approval-data/);
     expect(workflow).not.toMatch(/github\.ref_name|github\.ref\b/);
@@ -591,54 +592,37 @@ describe("it is a real check of that snapshot", () => {
   });
 });
 
-describe("independent results", () => {
-  function run({ publishResult, developResult }) {
+describe("the timer's result", () => {
+  function run(publishResult) {
     const lines = [];
-    const calls = [];
     return runScheduledExport({
       env: { BOARD_LEDGER_EXPORT_LOG_DIR: tmp("logs") },
       logFn: (l) => lines.push(l),
-      publishFn: async () => (calls.push("publish"), publishResult),
-      developFn: async () => (calls.push("develop"), developResult)
-    }).then((result) => ({ result, lines: lines.join("\n"), calls }));
+      publishFn: async () => publishResult
+    }).then((result) => ({ result, lines: lines.join("\n") }));
   }
 
-  const okPublish = { ok: true, reason: "published" };
-  const badPublish = { ok: false, reason: "no-cards", message: "the store returned no cards" };
-  const okDevelop = { exitCode: EXIT_CODE_OK, reason: "committed" };
-  const badDevelop = { exitCode: 2, reason: "push-failed" };
-
-  it("a failed publication does not stop the push to develop", async () => {
-    const { result, lines, calls } = await run({ publishResult: badPublish, developResult: okDevelop });
-    expect(calls).toEqual(["publish", "develop"]);
+  it("a failed publication fails the run and the log names it", async () => {
+    const { result, lines } = await run({ ok: false, reason: "no-cards", message: "the store returned no cards" });
     expect(result.exitCode).toBe(EXIT_CODE_PUBLISH_FAILED);
     expect(lines).toMatch(/publication to board\/approval-data FAILED/i);
-    expect(lines).toMatch(/develop.*ok/i);
   });
 
-  it("a failed push to develop does not stop the publication", async () => {
-    const { result, lines, calls } = await run({ publishResult: okPublish, developResult: badDevelop });
-    expect(calls).toContain("publish");
-    expect(result.exitCode).toBe(2);
-    expect(lines).toMatch(/push to develop FAILED/i);
-  });
-
-  it("a thrown error in one does not stop the other", async () => {
+  it("a thrown error fails the run and is logged", async () => {
     const lines = [];
     const result = await runScheduledExport({
       env: { BOARD_LEDGER_EXPORT_LOG_DIR: tmp("logs") },
       logFn: (l) => lines.push(l),
       publishFn: async () => {
         throw new Error("boom");
-      },
-      developFn: async () => okDevelop
+      }
     });
     expect(result.exitCode).not.toBe(0);
     expect(lines.join("\n")).toContain("boom");
   });
 
-  it("exits 0 only when both succeed", async () => {
-    const { result } = await run({ publishResult: okPublish, developResult: okDevelop });
+  it("exits 0 when the publication succeeded", async () => {
+    const { result } = await run({ ok: true, reason: "published" });
     expect(result.exitCode).toBe(0);
   });
 });
@@ -784,45 +768,24 @@ describe("no secret in a message", () => {
     });
   }
 
-  it("neither the console, the results nor history.log hold it, for a failed fetch and a failed push to develop", async () => {
+  it("neither the console, the results nor history.log hold it, for a failed fetch", async () => {
     const { remote, publish } = setup();
     await publish(ledgerOf(ids(3)));
-    const repo = tmp("devrepo");
-    fs.mkdirSync(path.join(repo, "tools", "board"), { recursive: true });
     const logDir = tmp("logs");
-    const env = { BOARD_REPO_ROOT: repo, BOARD_LEDGER_EXPORT_LOG_DIR: logDir };
-    const developExec = async (cmd, args) => {
-      if (cmd === "node") {
-        fs.writeFileSync(args[1], JSON.stringify(ledgerOf(ids(2))));
-        return { stdout: "", stderr: "" };
-      }
-      const sub = args.slice(2);
-      if (sub[0] === "rev-parse" && sub[1] === "--abbrev-ref") return { stdout: "develop\n" };
-      if (sub[0] === "rev-parse") return { stdout: "abc\n" };
-      if (sub[0] === "status") return { stdout: "" };
-      if (sub[0] === "show") throw new Error("no ledger at HEAD");
-      if (sub[0] === "push") {
-        throw Object.assign(new Error(`Command failed: git -C ${repo} push origin develop\nfatal: unable to access '${SECRET_URL}/'`), {
-          stderr: `fatal: unable to access '${SECRET_URL}/'`
-        });
-      }
-      return { stdout: "", stderr: "" };
-    };
+    const env = { BOARD_LEDGER_EXPORT_LOG_DIR: logDir };
     const lines = [];
     const result = await runScheduledExport({
       env,
       logFn: (l) => lines.push(l),
       publishFn: () =>
-        publish(ledgerOf(ids(3)), { remoteUrl: SECRET_URL, execFileFn: secretExec(remote, (args) => args.includes("fetch")) }),
-      developFn: () => runLedgerExport({ env, execFileFn: developExec, logFn: (l) => lines.push(l) })
+        publish(ledgerOf(ids(3)), { remoteUrl: SECRET_URL, execFileFn: secretExec(remote, (args) => args.includes("fetch")) })
     });
     expect(result.exitCode).not.toBe(0);
-    expect(lines.join("\n")).toMatch(/push to develop FAILED/);
     expect(lines.join("\n")).toMatch(/publication to board\/approval-data FAILED/);
     expect(leaks(lines.join("\n"))).toBe(false);
     expect(leaks(result)).toBe(false);
     for (const f of fs.readdirSync(logDir)) expect(leaks(fs.readFileSync(path.join(logDir, f), "utf8")), f).toBe(false);
-    expect(fs.readFileSync(path.join(logDir, "history.log"), "utf8")).toMatch(/push to develop FAILED/);
+    expect(fs.readFileSync(path.join(logDir, "history.log"), "utf8")).toMatch(/publication to board\/approval-data FAILED/);
   });
 });
 
@@ -835,8 +798,7 @@ describe("the first publication is made by hand", () => {
       const result = await runScheduledExport({
         env: { BOARD_LEDGER_EXPORT_LOG_DIR: logDir },
         logFn: (l) => lines.push(l),
-        publishFn: () => publish(ledgerOf(ids(3)), { firstPublication: false }),
-        developFn: async () => ({ exitCode: EXIT_CODE_OK, reason: "committed" })
+        publishFn: () => publish(ledgerOf(ids(3)), { firstPublication: false })
       });
       expect(result.exitCode).toBe(EXIT_CODE_OK);
     }
@@ -1209,5 +1171,193 @@ describe("the export and the check of missing cards use one store", () => {
     const env = { ...process.env, BOARD_REPO_ROOT: checkout, BOARD_TASK_STORE: "db", BOARD_DB_PATH: bad };
     const result = await runPublication({ env, execFileFn: execFileAsync, repoRoot: checkout, tmpRoot: tmp("work") });
     expect(result.waiting).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// T-0521 fix round 2
+// ---------------------------------------------------------------------------------------------
+
+const REPO_ROOT = path.resolve(HERE, "../../../..");
+const BOARD_SCRIPT = "tools/board/scripts/checkApprovalProvenanceDrift.js";
+
+function freshLedger({ approved }) {
+  const now = new Date().toISOString();
+  return {
+    version: 1,
+    generated_at: now,
+    cards: [
+      card("T-0001", { requires_approval: true, ...(approved ? { approved_by: "@DennieSeth", approved_at: now } : {}) }),
+      card("T-0002")
+    ]
+  };
+}
+
+/** A workspace like the workflow's: `develop` is a clone of the remote, with the real tools folder linked in. */
+function makeWorkspace(remote) {
+  const ws = tmp("ws");
+  git(ws, "clone", "-q", remote, "develop");
+  const develop = path.join(ws, "develop");
+  fs.symlinkSync(path.join(REPO_ROOT, "tools"), path.join(develop, "tools"));
+  fs.writeFileSync(path.join(develop, "ASSET_PROVENANCE.md"), "| T-0001 | APPROVED 2026-12-30 |\n");
+  const tasks = path.join(ws, "no-cards");
+  fs.mkdirSync(tasks);
+  return { ws, develop, tasks };
+}
+
+/** Runs a shell command the way the workflow's step would, with the three GitHub variables absent unless given. */
+function runStep(command, { ws, develop, tasks }, env) {
+  const clean = { ...process.env, GITHUB_WORKSPACE: ws, BOARD_GIT_CWD: develop, BOARD_TASKS_DIR: tasks, BOARD_TASK_STORE: "fs" };
+  for (const key of ["GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_SHA", "BOARD_APPROVAL_SNAPSHOT_SHA", "BOARD_APPROVAL_LEDGER_STALE_HOURS"]) delete clean[key];
+  try {
+    const out = execFileSync("bash", ["-c", command], { cwd: develop, env: { ...clean, ...env }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return { ok: true, output: out };
+  } catch (err) {
+    return { ok: false, output: `${err.stdout}${err.stderr}` };
+  }
+}
+
+describe("the check of a publication reads that publication", () => {
+  async function twoPublications() {
+    const { remote } = setup();
+    const a = await publishApprovalSnapshot({ ledger: freshLedger({ approved: false }), store: storeWith(), remoteUrl: remote, tmpRoot: tmp("work"), firstPublication: true });
+    expect(a.ok, JSON.stringify(a)).toBe(true);
+    const b = await publishApprovalSnapshot({ ledger: freshLedger({ approved: true }), store: storeWith(), remoteUrl: remote, tmpRoot: tmp("work") });
+    expect(b.ok, JSON.stringify(b)).toBe(true);
+    return { remote, a: a.commit, b: b.commit, workspace: makeWorkspace(remote) };
+  }
+
+  /** The last step of the generated workflow: its variables (with the commit id put in) and its command. */
+  function lastStep(workspace, commit) {
+    const step = renderWorkflow().split(/\n {6}- /).pop();
+    const run = /^ {8}run: (.+)$/m.exec(step)[1];
+    const env = {};
+    for (const m of step.matchAll(/^ {10}([A-Z_]+): (.+)$/gm)) {
+      env[m[1]] = m[2].replace("${{ github.sha }}", commit).replace("${{ github.workspace }}", workspace.ws);
+    }
+    return { run, env };
+  }
+
+  it("A is checked against A while B is the head", async () => {
+    const { a, b, workspace } = await twoPublications();
+    const { run, env } = lastStep(workspace, a);
+    expect(env.BOARD_APPROVAL_SNAPSHOT_SHA).toBe(a);
+    const result = runStep(run, workspace, env);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("unsubstantiated-approved-claim");
+    expect(result.output).toContain("T-0001");
+    expect(result.output).toMatch(new RegExp(`^commit: ${a}$`, "m"));
+    expect(result.output).toMatch(/^parent: none \(first commit\)$/m);
+    expect(result.output).not.toContain(b);
+  });
+
+  it("B is checked against B", async () => {
+    const { a, b, workspace } = await twoPublications();
+    const { run, env } = lastStep(workspace, b);
+    const result = runStep(run, workspace, env);
+    expect(result.output).toContain("Approval provenance drift check passed");
+    expect(result.ok).toBe(true);
+    expect(result.output).toMatch(new RegExp(`^commit: ${b}$`, "m"));
+    expect(result.output).toMatch(new RegExp(`^parent: ${a}$`, "m"));
+  });
+
+  describe("the old workflow file, without the new variable", () => {
+    const old = `node ${BOARD_SCRIPT} "$GITHUB_WORKSPACE/develop/ASSET_PROVENANCE.md" "origin/develop"`;
+    it("a workflow without the new variable still checks its own commit", async () => {
+      const { a, workspace } = await twoPublications();
+      const result = runStep(old, workspace, { GITHUB_SHA: a, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/board/approval-data" });
+      expect(result.ok).toBe(false);
+      expect(result.output).toMatch(new RegExp(`^commit: ${a}$`, "m"));
+      expect(result.output).toContain("unsubstantiated-approved-claim");
+    });
+    it("a push to develop reads the head", async () => {
+      const { a, b, workspace } = await twoPublications();
+      const result = runStep(old, workspace, { GITHUB_SHA: a, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/develop" });
+      expect(result.ok, result.output).toBe(true);
+      expect(result.output).toMatch(new RegExp(`^commit: ${b}$`, "m"));
+    });
+  });
+});
+
+describe("the workflow's own check and the publisher refuse a parent without a usable list", () => {
+  const snapOf = (idList, extra = {}) => ({ ...ledgerOf(idList), card_count: idList.length, removed_ids: [], ...extra });
+  const runCheck = (repo, sha) => {
+    try {
+      const out = execFileSync("node", ["--input-type=module", "-e", SNAPSHOT_CHECK_SCRIPT], { cwd: repo, env: { ...process.env, SNAPSHOT_SHA: sha }, stdio: "pipe", encoding: "utf8" });
+      return { ok: true, output: out };
+    } catch (err) {
+      return { ok: false, output: `${err.stdout}${err.stderr}` };
+    }
+  };
+  const commit = (repo, snap, message) => {
+    fs.writeFileSync(path.join(repo, "approval-ledger.json"), JSON.stringify(snap));
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", message);
+    return git(repo, "rev-parse", "HEAD");
+  };
+
+  it("generated check refuses an empty parent list", () => {
+    const repo = tmp("empty-parent");
+    git(repo, "init", "-b", "data");
+    commit(repo, snapOf([]), "parent");
+    const sha = commit(repo, snapOf(ids(3)), "child");
+    const result = runCheck(repo, sha);
+    expect(result.ok).toBe(false);
+    expect(result.output).toMatch(/parent/i);
+  });
+
+  it("generated check sees the parent in a shallow clone", () => {
+    const repo = tmp("shallow");
+    git(repo, "init", "-b", "data");
+    commit(repo, snapOf(ids(4)), "parent");
+    const sha = commit(repo, snapOf(ids(3)), "child");
+    fs.writeFileSync(path.join(repo, ".git/shallow"), `${sha}\n`);
+    const result = runCheck(repo, sha);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("T-0004");
+  });
+
+  it("generated check does not take a line of the message for the parent", () => {
+    const repo = tmp("message");
+    git(repo, "init", "-b", "data");
+    const sha = commit(repo, snapOf(ids(3)), "first\n\nparent 0000000000000000000000000000000000000000");
+    expect(runCheck(repo, sha).ok).toBe(true);
+  });
+
+  /** A person's commit on top of the data branch, pushed plainly. */
+  function handCommit(remote, snap) {
+    const clone = tmp("hand");
+    git(clone, "clone", "-q", remote, ".");
+    git(clone, "checkout", "-q", "-B", "hand", `origin/${APPROVAL_DATA_BRANCH}`);
+    const sha = commit(clone, snap, "by hand");
+    git(clone, "push", "-q", "origin", `hand:refs/heads/${APPROVAL_DATA_BRANCH}`);
+    return sha;
+  }
+
+  it("publisher refuses an empty previous list", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(3)));
+    handCommit(remote, snapOf([]));
+    const head = branchHead(remote);
+    const result = await publishApprovalSnapshot({ ledger: ledgerOf(ids(3)), store: storeWith(), remoteUrl: remote, tmpRoot: tmp("work") });
+    expect(result.ok).toBe(false);
+    expect(result.reason).toBe("previous-snapshot-unreadable");
+    expect(branchHead(remote)).toBe(head);
+  });
+
+  it("broken list, repair by hand, next publication", async () => {
+    const { remote, publish } = setup();
+    await publish(ledgerOf(ids(3)));
+    handCommit(remote, snapOf([]));
+    const repair = handCommit(remote, snapOf(ids(3)));
+    const next = await publishApprovalSnapshot({ ledger: ledgerOf(ids(3)), store: storeWith(), remoteUrl: remote, tmpRoot: tmp("work") });
+    expect(next.ok, JSON.stringify(next)).toBe(true);
+
+    const clone = tmp("verify-clone");
+    git(clone, "clone", "-q", remote, ".");
+    git(clone, "fetch", "-q", "origin", APPROVAL_DATA_BRANCH);
+    expect(runCheck(clone, repair).ok).toBe(false); // its parent is the broken list
+    const after = runCheck(clone, next.commit);
+    expect(after.ok, after.output).toBe(true);
   });
 });

@@ -584,7 +584,7 @@ CI. If the combination is red, that is an ordinary FAIL and the normal retry fol
   the pushed head and the develop commit that was merged. The comment gives the true reason (develop
   moved during the review, or the reviewer tested without develop because the early merge was
   skipped, and why) and says that the reviewer has not tested this combination and CI must be green
-  for it (no comment when only `tools/board/approval-ledger.json` came in). The card still goes to `review`.
+  for it (the merge is described whatever files came in). The card still goes to `review`.
 - **CI on the final head stays the last word.** The orchestrator runs no tests itself.
 
 Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
