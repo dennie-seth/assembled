@@ -12,13 +12,15 @@ const NAMES = /03-net-protocol|04-data-model|`0[34]`/;
 // `delete` / `rm` as a word. "deleted", "deleting", "deletes" are not orders.
 const ORDER = /\b(delete|rm)\b/i;
 // A delete word inside a quotation is a warning quoting the old instruction.
-const QUOTED_ORDER = /["\u201c]\s*[*_]*(delete|rm)\b/i;
+// Only that quoted span is masked, up to its closing quote (or the end of the
+// line), so a real order later on the same line is still reported.
+const QUOTED_ORDER = /["\u201c]\s*[*_]*(delete|rm)\b[^"\u201d]*["\u201d]?/gi;
 
 function findDeleteOrders(text) {
   const hits = [];
   text.split("\n").forEach((line, i) => {
-    if (!NAMES.test(line) || !ORDER.test(line)) return;
-    if (QUOTED_ORDER.test(line)) return;
+    const unquoted = line.replace(QUOTED_ORDER, " ");
+    if (!NAMES.test(unquoted) || !ORDER.test(unquoted)) return;
     hits.push({ line: i + 1, text: line });
   });
   return hits;
