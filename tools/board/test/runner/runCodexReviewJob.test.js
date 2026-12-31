@@ -556,7 +556,7 @@ describe("runCodexReviewJob -- always cleans up, but only once the process group
         const dup = JSON.stringify(passPayload).replace('"outcome":"PASS"', '"outcome":"CHANGES_REQUESTED","outcome":"PASS"');
         const lines = [agentMessage("```json\n" + dup + "\n```"), JSON.stringify({ type: "turn.completed", usage: goodUsage })].join("\n") + "\n";
         const { entry } = await runWith(runnerFactory([lines]));
-        expect(entry.reason).toBe("duplicate-key");
+        expect(entry.reason).toBe("duplicate-name");
       });
 
       it("case 9: a last turn.completed over the limit, without a newline: budget-exceeded, child exit 0", async () => {

@@ -317,6 +317,12 @@ export async function runCodexReviewJob({
       runResult = { kind: "process-failure", reason: "timeout", detail: { timeoutMs } };
     } else if (run.closeTimedOut) {
       runResult = { kind: "process-failure", reason: "close-timeout", detail: { exitCode } };
+    } else if (run.outputTooLarge) {
+      runResult = { kind: "process-failure", reason: "output-too-large", detail: { exitCode } };
+    } else if (run.decodeError) {
+      runResult = { kind: "process-failure", reason: "output-not-utf8", detail: { exitCode } };
+    } else if (run.usageInvalid) {
+      runResult = { kind: "process-failure", reason: "usage-invalid", detail: { exitCode } };
     } else if (exitCode !== 0) {
       runResult = { kind: "process-failure", reason: "non-zero-exit", detail: { exitCode, stderr: stderr.slice(-2000) } };
     } else {
@@ -369,21 +375,58 @@ export async function runCodexReviewJob({
   }
 }
 
-async function main() {
-  const codexBin = process.env.CODEX_BIN;
-  const codexHome = process.env.CODEX_HOME;
-  if (!codexBin || !codexHome) {
-    throw new Error("runCodexReview.js requires CODEX_BIN and CODEX_HOME to be set");
-  }
+/** Node shortens a timer delay above this (2^31 - 1 ms) to 1 ms, so it is the largest accepted limit. */
+export const MAX_REVIEW_TIMEOUT_MS = 2147483647;
 
-  const result = await runCodexReviewJob({
+/**
+ * Reads CODEX_REVIEW_TIMEOUT_MS: a plain decimal whole number from 1 to 2147483647, or not set
+ * (`undefined`, which means the default). Anything else -- including an empty text -- is refused.
+ */
+export function parseReviewTimeoutMs(raw) {
+  if (raw === undefined) return { ok: true, timeoutMs: DEFAULT_TIMEOUT_MS };
+  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw)) {
+    const value = Number(raw);
+    if (value <= MAX_REVIEW_TIMEOUT_MS) return { ok: true, timeoutMs: value };
+  }
+  return {
+    ok: false,
+    message: `CODEX_REVIEW_TIMEOUT_MS must be a plain decimal whole number from 1 to ${MAX_REVIEW_TIMEOUT_MS} (milliseconds), or not set; got ${JSON.stringify(raw)}`
+  };
+}
+
+/**
+ * The step `main()` runs: reads the environment and, only when it is valid, calls `runJobFn`.
+ * Takes the job function as a parameter so a test can reach the check without starting a review.
+ * An invalid value ends here, before anything is claimed or started.
+ */
+export async function runFromEnv({ env = process.env, runJobFn = runCodexReviewJob, worktreeDir = REPO_ROOT } = {}) {
+  const codexBin = env.CODEX_BIN;
+  const codexHome = env.CODEX_HOME;
+  if (!codexBin || !codexHome) {
+    return { refused: "missing-env", message: "runCodexReview.js requires CODEX_BIN and CODEX_HOME to be set" };
+  }
+  const timeout = parseReviewTimeoutMs(env.CODEX_REVIEW_TIMEOUT_MS);
+  if (!timeout.ok) return { refused: "invalid-timeout", message: timeout.message };
+
+  const result = await runJobFn({
     taskId: "T-0460",
-    worktreeDir: REPO_ROOT,
+    worktreeDir,
     codexBin,
     codexHome,
-    timeoutMs: process.env.CODEX_REVIEW_TIMEOUT_MS ? Number(process.env.CODEX_REVIEW_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS,
+    timeoutMs: timeout.timeoutMs,
     acceptanceCriteriaVersion: "2026-10-21"
   });
+  return { result };
+}
+
+async function main() {
+  const outcome = await runFromEnv();
+  if (outcome.refused) {
+    process.stderr.write(`${outcome.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const { result } = outcome;
 
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   if (result.evidencePath) {

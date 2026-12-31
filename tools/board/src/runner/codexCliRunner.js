@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { AgentRunner } from "./agentRunner.js";
 import { DEFAULT_KILL_ESCALATION_MS } from "./runState.js";
+import { parseStrictJson } from "./codexStrictJson.js";
 
 /**
  * T-0460: env vars the spawned `codex exec` child actually needs, and nothing else.
@@ -43,9 +44,23 @@ function isValidPid(pid) {
   return Number.isInteger(pid) && pid > 1;
 }
 
-/** Sums the token fields `turn.completed`'s `usage` object carries -- never throws on a missing field. */
-function sumUsageTokens(usage) {
-  return (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.reasoning_output_tokens || 0);
+/** At most this much stdout is kept (and passed on); above it the run is ended as `outputTooLarge`. */
+export const DEFAULT_MAX_STDOUT_BYTES = 32 * 1024 * 1024;
+
+/** Of stderr only the last this-many characters are kept. */
+export const DEFAULT_MAX_STDERR_CHARS = 64 * 1024;
+
+/**
+ * Sums the token fields of a `turn.completed` `usage` object, or returns null when the usage is
+ * not usable: `input_tokens` and `output_tokens` must be safe whole numbers from 0, and so must
+ * `reasoning_output_tokens` when it is there. A missing or bad usage is never read as "0 tokens".
+ */
+function usageTokens(usage) {
+  if (usage === null || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+  if (!isCount(usage.input_tokens) || !isCount(usage.output_tokens)) return null;
+  if (usage.reasoning_output_tokens !== undefined && !isCount(usage.reasoning_output_tokens)) return null;
+  return usage.input_tokens + usage.output_tokens + (usage.reasoning_output_tokens ?? 0);
 }
 
 /**
@@ -70,9 +85,13 @@ export class CodexCliRunner extends AgentRunner {
     killFn = (pid, signal) => process.kill(pid, signal),
     closeGraceMs = DEFAULT_CLOSE_GRACE_MS,
     killWaitMs = DEFAULT_KILL_WAIT_MS,
-    pollMs = DEFAULT_GROUP_POLL_MS
+    pollMs = DEFAULT_GROUP_POLL_MS,
+    maxStdoutBytes = DEFAULT_MAX_STDOUT_BYTES,
+    maxStderrChars = DEFAULT_MAX_STDERR_CHARS
   } = {}) {
     super();
+    this.maxStdoutBytes = maxStdoutBytes;
+    this.maxStderrChars = maxStderrChars;
     this.killFn = killFn;
     this.closeGraceMs = closeGraceMs;
     this.killWaitMs = killWaitMs;
@@ -181,6 +200,9 @@ export class CodexCliRunner extends AgentRunner {
       timedOut: false,
       budgetExceeded: false,
       closeTimedOut: false,
+      usageInvalid: false,
+      decodeError: false,
+      outputTooLarge: false,
       exitCode: null,
       stdout: "",
       stderr: ""
@@ -191,9 +213,17 @@ export class CodexCliRunner extends AgentRunner {
       settleClosed = resolve;
     });
     let settled = false;
+    let finalizeHook = null;
     const settle = (value) => {
       if (settled) return;
       settled = true;
+      if (finalizeHook) {
+        try {
+          finalizeHook();
+        } catch (err) {
+          run.setupError = run.setupError || err;
+        }
+      }
       if (timeoutTimer) this.clearTimeoutFn(timeoutTimer);
       if (graceTimer) this.clearTimeoutFn(graceTimer);
       settleClosed(value);
@@ -209,43 +239,100 @@ export class CodexCliRunner extends AgentRunner {
     // listeners, stdin or the timer ends the process group, settles `run.closed` and is reported
     // as `run.setupError`. The caller decides what that means (BLOCKED, never PASS).
     try {
-
       // Spend ceiling (reactive, see DEFAULT_MAX_TOTAL_TOKENS): cumulative usage is tallied off the
-      // same NDJSON stream the caller reads.
+      // same NDJSON stream the caller reads. With a limit set, `usage` has to be usable
+      // (`usageTokens`); a bad or missing one, or a line that cannot be read after the first
+      // event, sets `run.usageInvalid` -- it is never read as "0 tokens".
+      const tracking = typeof maxTotalTokens === "number" && maxTotalTokens > 0;
       let budgetBuffer = "";
       let cumulativeTokens = 0;
-      const trackBudget = (chunk) => {
-        if (!(typeof maxTotalTokens === "number" && maxTotalTokens > 0) || run.budgetExceeded) return;
-        budgetBuffer += chunk.toString();
+      let seenEvent = false;
+      const handleLine = (line) => {
+        if (line.trim().length === 0) return;
+        let event;
+        try {
+          event = parseStrictJson(line);
+        } catch (err) {
+          // A name twice is never stray text. Other unreadable text is tolerated until the first
+          // readable event (same tolerance as codexResultExtractor.js), and a fault afterwards.
+          if ((err && err.duplicateKey) || seenEvent) run.usageInvalid = true;
+          return;
+        }
+        if (event === null || typeof event !== "object") return;
+        seenEvent = true;
+        if (event.type !== "turn.completed") return;
+        const tokens = usageTokens(event.usage);
+        if (tokens === null) {
+          run.usageInvalid = true;
+          return;
+        }
+        cumulativeTokens += tokens;
+        if (cumulativeTokens > maxTotalTokens && !run.budgetExceeded) {
+          run.budgetExceeded = true;
+          this.kill(run);
+        }
+      };
+      const trackBudget = (text) => {
+        if (!tracking) return;
+        budgetBuffer += text;
         let newlineIndex;
         while ((newlineIndex = budgetBuffer.indexOf("\n")) !== -1) {
           const line = budgetBuffer.slice(0, newlineIndex);
           budgetBuffer = budgetBuffer.slice(newlineIndex + 1);
-          if (line.trim().length === 0) continue;
-          let event;
-          try {
-            event = JSON.parse(line);
-          } catch {
-            continue; // a stray non-JSON line -- same tolerance as codexResultExtractor.js
-          }
-          if (event && event.type === "turn.completed" && event.usage) {
-            cumulativeTokens += sumUsageTokens(event.usage);
-            if (cumulativeTokens > maxTotalTokens) {
-              run.budgetExceeded = true;
-              this.kill(run);
-              return;
-            }
-          }
+          handleLine(line);
         }
       };
 
+      // Stdout is decoded once, as a stream, with a UTF-8 decoder that refuses bad bytes. After
+      // the first refusal the rest is decoded leniently (the run is BLOCKED anyway) so nothing
+      // throws out of an event handler. The run log still gets the raw chunks.
+      let decoder = new TextDecoder("utf-8", { fatal: true });
+      const decode = (bytes, stream) => {
+        try {
+          return decoder.decode(bytes, { stream });
+        } catch {
+          run.decodeError = true;
+          decoder = new TextDecoder("utf-8", { fatal: false });
+          return decoder.decode(bytes, { stream });
+        }
+      };
+      let stdoutBytes = 0;
+      let finalized = false;
+      // Runs once, before `run.closed` settles, whatever ended the run: flushes the decoder (an
+      // unfinished character at the end is a decode error), then reads the last line exactly
+      // once -- the rest of the output may arrive after `exit` and before `close`.
+      const finalizeOutput = () => {
+        if (finalized) return;
+        finalized = true;
+        const rest = decode(undefined, false);
+        if (!run.outputTooLarge) run.stdout += rest;
+        trackBudget(rest);
+        if (tracking && budgetBuffer.length > 0) {
+          const last = budgetBuffer;
+          budgetBuffer = "";
+          handleLine(last);
+        }
+      };
+      finalizeHook = finalizeOutput;
+
       on(child.stdout, "data", (chunk) => {
-        run.stdout += chunk.toString();
-        if (typeof onStdout === "function") onStdout(chunk);
-        trackBudget(chunk);
+        if (finalized || run.outputTooLarge) return;
+        const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        // Count before storing or passing on: above the limit nothing more is kept.
+        if (stdoutBytes + bytes.length > this.maxStdoutBytes) {
+          run.outputTooLarge = true;
+          this.kill(run);
+          return;
+        }
+        stdoutBytes += bytes.length;
+        const text = decode(bytes, true);
+        run.stdout += text;
+        if (typeof onStdout === "function") onStdout(bytes);
+        trackBudget(text);
       });
       on(child.stderr, "data", (chunk) => {
-        run.stderr += chunk.toString();
+        if (finalized) return;
+        run.stderr = (run.stderr + chunk.toString()).slice(-this.maxStderrChars);
       });
       on(child, "error", (err) => {
         run.spawnError = err;
