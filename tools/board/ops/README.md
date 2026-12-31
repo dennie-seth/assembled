@@ -82,7 +82,7 @@ not participate in the asset/backup/integrity pipeline above. See its own
 section below.
 
 `board-ledger-export.sh` (T-0434) is also separate and independent -- see
-"Scheduled approval-ledger export (T-0434)" below.
+"Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)" below.
 
 ## Scripts
 
@@ -96,7 +96,7 @@ section below.
 | `board-db-backup.sh` | Runs the app's `npm run backup:db` (WAL-safe online backup) then prunes old backups under `<dataDir>/backups/` to a retention count; used by the daily timer. Also uploads the newest backup to Drive and prunes the Drive folder to a small retention count. |
 | `check-comfyui-regime.sh` (T-0322) | Wrapper for `npm run check:comfyui-regime` (`../scripts/checkComfyUiRegime.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself), following the same `flock` + timestamped-log pattern as `board-db-backup.sh`. Read-only against ComfyUI (`GET /system_stats` only). Fails loudly if the live server's `argv` has drifted from the regime declared in `comfyui-regime.json`, in either direction. See `docs/comfyui-setup.md#determinism`. Also invocable directly (ad hoc or from an asset-generation preflight) without this wrapper. |
 | `vetAndReady.sh` (T-0384) | `flock`-guarded wrapper for `npm run vet:ready -- --apply` (`../ops/vetAndReady.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself). See "Nightly vet-and-ready (T-0384)" below. |
-| `board-ledger-export.sh` (T-0434) | `flock`-guarded wrapper for `npm run export:ledger:scheduled` (`../ops/exportApprovalLedgerScheduled.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself). See "Scheduled approval-ledger export (T-0434)" below. |
+| `board-ledger-export.sh` (T-0434) | `flock`-guarded wrapper for `npm run export:ledger:scheduled` (`../ops/exportApprovalLedgerScheduled.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself). See "Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)" below. |
 
 ## Install locations on the box
 
@@ -129,10 +129,8 @@ section below.
 | `BOARD_DB_BACKUP_RCLONE_REMOTE` | db-backup | `gdrive:` |
 | `BOARD_DB_BACKUP_DRIVE_DIR` | db-backup | `Assembled — DB Backups` (Drive folder, created if missing) |
 | `BOARD_DB_BACKUP_DRIVE_RETENTION` | db-backup | `2` (Drive copies kept before pruning) |
-| `BOARD_REPO_ROOT` | ledger-export | `~/dev/assembled-board` (repo checkout; the job commits+pushes directly on this checkout's current branch) |
-| `BOARD_LEDGER_EXPORT_BRANCH` | ledger-export | `develop` (the only branch this job will ever commit to -- see "Scheduled approval-ledger export (T-0434)" below) |
+| `BOARD_REPO_ROOT` | ledger-export | `~/dev/assembled-board` (repo checkout; only asked for its remote URL) |
 | `BOARD_LEDGER_EXPORT_REMOTE` | ledger-export | `origin` |
-| `BOARD_LEDGER_REFRESH_THRESHOLD_HOURS` | ledger-export | `12` (well under the CI gate's `BOARD_APPROVAL_LEDGER_STALE_HOURS`, 24h) |
 | `BOARD_LEDGER_EXPORT_LOG_DIR` | ledger-export | `~/.local/state/board-ledger-export` |
 | `BOARD_TASK_STORE` | ledger-export | `db` (forwarded to the exporter subprocess -- the live board's own mode; `exportApprovalLedger.js` itself defaults to `fs`, so this job overrides that default rather than inheriting it) |
 
@@ -631,308 +629,37 @@ no hard barrier: a process of the same Linux user can still find the session
   `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
   scopes as `run-u<N>.scope`.
 
-## Scheduled approval-ledger export (T-0434)
+## Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)
 
-### The incident
+The board keeps its approval record in a database CI cannot reach, so every four hours a timer on the
+board host publishes a snapshot of it. `board-ledger-export.sh` runs `npm run export:ledger:scheduled`
+(`ops/exportApprovalLedgerScheduled.js`), which publishes the snapshot to the data branch
+`board/approval-data` (`ops/publishApprovalSnapshot.js`, below). Decisions: DL-37, and the project
+decision of 29 December 2026 to end the pushes of the list to develop.
 
-`tools/board/approval-ledger.json` is the committed snapshot
-`checkApprovalProvenanceDrift.js` falls back to in CI, where `tasks/*.md`
-stops at T-0365 and the live DB is unreachable. It was regenerated only by
-hand, or incidentally by `approvalLedgerRegen.js` inside `_handlePass` --
-and that regeneration runs only on a PASS of a provenance branch (T-0504: an
-ordinary PR gets its ledger restored to the merge-base version instead, so two
-PRs never conflict in the file; develop's copy is kept current only by this
-timer and by merged provenance PRs, so it can be some hours old), writes into THAT card's own
-worktree, and (correctly, for its own purpose) skips the write whenever the
-regenerated `cards` are byte-identical to what's committed, so an unrelated
-PR never carries a `generated_at`-only diff. A quiet stretch on `develop`
-with no approval-bearing PASS means nothing ever refreshes the ledger
-`develop` itself carries, and `checkApprovalProvenanceDrift.js` fails any PR
-sitting more than `BOARD_APPROVAL_LEDGER_STALE_HOURS` (24h) past the last
-refresh -- which is exactly what blocked PR #440 (46h old) and PR #439
-(62.9h old) on 2026-10-07/08, neither PR touching approvals at all.
+**What reads it (T-0521).** CI's `ci-approval-provenance-drift` fetches `board/approval-data` from this
+repository, works out the head's commit SHA once, and reads the snapshot and its parent only by those
+two SHAs, so a publication during the job changes nothing. A file of the same name in a pull request is
+never read. The job's log gives the snapshot's full commit SHA, its parent, its date, its age and its
+number of cards (`unavailable` for what could not be read), and the job fails when the snapshot is
+missing, not valid JSON or refused by `approvalLedgerProblems`, dated in the future, older than 24
+hours, or incomplete (`card_count` does not match, or a card of the parent's snapshot is in neither
+`cards` nor `removed_ids`). It never falls back to another copy. `scripts/checkApproval.js` without
+the board uses the snapshot a plain `git fetch` last left in `origin/board/approval-data`, with its
+5-minute freshness rule; with none it answers "could not be verified", never approved. The board's own
+watch (T-0505, below) reads the same branch. The invariants are in
+[docs/design/approval-ledger-invariants.md](../../../docs/design/approval-ledger-invariants.md).
 
-### The decision
+**Nothing is pushed to develop.** The old copy of the ledger was removed from develop by T-0521 and
+nothing recreates it: a card's PASS neither restores nor refreshes a ledger on any branch,
+and `scripts/exportApprovalLedger.js` needs an output path and writes nowhere by default.
 
-Two naive fixes both fail (see the card and
-`src/lib/approvalLedgerScheduleDecision.js`'s own docstring):
+**An open branch that still has the old file.** A branch that never changed the ledger merges cleanly
+with develop: git takes develop's deletion. A branch that did change it (an old PASS refresh, or a
+hand edit) gets a modify/delete conflict on `tools/board/approval-ledger.json`. Accept the deletion:
+`git rm tools/board/approval-ledger.json`, then commit the merge. Do not regenerate the file.
 
-- **Commit every scheduled run.** `generated_at` changes on every export, so
-  this commits a no-op diff every single run -- daily churn in the repo
-  history for nothing.
-- **Commit only when the cards changed.** A quiet week never refreshes
-  `generated_at`, so the ledger ages past 24h anyway -- the exact #440/#439
-  incident, just moved from "nobody ran the exporter" to "the exporter ran
-  but had nothing new to say."
-
-**Chosen: "refresh-before-it-bites."** `decideLedgerExport` (same module)
-commits when the exported cards changed, **or** when the currently
-committed ledger is already older than `BOARD_LEDGER_REFRESH_THRESHOLD_HOURS`
-(default 12h -- well under the gate's 24h). `exportApprovalLedgerScheduled.js`
-runs this every 4 hours against the real `develop` checkout (see "Why this,
-not the integrity checker" below for why that cadence, not something
-coarser).
-
-**The cost, stated and measured, not asserted:** during a totally quiet
-period (no card's approval fields ever change), this commits roughly once
-per threshold window, not once per run.
-`test/lib/approvalLedgerScheduleDecision.test.js`'s
-`simulateWorstCaseAgeHours` spec ("does not commit on every run during a
-quiet period") proves this directly: over a simulated 240h (10-day) quiet
-stretch at a 4h cadence, that's 60 scheduled runs but fewer than 30 commits
--- bounded churn, not the every-run failure mode, and nowhere near zero
-either. That's the price of the guarantee below.
-
-### Proof it refreshes before the gate bites
-
-The same module's `simulateWorstCaseAgeHours` and `worstCaseAgeForOutage`
-are the worked timeline the card's acceptance criteria ask for, not a
-comment asserting it. **A previous round of this section picked three
-example outage offsets by hand (two misses starting at hour 12, three
-misses starting at hour 12, four misses starting at hour 12) and inferred
-from those three points that three consecutive misses was "the real edge"
-and two was always safe. Both conclusions were wrong**, because a
-different offset for the SAME miss count gives a different, worse answer
--- picking examples is exactly what produced the error. `worstCaseAgeForOutage`
-fixes that by searching every possible offset within a full steady-state
-cycle instead of trusting one. The true worst case, by miss count (interval
-4h, threshold 12h):
-
-| consecutive misses | worst-case ledger age | vs. the 24h gate |
-|---|---|---|
-| 0 (on schedule) | 16h | comfortably under |
-| 1 | 20h | under |
-| 2 | **24h** | **exactly the gate's own threshold -- zero margin** |
-| 3 | 28h | exceeds it |
-| 4 | 32h | exceeds it |
-
-- **Normal operation, no run ever missed**: worst-case ledger age never
-  exceeds `threshold + interval` = 16h. Spec: "never lets the ledger's age
-  exceed threshold + interval over a long quiet period, on schedule."
-- **One scheduled run silently missed**: worst case is 20h, still under
-  24h regardless of where in the schedule it falls. Spec: "1 consecutive
-  miss: worst case is 20h, still under the 24h gate."
-- **Two consecutive missed runs is the real edge, not three.** The worst
-  alignment -- an outage that starts right after the one tick that sits
-  exactly AT `refreshThresholdHours` (age `== 12`, which `decideLedgerExport`
-  treats as still fresh under its strict `>` comparison, wasting that run's
-  chance to force a refresh before the outage begins) -- drives the age to
-  **exactly 24h**: the gate's own `BOARD_APPROVAL_LEDGER_STALE_HOURS`, with
-  zero hours of margin left. `24 > 24` is false, so `checkApprovalProvenanceDrift.js`
-  does not fire at that exact value, but there is nothing held in reserve.
-  An 8-hour outage (two missed 4-hourly runs) is already enough to reach
-  it. Spec: "2 consecutive misses: worst case is EXACTLY 24h."
-- **Three consecutive missed runs clearly exceeds the gate**, at 28h, and
-  the pattern continues (+4h per additional consecutive miss: 32h at four).
-  Specs: "3 consecutive misses: worst case is 28h" / "4 consecutive misses:
-  worst case is 32h." An outage that long already means every OTHER timer
-  in this ops suite (`board-db-backup`, `board-integrity-check`,
-  `board-assets-sync`) has been silent for the same stretch -- this job's
-  own skip/run log is one more place that shows it, not the only place an
-  operator would notice.
-- **Position matters as much as count**: a three-consecutive-miss gap
-  positioned right after a publish instead of over the hour-12 tick never
-  rises above the steady-state 16h high-water mark -- the SAME gap length
-  that reaches 28h at the worst offset. Spec: "a gap positioned right after
-  a publish is a SAFE case." The table above is the worst alignment across
-  the schedule, not every outage of that length.
-- **The 24h figure at two misses has no room for real-world jitter.**
-  `board-ledger-export.timer` runs with `AccuracySec=1min` and
-  `RandomizedDelaySec=120` (see the unit file) -- every tick can legitimately
-  fire a little late, and a run that is still mid-export or mid-push when
-  the next tick's window opens pushes the effective recovery later still.
-  None of that is modeled in the hour-granularity simulation above. A
-  two-miss outage landing at the worst offset is a theoretical dead-even
-  tie with the gate; in practice, jitter on the recovering run is as likely
-  to push the committed ledger's age fractionally past 24h as not. Treat
-  "2 consecutive misses" as the practical edge, not "safely under," and
-  "3 consecutive misses" as a confirmed, comfortable failure.
-
-### No partial writes
-
-`exportApprovalLedgerScheduled.js` always exports to a temp file first
-(`<ledger path>.tmp-<timestamp>`) via the existing, unmodified
-`tools/board/scripts/exportApprovalLedger.js`, invoked with
-`BOARD_TASK_STORE=db` (the live board's own mode, overridable via the
-job's own `BOARD_TASK_STORE` env var) so the export reads the real backlog
-rather than `tasks/*.md`, which stops at T-0365. The real committed
-`approval-ledger.json` is only ever touched by an atomic `fs.rename` over
-it, and only after the subprocess exits 0 AND the temp file parses as JSON
-with a non-empty `cards` array. A failed export (commonly: the task
-store/DB was unreachable -- the underlying exporter already refuses to
-write an empty ledger and exits 1) or an empty/invalid result both return
-`EXIT_CODE_EXPORT_FAILED` with the renamed real file never touched --
-pinned by `test/ops/exportApprovalLedgerScheduled.test.js`'s "reports
-export failure and never commits..." and "refuses an empty/invalid exported
-ledger..." specs, both asserting `renameFn` was never called. The exact
-subprocess invocation (script path, `BOARD_TASK_STORE`) is itself pinned by
-that suite's "spawns the exporter at its real tools/board path..." and
-"runs the exporter subprocess with BOARD_TASK_STORE=db by default..."
-specs -- a prior round shipped with `cwd=repoRoot` but a
-repo-root-relative `scripts/exportApprovalLedger.js` path (there is no
-`scripts/` directory at the repo root), which made every real scheduled
-run ENOENT silently behind a mocked subprocess boundary the test suite
-never caught.
-
-**The temp file's lifetime is scoped to a single `try/finally`** around
-export-through-rename, so it is removed on every exit path -- a non-zero
-exporter exit, an unparseable or empty result, a decided skip, or a later
-git failure -- not only the success path. A prior fix-round deleted it on
-two of those branches and missed the exporter-subprocess-failure branch;
-that left the tmp file on disk, and the NEXT run's own preflight (item 2
-below) read it as untracked working-tree dirt and returned
-`working-tree-dirty` -- forever, since nothing ever cleaned it up. A single
-transient exporter failure disabled the whole schedule until a human
-noticed and deleted the file by hand. Pinned by
-`test/ops/exportApprovalLedgerScheduled.test.js`'s "does not leave the temp
-file behind after a failed export..." spec, which runs the failure and the
-next tick's healthy run back to back and asserts the second run does not
-see `working-tree-dirty`.
-
-**Freshness is decided against the committed ledger (`git show
-HEAD:<path>`), never the working-tree file.** The preflight below
-deliberately allows the ledger file itself to be the one dirty path in the
-working tree (a half-applied prior export, or a human mid-edit) -- so if
-the freshness decision read that file instead of HEAD, an uncommitted but
-freshly-timestamped copy sitting on a genuinely stale HEAD would decide
-`fresh-no-change` and never publish, recreating the exact staleness this
-card exists to end inside the one check meant to catch it. Reading from
-HEAD instead means an uncommitted ledger is never mistaken for an
-already-fresh one; the alternative floated during review -- treating any
-dirty ledger as "pending publication" instead -- was not taken, since
-reading the committed blob directly needed no new state at all. Pinned by
-"decides freshness from the committed ledger (HEAD), never an uncommitted
-working-tree copy", which seeds a fresh, uncommitted copy on disk
-alongside a genuinely stale committed one and asserts the stale committed
-age wins.
-
-### Safe against a live board / a run in progress
-
-Before doing anything else, the job requires:
-
-1. **The checkout is on `develop`** (`BOARD_LEDGER_EXPORT_BRANCH`). Any
-   other branch is a deliberate no-op skip (`reason: "wrong-branch"`) --
-   this job commits to exactly one branch and never to whatever a human or
-   another process happens to have checked out.
-2. **Nothing is dirty except possibly the ledger file itself and the
-   `worktrees/` directory.** Any other uncommitted change in the working
-   tree is read as "a run or other work may be in progress here" and the
-   whole run skips without writing anything (`reason: "working-tree-dirty"`).
-   `worktrees/` is excluded from that check on purpose, not because it's
-   unusual: every card's actual implementation work happens in its own
-   checkout under `worktrees/`, but that directory is NOT gitignored (no
-   pattern in `.gitignore` or `info/exclude` covers it) and its cache
-   persists even with no card running -- so `git status --porcelain` in
-   this shared checkout reports `?? worktrees/` on every single run,
-   regardless of whether anything is actually in flight. Treating that line
-   as foreign dirt made every real scheduled run skip forever (caught in
-   review, pinned by `test/ops/exportApprovalLedgerScheduled.test.js`'s
-   "does not treat the always-untracked worktrees/ directory as foreign
-   dirt" spec), which defeated the card's entire purpose behind a mocked
-   subprocess boundary the suite never exercised with a `??` status line.
-   A genuinely untracked path OUTSIDE `worktrees/` still skips the run, per
-   that same suite's "still skips on a genuinely untracked path outside
-   worktrees/" spec.
-3. **Local `develop` matches `origin/develop` exactly**, re-checked via a
-   fresh `git fetch` immediately before the comparison. A mismatch skips
-   (`reason: "not-in-sync-with-remote"`) rather than running `git pull` or
-   any other automatic merge -- this job never resolves a divergence by
-   itself, only by a human fixing the checkout (the next run re-checks).
-
-### Branch target and pushing
-
-**It pushes.** A local-only commit never reaches CI -- GitHub Actions
-clones from the remote, not from this box's disk -- so a commit that stays
-local defeats the entire point of this card. After the commit, the job runs
-`git push origin develop` (never `--force`). If the push fails (e.g. a race
-against a human push landing in the small gap between the sync check above
-and this push), that's reported as its own distinct exit code
-(`EXIT_CODE_GIT_FAILED`, `reason: "push-failed"`) -- the commit stays local,
-and the NEXT run's sync check (step 3 above) will keep skipping until a
-human resolves the divergence by hand. This is deliberately not retried or
-auto-merged.
-
-### A feature branch cut before the refresh
-
-Accepted, not addressed. A fresh ledger landing on `develop` does not
-retroactively reach a branch that was cut earlier -- that branch keeps
-whatever copy of the ledger it had at cut time until `develop` is merged
-into it (exactly how PR #439 was actually unstuck). This job only ever
-touches `develop`'s own copy; it has no mechanism to reach into every open
-feature branch, and inventing one (force-pushing into other people's
-branches) would be a far more dangerous fix for a narrower problem. A
-feature branch open long enough to go stale on its OWN copy still needs a
-`develop` merge or rebase, same as before this card.
-
-### DB / exporter unreachable
-
-Surfaced loudly, not silently: the exporter subprocess failing returns
-`EXIT_CODE_EXPORT_FAILED`, which makes the systemd oneshot unit report as
-failed. An operator sees this via `systemctl --user status
-board-ledger-export.service`, `journalctl --user -u
-board-ledger-export.service`, or `~/.local/state/board-ledger-export/latest.log`
-(every run writes a summary there, success or not) -- the same three places
-`board-vet-and-ready.sh` is already checked.
-
-### Two writers at once
-
-`board-ledger-export.sh` takes an exclusive, non-blocking `flock` on
-`/tmp/board-ledger-export.lock` before doing anything, the same pattern
-every other `.sh` wrapper in this directory uses -- a second run that starts
-while one is still in flight exits `0` immediately with a "already
-running, skipping" log line rather than racing it. Beyond self-collision,
-this is the FIRST job in this ops suite to commit+push to the git repo at
-all (every other job here either only reads, or writes to Drive/SQLite, or
--- `vetAndReady.sh` -- only ever PATCHes the board's own HTTP API, never
-git); its own step-3 sync-with-remote check (above) is what protects it
-against a concurrent HUMAN push to `develop`, which `flock` alone wouldn't
-catch.
-
-### Why this, not the integrity checker
-
-The card's acceptance asks for early warning as the ledger approaches the
-threshold, OR a stated reason that's unnecessary given the chosen fix.
-Chosen: **unnecessary, for two reasons.**
-
-First, structurally: under normal operation (no outage, or an outage of
-only one missed 4-hourly run), the committed ledger stays at 16-20h,
-comfortably under the 24h gate -- see "Proof it refreshes before the gate
-bites" above. The margin is narrower than an earlier round of this doc
-claimed, though: an outage of just **two** consecutive missed runs,
-landing at the worst offset, already reaches 24h exactly (practically, the
-edge, once timer jitter is accounted for -- see above), not three. So a
-once-a-day 03:20 check (`board-integrity-check.py`'s own cadence) reporting
-"age approaching threshold" would catch a wider range of real outages than
-previously documented, and is correspondingly less "almost never fires"
-than this section used to claim. What still holds: by the time an outage
-is long and badly-aligned enough to actually breach the gate, every other
-timer in this same ops suite (`board-db-backup`, `board-integrity-check`,
-`board-assets-sync`) has been silent for the same stretch -- that silence
-is itself an earlier, broader signal than a bespoke ledger-age check in
-one Python script would add.
-
-Second, practically: this job's own per-run log (`latest.log`/`history.log`,
-written every 4 hours regardless of outcome) already reports the ledger's
-age at 4h granularity -- finer than `board-integrity-check.py`'s once-daily
-check could ever provide. Adding a second, coarser copy of the same
-observation to a Python script this agent cannot execute or test
-(`board-integrity-check.py` has no pytest coverage, and the `infra` persona
-has no Python grant at all -- editing it without being able to run it would
-itself violate this repo's non-negotiable TDD rule) would trade a real
-test for an untested one, for strictly less information than the log this
-job already writes.
-
-### No gate weakened
-
-`checkApprovalProvenanceDrift.js` and `BOARD_APPROVAL_LEDGER_STALE_HOURS`
-are untouched by this card -- nothing here edits the gate itself, only what
-feeds it. The gate's own existing suite
-(`test/checkApprovalProvenanceDrift.e2e.test.js`,
-`test/approvalProvenanceDrift.test.js`) still exercises the
-stale-and-load-bearing failure path unchanged and green; a genuinely stale,
-genuinely load-bearing ledger still fails the gate exactly as before.
-
-### Installing (not done by this card, on purpose)
+### Installing
 
 Same posture as `board-vet-and-ready.timer`: this card's acceptance is the
 script, its tests, and these committed unit files -- not a live, enabled
@@ -951,12 +678,12 @@ board-ledger-export.service`, `journalctl --user -u
 board-ledger-export.service`, or by reading
 `~/.local/state/board-ledger-export/latest.log` directly.
 
-### Alerts when the ledger gets old or the refresh stops (T-0505)
+### Alerts when the snapshot gets old or the publication stops (T-0505, T-0521)
 
 A stopped timer or a broken script cannot report itself, so the **board server** watches
 (`src/runner/approvalLedgerWatch.js`, started from `boardServer.js`). It uses none of the timer, the
 service or the export script. It checks once after it starts and then once an hour; it only reads
-`origin/develop`'s `tools/board/approval-ledger.json` (after a `git fetch`) and the job's
+`approval-ledger.json` on `origin/board/approval-data` (after a `git fetch` of that branch; develop is never read) and the job's
 `history.log` under `BOARD_LEDGER_EXPORT_LOG_DIR` (default `~/.local/state/board-ledger-export`).
 Set `BOARD_LEDGER_WATCH=off` to disable it.
 
@@ -965,7 +692,7 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 
 | Alert | Fires when | Meaning |
 |---|---|---|
-| **Ledger too old** | the ledger on `origin/develop` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
+| **Snapshot too old** | the snapshot on `origin/board/approval-data` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
 | **Missed runs** | the last run in `history.log` is more than 9h ago (two missed runs), or the log is missing and the board has been up over 9h | the timer or script has stopped |
 
 - Each check is **good, bad or unknown**. One bad result raises the alert; the card is retired only
@@ -988,7 +715,8 @@ card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
 - **One failed refresh is not an alert.** While the ledger is under 18h old and the job is still
   running, a failed run makes no card; it stays visible as a failed service and in the log. If a card
   is made, it quotes the job's last result.
-- If the fetch fails, the last known copy of `origin/develop` is used and the card says so.
+- If the fetch fails, the last known copy of `origin/board/approval-data` is used and the card says so.
+- The card's title names the data branch. A card still open under the title it had before T-0521 (`LEGACY_ALERT_TITLES` in `approvalLedgerWatch.js`) is recognised as the watch's own: it is retired when both checks are good, and no second card is made.
 - Only one card is open at a time. When both checks are good again the board retires it.
 - A failed check is logged and never stops the board or a run; the next hour tries again.
 
@@ -999,9 +727,8 @@ to refresh now. The card retires itself within the hour.
 
 ### Publishing the snapshot to `board/approval-data` (T-0520)
 
-Each timer run now does two independent things: it publishes the approval snapshot to the data
-branch `board/approval-data`, and it pushes to develop exactly as before. CI still reads develop's
-copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, called from
+Each timer run publishes the approval snapshot to the data branch `board/approval-data`. Since
+T-0521 that is all it does, and that branch is the only source CI and the board's checks read. Code: `ops/publishApprovalSnapshot.js`, called from
 `runScheduledExport` in `exportApprovalLedgerScheduled.js`. Decision: DL-37.
 
 - **One branch.** The only ref the new code pushes to is `board/approval-data` (the exported constant
@@ -1022,13 +749,13 @@ copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, cal
   even when each is confirmed deleted.
 - **The checkout is not touched.** The job works in a temporary directory and removes it, also after a
   failure; the checkout is only asked for its remote URL.
-- **Independent results.** A failed publication does not stop the push to develop, and the reverse.
-  Either failing gives a non-zero exit code (3 for the publication, the existing codes for develop) and
-  the log says which one failed (`publication to board/approval-data FAILED` / `push to develop FAILED`).
+- **The result.** A failed publication gives exit code 3 and the log says
+  `publication to board/approval-data FAILED` with the reason. Nothing else is done in the run: no
+  commit and no push to develop, and no git command in the checkout.
 - **Each publication starts a check.** The workflow runs on a push to the branch with read-only
   permissions. It takes the snapshot from the triggering commit (`github.sha`), never the branch's
   current head; it compares it with its parent (each card missing since the parent is in `removed_ids`,
-  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js` with it.
+  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js`, which reads the branch's head.
 
 - **The first publication is made by hand.** The timer never creates the branch. While it does not
   exist, every run publishes nothing and writes a `WAITING for the first publication by hand` line with
@@ -1039,7 +766,7 @@ copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, cal
   its parent. The old tree is not checked out, so a symlink on the branch cannot send a write outside
   the temporary directory. A snapshot file that is not a regular file counts as unreadable.
 - **No secret in a message.** User names, passwords and tokens are removed from URLs before an error
-  reaches a result, the console or a log file, for the publication and the push to develop.
+  reaches a result, the console or a log file, for the publication.
 - Snapshots are read and exported with a fixed 64 MB buffer, also in the workflow's check, which also
   rejects a repeated id in `removed_ids`.
 

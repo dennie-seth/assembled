@@ -14,7 +14,7 @@ import {
   publishApprovalSnapshot,
   runPublication
 } from "../../ops/publishApprovalSnapshot.js";
-import { runScheduledExport, runLedgerExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
+import { runScheduledExport, EXIT_CODE_OK, EXIT_CODE_PUBLISH_FAILED } from "../../ops/exportApprovalLedgerScheduled.js";
 import { serializeTask } from "../../src/lib/taskParser.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
@@ -591,54 +591,37 @@ describe("it is a real check of that snapshot", () => {
   });
 });
 
-describe("independent results", () => {
-  function run({ publishResult, developResult }) {
+describe("the timer's result", () => {
+  function run(publishResult) {
     const lines = [];
-    const calls = [];
     return runScheduledExport({
       env: { BOARD_LEDGER_EXPORT_LOG_DIR: tmp("logs") },
       logFn: (l) => lines.push(l),
-      publishFn: async () => (calls.push("publish"), publishResult),
-      developFn: async () => (calls.push("develop"), developResult)
-    }).then((result) => ({ result, lines: lines.join("\n"), calls }));
+      publishFn: async () => publishResult
+    }).then((result) => ({ result, lines: lines.join("\n") }));
   }
 
-  const okPublish = { ok: true, reason: "published" };
-  const badPublish = { ok: false, reason: "no-cards", message: "the store returned no cards" };
-  const okDevelop = { exitCode: EXIT_CODE_OK, reason: "committed" };
-  const badDevelop = { exitCode: 2, reason: "push-failed" };
-
-  it("a failed publication does not stop the push to develop", async () => {
-    const { result, lines, calls } = await run({ publishResult: badPublish, developResult: okDevelop });
-    expect(calls).toEqual(["publish", "develop"]);
+  it("a failed publication fails the run and the log names it", async () => {
+    const { result, lines } = await run({ ok: false, reason: "no-cards", message: "the store returned no cards" });
     expect(result.exitCode).toBe(EXIT_CODE_PUBLISH_FAILED);
     expect(lines).toMatch(/publication to board\/approval-data FAILED/i);
-    expect(lines).toMatch(/develop.*ok/i);
   });
 
-  it("a failed push to develop does not stop the publication", async () => {
-    const { result, lines, calls } = await run({ publishResult: okPublish, developResult: badDevelop });
-    expect(calls).toContain("publish");
-    expect(result.exitCode).toBe(2);
-    expect(lines).toMatch(/push to develop FAILED/i);
-  });
-
-  it("a thrown error in one does not stop the other", async () => {
+  it("a thrown error fails the run and is logged", async () => {
     const lines = [];
     const result = await runScheduledExport({
       env: { BOARD_LEDGER_EXPORT_LOG_DIR: tmp("logs") },
       logFn: (l) => lines.push(l),
       publishFn: async () => {
         throw new Error("boom");
-      },
-      developFn: async () => okDevelop
+      }
     });
     expect(result.exitCode).not.toBe(0);
     expect(lines.join("\n")).toContain("boom");
   });
 
-  it("exits 0 only when both succeed", async () => {
-    const { result } = await run({ publishResult: okPublish, developResult: okDevelop });
+  it("exits 0 when the publication succeeded", async () => {
+    const { result } = await run({ ok: true, reason: "published" });
     expect(result.exitCode).toBe(0);
   });
 });
@@ -784,45 +767,24 @@ describe("no secret in a message", () => {
     });
   }
 
-  it("neither the console, the results nor history.log hold it, for a failed fetch and a failed push to develop", async () => {
+  it("neither the console, the results nor history.log hold it, for a failed fetch", async () => {
     const { remote, publish } = setup();
     await publish(ledgerOf(ids(3)));
-    const repo = tmp("devrepo");
-    fs.mkdirSync(path.join(repo, "tools", "board"), { recursive: true });
     const logDir = tmp("logs");
-    const env = { BOARD_REPO_ROOT: repo, BOARD_LEDGER_EXPORT_LOG_DIR: logDir };
-    const developExec = async (cmd, args) => {
-      if (cmd === "node") {
-        fs.writeFileSync(args[1], JSON.stringify(ledgerOf(ids(2))));
-        return { stdout: "", stderr: "" };
-      }
-      const sub = args.slice(2);
-      if (sub[0] === "rev-parse" && sub[1] === "--abbrev-ref") return { stdout: "develop\n" };
-      if (sub[0] === "rev-parse") return { stdout: "abc\n" };
-      if (sub[0] === "status") return { stdout: "" };
-      if (sub[0] === "show") throw new Error("no ledger at HEAD");
-      if (sub[0] === "push") {
-        throw Object.assign(new Error(`Command failed: git -C ${repo} push origin develop\nfatal: unable to access '${SECRET_URL}/'`), {
-          stderr: `fatal: unable to access '${SECRET_URL}/'`
-        });
-      }
-      return { stdout: "", stderr: "" };
-    };
+    const env = { BOARD_LEDGER_EXPORT_LOG_DIR: logDir };
     const lines = [];
     const result = await runScheduledExport({
       env,
       logFn: (l) => lines.push(l),
       publishFn: () =>
-        publish(ledgerOf(ids(3)), { remoteUrl: SECRET_URL, execFileFn: secretExec(remote, (args) => args.includes("fetch")) }),
-      developFn: () => runLedgerExport({ env, execFileFn: developExec, logFn: (l) => lines.push(l) })
+        publish(ledgerOf(ids(3)), { remoteUrl: SECRET_URL, execFileFn: secretExec(remote, (args) => args.includes("fetch")) })
     });
     expect(result.exitCode).not.toBe(0);
-    expect(lines.join("\n")).toMatch(/push to develop FAILED/);
     expect(lines.join("\n")).toMatch(/publication to board\/approval-data FAILED/);
     expect(leaks(lines.join("\n"))).toBe(false);
     expect(leaks(result)).toBe(false);
     for (const f of fs.readdirSync(logDir)) expect(leaks(fs.readFileSync(path.join(logDir, f), "utf8")), f).toBe(false);
-    expect(fs.readFileSync(path.join(logDir, "history.log"), "utf8")).toMatch(/push to develop FAILED/);
+    expect(fs.readFileSync(path.join(logDir, "history.log"), "utf8")).toMatch(/publication to board\/approval-data FAILED/);
   });
 });
 
@@ -835,8 +797,7 @@ describe("the first publication is made by hand", () => {
       const result = await runScheduledExport({
         env: { BOARD_LEDGER_EXPORT_LOG_DIR: logDir },
         logFn: (l) => lines.push(l),
-        publishFn: () => publish(ledgerOf(ids(3)), { firstPublication: false }),
-        developFn: async () => ({ exitCode: EXIT_CODE_OK, reason: "committed" })
+        publishFn: () => publish(ledgerOf(ids(3)), { firstPublication: false })
       });
       expect(result.exitCode).toBe(EXIT_CODE_OK);
     }

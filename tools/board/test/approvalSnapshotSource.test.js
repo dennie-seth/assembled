@@ -285,9 +285,9 @@ describe("nothing is pushed to develop", () => {
       env,
       execFileFn,
       logFn: () => {},
-      publishFn: () => publishApprovalSnapshot({ ledger, remoteUrl: origin, firstPublication: true, tmpRoot: root })
+      publishFn: () => publishApprovalSnapshot({ ledger, store: { get: async () => null }, remoteUrl: origin, firstPublication: true, tmpRoot: root })
     });
-    expect(first.publish.ok).toBe(true);
+    expect(first.publish, JSON.stringify(first.publish)).toMatchObject({ ok: true });
     expect(git(origin, "rev-parse", BRANCH)).toMatch(/^[0-9a-f]{40}$/);
     expect(developMoved()).toBe(false);
     // 3. a failing publication
@@ -533,7 +533,10 @@ describe("the documents", () => {
   const read = (...p) => fs.readFileSync(path.join(REPO, ...p), "utf8");
 
   it("describe the new source and no longer mention the old copy", () => {
-    for (const text of [read("docs/design/approval-ledger-invariants.md"), read("tools/board/ops/README.md")]) {
+    // The one place the old path may be named is the instruction for a branch that still has the file.
+    const withoutDeletionAdvice = (t) => t.replace(/\*\*An open branch that still has the old file\.\*\*[\s\S]*?\n\n/, "");
+    for (const raw of [read("docs/design/approval-ledger-invariants.md"), read("tools/board/ops/README.md")]) {
+      const text = withoutDeletionAdvice(raw);
       expect(text).toContain(BRANCH);
       expect(text).not.toMatch(/tools\/board\/approval-ledger\.json/);
       expect(text).not.toMatch(/approvalLedgerRegen|approvalLedgerScheduleDecision|ledger on `?develop|develop's copy|origin\/develop's/i);

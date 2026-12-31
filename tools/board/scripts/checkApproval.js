@@ -4,9 +4,12 @@
  *
  *   node tools/board/scripts/checkApproval.js <T-NNNN>
  *
- * Asks the live board first; approval-ledger.json is used only when the board is unreachable, and
- * then only if it is fresh or says the card isn't gated (see src/lib/approvalCheck.js). Never reads the ledger as
- * if it were the answer on its own -- that misreading is exactly what burned five T-0274 runs.
+ * Asks the live board first. When the board is unreachable it falls back to the snapshot a plain
+ * `git fetch` last left in origin/board/approval-data (T-0521; it fetches nothing itself and never
+ * reads a file of the working tree), and then only if that is fresh or says the card isn't gated (see
+ * src/lib/approvalCheck.js). With no fetched snapshot the answer is "could not be verified", never
+ * approved. Never reads the ledger as if it were the answer on its own -- that misreading is exactly
+ * what burned five T-0274 runs.
  *
  * Prints the verdict as JSON on stdout. Exit code 0 means the card may proceed (approved, or
  * never required approval); exit code 1 means the gate is refused -- check `verified` in the
@@ -16,9 +19,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkApproval, DEFAULT_FRESHNESS_BUDGET_MS } from "../src/lib/approvalCheck.js";
 import { DEFAULT_BOARD_PORT } from "../src/lib/agentCurlPolicy.js";
+import { readFetchedSnapshot, APPROVAL_DATA_BRANCH } from "../src/lib/approvalSnapshotSource.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const DEFAULT_LEDGER_PATH = path.join(REPO_ROOT, "tools", "board", "approval-ledger.json");
 
 async function main() {
   const taskId = process.argv[2];
@@ -30,10 +33,16 @@ async function main() {
 
   const boardBaseUrl =
     process.env.BOARD_BASE_URL || `http://127.0.0.1:${process.env.BOARD_PORT || DEFAULT_BOARD_PORT}`;
-  const ledgerPath = process.env.BOARD_APPROVAL_LEDGER || DEFAULT_LEDGER_PATH;
+  const gitCwd = process.env.BOARD_GIT_CWD || REPO_ROOT;
   const freshnessBudgetMs = Number(process.env.BOARD_APPROVAL_FRESHNESS_BUDGET_MS) || DEFAULT_FRESHNESS_BUDGET_MS;
 
-  const verdict = await checkApproval({ taskId, ledgerPath, boardBaseUrl, freshnessBudgetMs });
+  const verdict = await checkApproval({
+    taskId,
+    ledgerPath: `origin/${APPROVAL_DATA_BRANCH}`,
+    readLedgerFn: () => readFetchedSnapshot({ cwd: gitCwd }),
+    boardBaseUrl,
+    freshnessBudgetMs
+  });
   console.log(JSON.stringify(verdict, null, 2));
 
   if (verdict.requiresApproval && !verdict.approved) {

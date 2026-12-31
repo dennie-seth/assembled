@@ -298,7 +298,12 @@ describe("the fetch", () => {
     );
     const r = await readOriginLedger({ repoRoot: "/nowhere", execFileFn });
     expect(r.ok).toBe(true);
-    expect(execFileFn.mock.calls[0][1]).toEqual(["fetch", "--no-write-fetch-head", "origin", "develop"]);
+    expect(execFileFn.mock.calls[0][1]).toEqual([
+      "fetch",
+      "--no-write-fetch-head",
+      "origin",
+      "+refs/heads/board/approval-data:refs/remotes/origin/board/approval-data"
+    ]);
   });
 });
 

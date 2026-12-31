@@ -36,16 +36,17 @@ import { fileURLToPath } from "node:url";
 import { execFile as execFileCb } from "node:child_process";
 import { promisify } from "node:util";
 import { approvalLedgerProblems } from "../src/lib/approvalLedger.js";
+import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE } from "../src/lib/approvalSnapshotSource.js";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const execFileAsync = promisify(execFileCb);
 
 /** The one branch this module may push to. */
-export const APPROVAL_DATA_BRANCH = "board/approval-data";
+// Defined in src/lib/approvalSnapshotSource.js (T-0521), where the readers live too.
+export { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE };
 /** More removals than this since the previous snapshot publish nothing without the manual override. */
 export const MAX_REMOVED_WITHOUT_OVERRIDE = 5;
 
-export const SNAPSHOT_FILE = "approval-ledger.json";
 export const README_FILE = "README.md";
 export const WORKFLOW_FILE = ".github/workflows/verify-approval-snapshot.yml";
 

@@ -1893,9 +1893,9 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
     await driveToPass(runner);
     await runPromise;
 
-    // T-0504/T-0508: the fetches are the merge before the review (one merge call) and the
-    // approval-ledger step's; the develop-sync step after the PASS itself never ran.
-    expect(git.fetch).toHaveBeenCalledTimes(2);
+    // T-0508: the one fetch is the merge before the review; the develop-sync step after the PASS
+    // itself never ran (T-0521 removed the approval-ledger step's fetch).
+    expect(git.fetch).toHaveBeenCalledTimes(1);
     expect(git.mergeDevelop).toHaveBeenCalledTimes(1);
   });
 

@@ -4,17 +4,19 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createCard as createCardDefault } from "./cardCreation.js";
+import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE } from "../lib/approvalSnapshotSource.js";
 
 /**
- * T-0505: the board server's own watch on develop's approval ledger.
+ * T-0505: the board server's own watch on the approval snapshot.
  *
- * CI refuses a ledger older than 24h (`BOARD_APPROVAL_LEDGER_STALE_HOURS`); the scheduled export
- * (T-0434) refreshes it on develop. A stopped timer or a broken script cannot report itself, so
- * this runs in the board process -- independent of that timer, its service unit and its script. It
- * only reads: `origin/develop`'s ledger and the job's log folder.
+ * CI refuses a snapshot older than 24h (`BOARD_APPROVAL_LEDGER_STALE_HOURS`); the scheduled job
+ * publishes it to the data branch `board/approval-data` (T-0434, T-0520). Since T-0521 that branch
+ * is the only copy: nothing here reads develop. A stopped timer or a broken script cannot report
+ * itself, so this runs in the board process -- independent of that timer, its service unit and its
+ * script. It only reads: `origin/board/approval-data` and the job's log folder.
  *
  * Two checks, each good, bad or unknown. One card (identified by marker first line + title + agent):
- *  - the ledger on origin/develop is older than 18h (a healthy quiet cycle peaks near 16h): bad;
+ *  - the snapshot on origin/board/approval-data is older than 18h (a healthy quiet cycle peaks near 16h): bad;
  *  - the job's last logged run is more than 9h ago (two missed 4-hourly runs): bad. Judged only an
  *    hour after this process started (or woke from sleep), so a run the timer catches up after the
  *    PC was off can finish. Unknown while waiting, for a missing log before 9h, and for an
@@ -30,9 +32,11 @@ export const STARTUP_GRACE_MS = 60 * 60_000;
 export const WATCH_INTERVAL_MS = 60 * 60_000;
 export const CI_REFUSES_AFTER_HOURS = 24;
 export const ALERT_MARKER = "<!-- approval-ledger-watch -->";
-export const ALERT_TITLE = "Approval ledger on develop is stale or its refresh stopped running";
+export const ALERT_TITLE = "Approval snapshot on board/approval-data is stale or its publication stopped running";
+/** Titles an alert opened before T-0521 carries. Such a card is still ours: it is retired, never duplicated. */
+export const LEGACY_ALERT_TITLES = Object.freeze(["Approval ledger on develop is stale or its refresh stopped running"]);
 export const ALERT_AGENT = "dispatch";
-export const LEDGER_RELATIVE_PATH = "tools/board/approval-ledger.json";
+export const LEDGER_RELATIVE_PATH = SNAPSHOT_FILE;
 
 const HOUR_MS = 3600_000;
 const CLOSED_STATUSES = new Set(["done", "retired"]);
@@ -79,18 +83,21 @@ async function defaultReadLastRun({ logDir = ledgerExportLogDir(), now = () => n
 }
 
 /**
- * Fetches origin/develop (failure is tolerated: the last known ref is used and flagged), then reads
- * the ledger there. `--no-write-fetch-head` leaves FETCH_HEAD alone in the live checkout.
+ * Fetches origin/board/approval-data (failure is tolerated: the last known ref is used and flagged),
+ * then reads the snapshot there. `--no-write-fetch-head` leaves FETCH_HEAD alone in the live checkout.
  */
-export async function readOriginLedger({ repoRoot, branch = "develop", execFileFn = execFileAsync, timeoutMs = 60_000 }) {
+export async function readOriginLedger({ repoRoot, branch = APPROVAL_DATA_BRANCH, execFileFn = execFileAsync, timeoutMs = 60_000 }) {
   let fetchFailed = false;
   try {
-    await execFileFn("git", ["fetch", "--no-write-fetch-head", "origin", branch], { cwd: repoRoot, timeout: timeoutMs });
+    await execFileFn("git", ["fetch", "--no-write-fetch-head", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`], {
+      cwd: repoRoot,
+      timeout: timeoutMs
+    });
   } catch {
     fetchFailed = true;
   }
   try {
-    const { stdout } = await execFileFn("git", ["show", `origin/${branch}:${LEDGER_RELATIVE_PATH}`], {
+    const { stdout } = await execFileFn("git", ["show", `refs/remotes/origin/${branch}:${LEDGER_RELATIVE_PATH}`], {
       cwd: repoRoot,
       timeout: timeoutMs,
       maxBuffer: 64 * 1024 * 1024
@@ -164,14 +171,14 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
   let refuseLine;
   if (futureLedger) {
     refuseLine =
-      `- **CI may be refusing the ledger now:** its \`generated_at\` (${ledger.generatedAt.toISOString()}) ` +
+      `- **CI may be refusing the snapshot now:** its \`generated_at\` (${ledger.generatedAt.toISOString()}) ` +
       "is in the future and invalid, so no acceptance deadline can be given.";
   } else if (ledger?.ok && ledger.generatedAt) {
     const at = new Date(ledger.generatedAt.getTime() + CI_REFUSES_AFTER_HOURS * HOUR_MS).toISOString();
-    refuseLine = `- **CI starts refusing the ledger at:** ${at} (${CI_REFUSES_AFTER_HOURS}h after its \`generated_at\`).`;
+    refuseLine = `- **CI starts refusing the snapshot at:** ${at} (${CI_REFUSES_AFTER_HOURS}h after its \`generated_at\`).`;
   } else {
     refuseLine =
-      "- **CI starts refusing the ledger at:** already -- no readable ledger date on origin/develop, " +
+      "- **CI starts refusing the snapshot at:** already -- no readable snapshot date on origin/board/approval-data, " +
       "so CI may be refusing PRs now.";
   }
   const lastResultLine = lastRunUnreadable
@@ -186,7 +193,7 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
     "",
     ...(reasons.includes("ledger-old")
       ? [
-          `- **Ledger too old:** \`${LEDGER_RELATIVE_PATH}\` on origin/develop is ${fmtHours(ledgerAgeHours)} old ` +
+          `- **Snapshot too old:** \`${LEDGER_RELATIVE_PATH}\` on origin/${APPROVAL_DATA_BRANCH} is ${fmtHours(ledgerAgeHours)} old ` +
             `(alert above ${LEDGER_ALERT_AGE_HOURS}h; a healthy quiet cycle peaks near 16h).` +
             (ledger?.ok && !futureLedger
               ? ""
@@ -203,21 +210,21 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
     refuseLine,
     lastResultLine,
     ...(ledger?.fetchFailed
-      ? ["- **Fetch failed:** `git fetch origin develop` failed, so the last known copy of origin/develop was used; the age above may be out of date."]
+      ? [`- **Fetch failed:** \`git fetch origin ${APPROVAL_DATA_BRANCH}\` failed, so the last known copy of origin/${APPROVAL_DATA_BRANCH} was used; the age above may be out of date.`]
       : []),
     "",
     "## What to do",
     "",
-    "See \"Scheduled approval-ledger export (T-0434)\" in `tools/board/ops/README.md`.",
+    "See \"Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)\" in `tools/board/ops/README.md`.",
     "",
     "1. `systemctl --user status board-ledger-export.timer board-ledger-export.service` and",
     "   `journalctl --user -u board-ledger-export.service -n 50` -- is the timer running, and why did the last run fail?",
     `2. Read \`${logDir}/latest.log\`.`,
-    "3. Run `npm run export:ledger:scheduled` in `tools/board` by hand on develop to refresh the ledger now.",
+    "3. Run `npm run export:ledger:scheduled` in `tools/board` by hand to publish a fresh snapshot to `" + APPROVAL_DATA_BRANCH + "` now.",
     "",
     "## Acceptance",
     "",
-    "- [ ] The ledger on origin/develop is under 18h old and the job has run in the last 9h",
+    `- [ ] The snapshot on origin/${APPROVAL_DATA_BRANCH} is under 18h old and the job has run in the last 9h`,
     "",
     "The board retires this card by itself once both checks are good again."
   ];
@@ -236,7 +243,7 @@ export function draftAlertCard({ evaluation, ledger, lastRun, lastRunUnreadable 
 /** True only for the watch's own card: marker exactly the first line, its own title, agent dispatch. */
 export function isOwnAlertCard(t) {
   if (!t || typeof t.body !== "string") return false;
-  return t.body.split(/\r?\n/, 1)[0] === ALERT_MARKER && t.title === ALERT_TITLE && t.agent === ALERT_AGENT;
+  return t.body.split(/\r?\n/, 1)[0] === ALERT_MARKER && (t.title === ALERT_TITLE || LEGACY_ALERT_TITLES.includes(t.title)) && t.agent === ALERT_AGENT;
 }
 
 export function createApprovalLedgerWatch({
@@ -304,7 +311,7 @@ export function createApprovalLedgerWatch({
         logger.error(`assembled-board: approval-ledger watch could not read the export job's log (counts as unknown): ${err.message}`);
       }
       if (ledger?.fetchFailed) {
-        logger.warn?.("assembled-board: approval-ledger watch: git fetch origin develop failed; using the last known copy of origin/develop");
+        logger.warn?.(`assembled-board: approval-ledger watch: git fetch origin ${APPROVAL_DATA_BRANCH} failed; using the last known copy of origin/${APPROVAL_DATA_BRANCH}`);
       }
       const at = now();
       if (lastTickAt !== null && at.getTime() - lastTickAt.getTime() > 2 * intervalMs) graceStartedAt = at;

@@ -15,8 +15,8 @@ const SCRIPT_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 
 /**
  * End-to-end coverage for `scripts/checkApproval.js` (T-0307): a real HTTP board server plus a
- * real, stale ledger fixture on disk, driven exactly as an agent would invoke the script. Proves
- * the CLI wiring, not just the underlying `checkApproval()` unit -- BOARD_BASE_URL / ledger-path
+ * work directory with no fetched approval snapshot, driven exactly as an agent would invoke the script. Proves
+ * the CLI wiring, not just the underlying `checkApproval()` unit -- BOARD_BASE_URL / BOARD_GIT_CWD
  * plumbing, exit codes, and stdout/stderr shape.
  */
 
@@ -24,7 +24,6 @@ let tasksDir;
 let store;
 let server;
 let baseUrl;
-let ledgerPath;
 let workDir;
 
 beforeEach(async () => {
@@ -35,7 +34,6 @@ beforeEach(async () => {
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   workDir = await fs.mkdtemp(path.join(os.tmpdir(), "board-checkapproval-ledger-"));
-  ledgerPath = path.join(workDir, "approval-ledger.json");
 });
 
 afterEach(async () => {
@@ -53,13 +51,9 @@ async function createTask(overrides = {}) {
   return res.json();
 }
 
-async function writeLedger(cards, generatedAt) {
-  await fs.writeFile(ledgerPath, JSON.stringify({ version: 1, generated_at: generatedAt, cards }, null, 2), "utf8");
-}
-
 function runScript(taskId) {
   return execFileAsync(process.execPath, [SCRIPT_PATH, taskId], {
-    env: { ...process.env, BOARD_BASE_URL: baseUrl, BOARD_APPROVAL_LEDGER: ledgerPath }
+    env: { ...process.env, BOARD_BASE_URL: baseUrl, BOARD_GIT_CWD: workDir }
   }).then(
     (r) => ({ code: 0, ...r }),
     (err) => ({ code: err.code ?? 1, stdout: err.stdout ?? "", stderr: err.stderr ?? "" })
@@ -67,7 +61,7 @@ function runScript(taskId) {
 }
 
 describe("checkApproval.js (end-to-end)", () => {
-  it("exits 0 and reports approved when the live board is approved, despite a stale ledger saying otherwise", async () => {
+  it("exits 0 and reports approved when the live board is approved, with no fetched snapshot to contradict it", async () => {
     const task = await createTask({ requires_approval: true, status: "review" });
     await fetch(`${baseUrl}/api/tasks/${task.id}`, {
       method: "PATCH",
@@ -75,8 +69,6 @@ describe("checkApproval.js (end-to-end)", () => {
       headers: { "Content-Type": "application/json", "X-Board-Actor": "board-ui" },
       body: JSON.stringify({ status: "done" })
     });
-    // A ledger generated a long time ago, still claiming no approval.
-    await writeLedger([{ id: task.id, requires_approval: true, approved_by: null, approved_at: null }], "2020-01-01T00:00:00.000Z");
 
     const { code, stdout } = await runScript(task.id);
 
@@ -88,7 +80,6 @@ describe("checkApproval.js (end-to-end)", () => {
 
   it("exits 1 when the card genuinely is not approved yet", async () => {
     const task = await createTask({ requires_approval: true, status: "review" });
-    await writeLedger([{ id: task.id, requires_approval: true, approved_by: null, approved_at: null }], "2020-01-01T00:00:00.000Z");
 
     const { code, stdout } = await runScript(task.id);
 
@@ -98,7 +89,7 @@ describe("checkApproval.js (end-to-end)", () => {
     expect(verdict.verified).toBe(true);
   });
 
-  it("exits 0 for a card that doesn't require approval, with no ledger present at all", async () => {
+  it("exits 0 for a card that doesn't require approval, with no fetched snapshot at all", async () => {
     const task = await createTask();
 
     const { code, stdout } = await runScript(task.id);
