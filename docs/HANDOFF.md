@@ -58,7 +58,7 @@ Condensed. Full reasoning is in the docs.
 | D-6 | **One live session per identity**, enforced by lease + heartbeat. New session evicts old. | `09` §3, INV-11 |
 | D-7 | **Rarity = hard instance-count cap**, not drop probability. Common `k_c·P`, rare `k_r·P`, unique fixed absolute. | `07` §2 |
 | D-8 | **Quit == death** for items — they scatter. Economy never drains. Supply shrinks via landing probability on bleed. | `07` §4 |
-| D-9 | **Four wall-clocks:** held bleed 60–90 min, world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
+| D-9 | **Four wall-clocks:** held bleed 60–75 min (DL-20), world/escrow 48–72 h, unlock decay (tiered), collapse (weeks). | `10` §2 |
 | D-10 | **Unlocks are per-`(variant_id, tag)`** and they decay. Vocabulary tiers are the only thing that never expires. | `01` §7, `10` §3 |
 | D-11 | **Vocabulary is tiered** — composition gated, comprehension never. Unique tier = broadcast petition. | `02` §5–6 |
 | D-12 | Rating requires **proof-of-play**; slows held bleed only, never collapse. | `02` §7 |
@@ -66,7 +66,7 @@ Condensed. Full reasoning is in the docs.
 | D-14 | Platforms **Windows + Linux**. itch confirmed, Steam cleared (Tier 1 disclosure, dev tooling exempt). | `01` §9 |
 | D-15 | Game is **runnable offline, not completable offline.** | `01` §5 |
 | D-16 | **Tiles are 16px**; rooms authored on a 24×14 grid (384×224) with an 8px non-gameplay band. Viewport is fixed and letterboxed — never widened, because extra sightline is a competitive advantage. | `05` §5, `13` §3.3 |
-| D-17 | **Assets ship as indexed PNGs + a separate 1D palette LUT.** Index `N` means palette slot `N` in *every* asset (**P-4**). The chroma swap is a LUT substitution, so non-uniform index semantics corrupt it silently. Build-time check. | `13` §3.0 |
+| D-17 | **Assets ship as indexed PNGs + a separate 1D palette LUT.** Index `N` means palette slot `N` in *every* asset (**P-4**). The chroma swap is a LUT substitution, so non-uniform index semantics corrupt it silently. Build-time check. Blender renders under DL-33 follow the same rule inside one palette; whether the hero's palette satisfies P-4 across palettes is still open (DL-34), and in Signal Tower Blender art the hero's palette is for hero sheets only. Pictures showing `#7ff0b0` under DL-35 and DL-36 are not indexed. | `13` §3.0, §3.8 |
 | D-18 | **Generated output ships as-is — no hand editing (P-1).** Rejection means regenerate with an adjusted recipe. Hand-edited files are unregenerable from seed and would break provenance and the gitignore policy. | `13` §1 |
 | D-19 | **Atlases are build artifacts, not committed.** Per-archetype atlases would be written by two different `art/*` branches, violating the strictly-additive rule. Commit individual sprites; pack in CI, deterministically. | `13` §3.6 |
 | D-20 | **Gameplay SFX are never ducked (P-5).** Music ducks ambience only. Entity telegraph is the sole warning for no-LOS entities, so masking it is a fairness bug. Requires a four-bus split. | `13` §4.1, `11` §1 |
@@ -201,6 +201,7 @@ T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting 
 | 2026-08-02 | D-2 revised (room budget: 1–3 archetypes, up to 18 rooms — raised against Signal Tower's size in `14`); T-0107 added (debug item-grant for solo QA of the unique-locked door) | Claude, rev. @DennieSeth |
 | 2026-08-02 | D-2 narrowed to exactly 3 archetypes/run (5–8 rooms each); D-21 added (climax rooms, `11` §7) — dissolves the Clearance Chit testability gap via hosting-model bleed delivery; T-0107 retained as a convenience for deterministic tests, must be compiled out of release builds | Claude (design), rev. @DennieSeth |
 | 2026-08-02 | §5 schema delta **superseded and DDL removed** — `04` is written and the sketch was wrong in five places (rarity location, `hosted_by`, `shard_id`, `archetype_seen`, `notes.id` type). §0 and §7 now point at `04`; T-0090/T-0091 marked done | Claude, rev. pending |
+| 2026-12-29 | T-0482: D-17 notes the Blender route (DL-33) and that P-4 for the hero's palette is open (DL-34); no decision changed | Claude, rev. pending |
 
 ---
 

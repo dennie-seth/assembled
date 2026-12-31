@@ -92,7 +92,7 @@ section below.
 | `board-assets-drivemap.py` | Resolve/create one Google Drive subfolder per staged task dir; persists the id map. |
 | `board-assets-copy.py` | Idempotent `rclone copy` of each staged, mapped task dir to its Drive folder. |
 | `board-assets-sync.sh` | Orchestrates stage -> drivemap -> copy under a single `flock`; used by the hourly timer. |
-| `board-integrity-check.py` | Read-only daily health check (DB integrity, DB<->API<->attachments consistency, backup freshness, staged-export freshness). |
+| `board-integrity-check.py` | Read-only daily health check (DB integrity, DB<->API<->attachments consistency, backup freshness, staged-export freshness). Also warns, without failing, when `npm run check:model-inventory` finds that `INSTALLED_MODELS` and the ComfyUI model folders disagree (T-0413). |
 | `board-db-backup.sh` | Runs the app's `npm run backup:db` (WAL-safe online backup) then prunes old backups under `<dataDir>/backups/` to a retention count; used by the daily timer. Also uploads the newest backup to Drive and prunes the Drive folder to a small retention count. |
 | `check-comfyui-regime.sh` (T-0322) | Wrapper for `npm run check:comfyui-regime` (`../scripts/checkComfyUiRegime.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself), following the same `flock` + timestamped-log pattern as `board-db-backup.sh`. Read-only against ComfyUI (`GET /system_stats` only). Fails loudly if the live server's `argv` has drifted from the regime declared in `comfyui-regime.json`, in either direction. See `docs/comfyui-setup.md#determinism`. Also invocable directly (ad hoc or from an asset-generation preflight) without this wrapper. |
 | `vetAndReady.sh` (T-0384) | `flock`-guarded wrapper for `npm run vet:ready -- --apply` (`../ops/vetAndReady.js`, part of the ordinary `tools/board` npm/Vitest project, **not** copied to `~/.local/bin` itself). See "Nightly vet-and-ready (T-0384)" below. |
@@ -599,6 +599,38 @@ unit changes.
 - **The Run button is exempt.** A person pressed it, so a manual run is neither
   refused nor stopped; it logs that it is running in quiet hours.
 
+## Per-run memory limit (T-0486)
+
+On 2026-12-27 a test in a T-0480 run used all 32 GB of WSL memory; the kernel
+killed a process in the board's cgroup and systemd stopped the whole unit
+(`OOMPolicy=stop`). Now each agent child starts in its own scope:
+`systemd-run --user --scope --quiet --collect --property=MemoryMax=20G
+--property=OOMPolicy=continue env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS
+claude ...`. The scope and `env` each exec the next command in place, so the
+recorded pid, process-group kill and orphan reaper behave as before. Only
+`systemd-run` gets `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; `env -u`
+removes them, so the agent and its tools are not handed the user session. This is
+no hard barrier: a process of the same Linux user can still find the session
+(for example through `/run/user/<uid>/bus`).
+
+- **The limit** is `BOARD_RUN_MEMORY_MAX` in the board service's environment
+  (the systemd drop-in): default `20G`; any systemd size (`512M`, `8G`, `50%`).
+  `off` starts children exactly as before. A malformed value (including zero in
+  any unit, and a percentage above 100) logs one warning and uses `20G`. Restart the board service after changing it.
+- **Without `systemd-run` or a user session** (CI, no `XDG_RUNTIME_DIR`), children
+  start unscoped and the board logs once: `agent runs have no memory limit`.
+- **Stopping the board** stops every active child itself (they no longer share
+  the unit's cgroup). From the first moment of shutdown no new child starts,
+  then the board waits (up to 10 s) until every child and its process group
+  are gone, with SIGKILL to the group after the grace period.
+- **Recognise a run that hit the limit:** the reliable sign is the scope's
+  out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
+  `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
+  Usually a tool process is killed and `claude` goes on, so the run may not end
+  at all. When `claude` itself is killed, the board reports the run as ended by
+  `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
+  scopes as `run-u<N>.scope`.
+
 ## Scheduled approval-ledger export (T-0434)
 
 ### The incident
@@ -918,6 +950,129 @@ Check the last run with `systemctl --user status
 board-ledger-export.service`, `journalctl --user -u
 board-ledger-export.service`, or by reading
 `~/.local/state/board-ledger-export/latest.log` directly.
+
+### Alerts when the ledger gets old or the refresh stops (T-0505)
+
+A stopped timer or a broken script cannot report itself, so the **board server** watches
+(`src/runner/approvalLedgerWatch.js`, started from `boardServer.js`). It uses none of the timer, the
+service or the export script. It checks once after it starts and then once an hour; it only reads
+`origin/develop`'s `tools/board/approval-ledger.json` (after a `git fetch`) and the job's
+`history.log` under `BOARD_LEDGER_EXPORT_LOG_DIR` (default `~/.local/state/board-ledger-export`).
+Set `BOARD_LEDGER_WATCH=off` to disable it.
+
+A healthy quiet cycle peaks near 16h (job every 4h, refresh when older than 12h). Two alerts, one
+card for `dispatch` (marker `<!-- approval-ledger-watch -->`):
+
+| Alert | Fires when | Meaning |
+|---|---|---|
+| **Ledger too old** | the ledger on `origin/develop` is older than 18h, or is missing, unreadable or dated in the future | CI refuses at 24h; the card gives the age and that time |
+| **Missed runs** | the last run in `history.log` is more than 9h ago (two missed runs), or the log is missing and the board has been up over 9h | the timer or script has stopped |
+
+- Each check is **good, bad or unknown**. One bad result raises the alert; the card is retired only
+  when both are good. So a board restart while the job is stopped keeps an open alert open and makes
+  no second one. Unknown covers the first hour after the board starts, a missing log before 9h of
+  uptime, and a job log that cannot be read (logged; the card then says the job's result was
+  unavailable). An old ledger still raises the alert whatever the log does.
+- The missed-runs check starts an hour after the board starts, so a run the timer catches up after
+  the PC was off can finish first. The same hour is waited again after sleep, when more than two
+  hours lie between two checks; the ledger's age is still checked then, and an open alert stays. A
+  missing log still counts from the board's start, not from the wake-up.
+- A last run dated in the future is no proof of a run: the latest earlier entry counts, and with
+  none the log counts as missing. A ledger dated in the future is called invalid on the card, which
+  then gives no CI deadline.
+- Only the board process that owns the database checks (the same ownership the reaper uses), so a
+  second board process makes no second alert. The card is recognised by its marker as the first
+  line, its own title and agent `dispatch`; another card that quotes the marker is left alone.
+- The `git fetch` uses `--no-write-fetch-head`, so the live checkout's `FETCH_HEAD` is untouched. A
+  failed fetch is logged at every check and the card says the last known copy was used.
+- **One failed refresh is not an alert.** While the ledger is under 18h old and the job is still
+  running, a failed run makes no card; it stays visible as a failed service and in the log. If a card
+  is made, it quotes the job's last result.
+- If the fetch fails, the last known copy of `origin/develop` is used and the card says so.
+- Only one card is open at a time. When both checks are good again the board retires it.
+- A failed check is logged and never stops the board or a run; the next hour tries again.
+
+**What to do:** `systemctl --user status board-ledger-export.timer board-ledger-export.service`,
+`journalctl --user -u board-ledger-export.service -n 50`, and `latest.log`; fix the cause (timer
+stopped, DB unreachable, push refused), then run `npm run export:ledger:scheduled` in `tools/board`
+to refresh now. The card retires itself within the hour.
+
+### Publishing the snapshot to `board/approval-data` (T-0520)
+
+Each timer run now does two independent things: it publishes the approval snapshot to the data
+branch `board/approval-data`, and it pushes to develop exactly as before. CI still reads develop's
+copy; a later card switches it over. Code: `ops/publishApprovalSnapshot.js`, called from
+`runScheduledExport` in `exportApprovalLedgerScheduled.js`. Decision: DL-37.
+
+- **One branch.** The only ref the new code pushes to is `board/approval-data` (the exported constant
+  `APPROVAL_DATA_BRANCH`). It has its own history, not develop's, and holds three files:
+  `approval-ledger.json`, a short `README.md` saying the file is generated, and
+  `.github/workflows/verify-approval-snapshot.yml`.
+- **Append-only.** One new commit on top of origin's head per run, pushed plainly, also when no card
+  changed (so the date stays fresh). A refused push is fetched and tried once more, then the job exits
+  with an error. No force push, amend, history rewrite or branch deletion exists in the code.
+- **The snapshot** is the ledger plus `card_count` and `removed_ids`. Nothing is published when the
+  store returns no cards, when `approvalLedgerProblems` reports a problem (the exit error names it), or
+  when the snapshot already on the branch cannot be read.
+- **Every missing card is checked.** For each card in the previous snapshot and not in the new export,
+  the job asks the task store for that card by id, separately from the export's list. Only a clear
+  "does not exist" puts it in `removed_ids`. If the card exists, or the question fails, nothing is
+  published.
+- **Many deletions stop the job.** More than 5 cards gone since the previous snapshot publish nothing,
+  even when each is confirmed deleted.
+- **The checkout is not touched.** The job works in a temporary directory and removes it, also after a
+  failure; the checkout is only asked for its remote URL.
+- **Independent results.** A failed publication does not stop the push to develop, and the reverse.
+  Either failing gives a non-zero exit code (3 for the publication, the existing codes for develop) and
+  the log says which one failed (`publication to board/approval-data FAILED` / `push to develop FAILED`).
+- **Each publication starts a check.** The workflow runs on a push to the branch with read-only
+  permissions. It takes the snapshot from the triggering commit (`github.sha`), never the branch's
+  current head; it compares it with its parent (each card missing since the parent is in `removed_ids`,
+  `card_count` matches) and runs develop's `checkApprovalProvenanceDrift.js` with it.
+
+- **The first publication is made by hand.** The timer never creates the branch. While it does not
+  exist, every run publishes nothing and writes a `WAITING for the first publication by hand` line with
+  the command to use into the console output and `history.log`. That is not a failure (exit 0), and the
+  line never says the publication is ok.
+- **The old tree is never written to disk.** Each attempt fetches the branch, exports anew, and builds
+  the new commit's tree from the three files alone (in a throw-away index), with the fetched commit as
+  its parent. The old tree is not checked out, so a symlink on the branch cannot send a write outside
+  the temporary directory. A snapshot file that is not a regular file counts as unreadable.
+- **No secret in a message.** User names, passwords and tokens are removed from URLs before an error
+  reaches a result, the console or a log file, for the publication and the push to develop.
+- Snapshots are read and exported with a fixed 64 MB buffer, also in the workflow's check, which also
+  rejects a repeated id in `removed_ids`.
+
+**Publish by hand:** `npm run publish:approval-snapshot` in `tools/board` (same settings as the timer,
+`BOARD_TASK_STORE` defaults to `db`).
+
+**The first publication:** `npm run publish:approval-snapshot -- --first-publication` creates the
+branch, with an empty `removed_ids`. With the flag and an existing branch it publishes nothing
+(`branch-exists`); this is checked again on every attempt, so of two first publications at the same
+time exactly one succeeds. A branch deleted between the fetch and the push is not covered: handling
+it would need a forced push, which stays forbidden.
+
+**The permission the first publication needs.** The push adds a workflow file
+(`.github/workflows/verify-approval-snapshot.yml`). Over HTTPS with a classic token that needs the
+`workflow` scope; with a fine-grained token it needs write access to workflows (the "Workflows"
+permission). The board's checkout pushes over SSH, where this permission does not apply.
+
+**Recover from an unreadable snapshot.** When the snapshot on the branch is unreadable (not JSON, not a
+regular file, no cards list) the job publishes nothing and says so. Do not rewrite history: a person
+fixes it with a new commit on top. Fetch the branch, restore `approval-ledger.json` from the last good
+commit (`git show <good-commit>:approval-ledger.json`, see below) or write a valid snapshot, commit it
+on top of the head and push it plainly. The workflow's check of that repairing commit may fail, because
+its parent is unreadable; that is expected for this one commit. The next timer run reads the repaired
+snapshot and carries on.
+
+**After a deliberate bulk delete** (more than 5 cards removed on purpose), publish once with
+`npm run publish:approval-snapshot -- --allow-bulk-deletions=<N>`, where `N` is the exact number of
+cards that are gone. It still checks every card against the store, and refuses if the real number is
+not `N`. The timer never uses it.
+
+**Read an older snapshot:** `git fetch origin board/approval-data`, then
+`git log FETCH_HEAD -- approval-ledger.json` to find the commit and
+`git show <commit>:approval-ledger.json` to read it.
 
 ## Deploying changes
 

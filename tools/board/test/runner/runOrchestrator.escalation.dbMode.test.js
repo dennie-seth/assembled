@@ -45,7 +45,7 @@ function makeGit() {
     commitAll: async () => true,
     push: async () => {},
     getHeadCommit: async () => "abc1234def5678abc1234def5678abc1234def5",
-    linkBoardNodeModules: async () => {},
+    copyBoardNodeModules: async () => {},
     commitTaskFile: async () => true,
     autoCommitCardsOnCreateFromEnv: () => true
   };

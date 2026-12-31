@@ -372,13 +372,18 @@ jobs:
           echo "::error::NoteRenderer test did not print T-0064 PASS (godot exit $status)"
           exit 1
 
-      # An unknown rendering_method is not a load error: Godot logs one line and
-      # falls back to Forward+, so only an explicit check catches a typo.
-      - name: Rendering method is a value Godot recognises
+      # T-0511: run EVERY client test, not just the four above. Must stand
+      # after the template_debug build and the import: several tests use
+      # classes from the extension (e.g. NoteClient in
+      # test_room_and_session_rules.gd) and don't even load without it. A
+      # missing extension is a job error, never a reason to skip a test. The
+      # runner also fails if a *.gd under client/tests is neither run nor a
+      # named helper, so a new test only needs a file in client/tests.
+      # Per-test limit is the runner's --timeout (default 120 s).
+      - name: Run all client tests (T-0511)
         working-directory: ${{ env.CLIENT_DIR }}
-        run: |
-          godot --headless --script tests/test_rendering_config.gd 2>&1 | tee rendering_config.log
-          grep -qF 'RENDERING CONFIG PASS' rendering_config.log
+        timeout-minutes: 30
+        run: python tools/run_client_tests.py --jobs 2
 
       - name: Export Linux
         working-directory: ${{ env.CLIENT_DIR }}

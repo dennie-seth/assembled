@@ -1,0 +1,299 @@
+{
+  "sheet": "docs/assets/evidence/T-0437/idle_canonical_rig.png",
+  "grid": {
+    "cols": 12,
+    "rows": 1,
+    "cell_px": 48,
+    "frame_cells": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        1
+      ],
+      [
+        0,
+        2
+      ],
+      [
+        0,
+        3
+      ],
+      [
+        0,
+        4
+      ],
+      [
+        0,
+        5
+      ],
+      [
+        0,
+        6
+      ],
+      [
+        0,
+        7
+      ],
+      [
+        0,
+        8
+      ],
+      [
+        0,
+        9
+      ],
+      [
+        0,
+        10
+      ],
+      [
+        0,
+        11
+      ]
+    ]
+  },
+  "motion_class": "idle",
+  "thresholds": {
+    "frame_delta_cap": 0.3,
+    "frame_delta_cap_diagnostic_only": false,
+    "arm_c_benchmark": [
+      0.072,
+      0.112
+    ]
+  },
+  "frame_pairs": [
+    {
+      "pair": [
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "pixel_delta_count": 204,
+      "silhouette_delta_ratio": 0.00702576112412178,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          2
+        ]
+      ],
+      "pixel_delta_count": 228,
+      "silhouette_delta_ratio": 0.03211009174311927,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          2
+        ],
+        [
+          0,
+          3
+        ]
+      ],
+      "pixel_delta_count": 235,
+      "silhouette_delta_ratio": 0.03409090909090909,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          3
+        ],
+        [
+          0,
+          4
+        ]
+      ],
+      "pixel_delta_count": 246,
+      "silhouette_delta_ratio": 0.04054054054054054,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          4
+        ],
+        [
+          0,
+          5
+        ]
+      ],
+      "pixel_delta_count": 225,
+      "silhouette_delta_ratio": 0.015909090909090907,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          5
+        ],
+        [
+          0,
+          6
+        ]
+      ],
+      "pixel_delta_count": 202,
+      "silhouette_delta_ratio": 0.009111617312072893,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          6
+        ],
+        [
+          0,
+          7
+        ]
+      ],
+      "pixel_delta_count": 202,
+      "silhouette_delta_ratio": 0.009111617312072893,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          7
+        ],
+        [
+          0,
+          8
+        ]
+      ],
+      "pixel_delta_count": 225,
+      "silhouette_delta_ratio": 0.015909090909090907,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          8
+        ],
+        [
+          0,
+          9
+        ]
+      ],
+      "pixel_delta_count": 246,
+      "silhouette_delta_ratio": 0.04054054054054054,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          9
+        ],
+        [
+          0,
+          10
+        ]
+      ],
+      "pixel_delta_count": 235,
+      "silhouette_delta_ratio": 0.03409090909090909,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          10
+        ],
+        [
+          0,
+          11
+        ]
+      ],
+      "pixel_delta_count": 228,
+      "silhouette_delta_ratio": 0.03211009174311927,
+      "within_frame_delta_cap": true
+    },
+    {
+      "pair": [
+        [
+          0,
+          11
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "pixel_delta_count": 204,
+      "silhouette_delta_ratio": 0.00702576112412178,
+      "within_frame_delta_cap": true
+    }
+  ],
+  "pixel_delta_summary": {
+    "counts": [
+      204,
+      228,
+      235,
+      246,
+      225,
+      202,
+      202,
+      225,
+      246,
+      235,
+      228,
+      204
+    ],
+    "max": 246,
+    "min": 202,
+    "max_min_ratio": 1.2178217821782178
+  },
+  "silhouette_delta_range": [
+    0.00702576112412178,
+    0.04054054054054054
+  ],
+  "checks": {
+    "character_arm_c_provenance": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: frame_delta_range + Arm-C benchmark comparison both recorded"
+    },
+    "character_frame_delta_cap": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: motion_class='idle' frame-delta upper bound 0.0405 <= cap 0.3"
+    },
+    "character_motion_fidelity": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: motion_class='idle' is not locomotion/transition/loop -- the pose-fidelity/identity-stability gate does not apply (idle keeps the XOR/union cap instead)"
+    },
+    "character_part_identity": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: motion_class='idle' is not locomotion/transition/loop -- the part-identity gate does not apply"
+    },
+    "evidence_sheet_sha256": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: file is 3ced2018ae91d32f30e613917ad07feab4231fbfa4df6c510f2fee12cb7000df, sidecar records 3ced2018ae91d32f30e613917ad07feab4231fbfa4df6c510f2fee12cb7000df"
+    },
+    "evidence_frame_delta_recomputed": {
+      "passed": true,
+      "reason": "docs/assets/evidence/T-0437/idle_canonical_rig.png: recomputed frame_delta_range [0.00702576112412178, 0.04054054054054054], sidecar records [0.00702576112412178, 0.04054054054054054], every pair within cap: True"
+    }
+  },
+  "evidence_only": true
+}
