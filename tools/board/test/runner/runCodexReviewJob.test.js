@@ -23,6 +23,7 @@ import { reservationLeasePath } from "../../src/runner/launchReservation.js";
 import { createRunLog } from "../../src/runner/runLog.js";
 import { readVerdictEntries } from "../../src/lib/verdictArchive.js";
 import { rmTemp } from "../helpers/rmTemp.js";
+import { extractCodexResult } from "../../src/runner/codexResultExtractor.js";
 
 const SHA = "a".repeat(40);
 const WORKTREE_DIR = "/repo/worktrees/T-0460";
@@ -485,6 +486,337 @@ describe("runCodexReviewJob -- always cleans up, but only once the process group
       expect(await fs.readFile(runStatePath(runsDir, cardId), "utf8")).toBe(stateBefore);
     });
 
+    // T-0460 round 8, "the 10 cases for ending a run", through the whole job: real runner, real
+    // publisher, real lease and runstate. Cases 1-4 use a PRETENDED child (pid above 1, a fake
+    // killFn, never emits exit or close) whose output holds a complete, valid PASS.
+    describe("ending a run (cases 1-7)", () => {
+      const JOB = "11111111-1111-4111-8111-111111111111";
+      const payload = {
+        job: { jobId: JOB, ticketId: "T-0460", sprintId: "spike" },
+        reviewedSha: SHA,
+        acceptanceCriteriaVersion: "2026-10-21",
+        outcome: "PASS",
+        findings: [],
+        checksPerformed: ["read the code"],
+        limitations: []
+      };
+      const messageLine = JSON.stringify({ type: "item.completed", item: { id: "i", type: "agent_message", text: "```json\n" + JSON.stringify(payload) + "\n```" } });
+      const smallCompleted = JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+      const passOutput = `${messageLine}\n${smallCompleted}\n`;
+      const eperm = () => Object.assign(new Error("not permitted"), { code: "EPERM" });
+      const esrch = () => Object.assign(new Error("no such process"), { code: "ESRCH" });
+      const FAST = { escalationMs: 40, killWaitMs: 40, pollMs: 7, closeGraceMs: 150 };
+
+      function pretendedChild() {
+        const child = new EventEmitter();
+        child.pid = 4242;
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stdout.destroy = vi.fn();
+        child.stderr.destroy = vi.fn();
+        child.stdin = { on() {}, write() {}, end() {}, destroy() {} };
+        child.kill = vi.fn();
+        child.unref = vi.fn();
+        return child;
+      }
+
+      /** The limits, each reached by output of a pretended child. The time limit is off for the token and output rows. */
+      const LIMITS = {
+        timeout: { flag: "timedOut", reason: "timeout", job: { timeoutMs: 53 }, emit: (child) => child.stdout.emit("data", Buffer.from(passOutput)) },
+        token: {
+          flag: "budgetExceeded",
+          reason: "budget-exceeded",
+          job: { timeoutMs: 0, maxTotalTokens: 100 },
+          emit: (child) => child.stdout.emit("data", Buffer.from(`${messageLine}\n${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 500, output_tokens: 1 } })}\n`))
+        },
+        output: {
+          flag: "outputTooLarge",
+          reason: "output-too-large",
+          job: { timeoutMs: 0 },
+          runnerOptions: { maxStdoutBytes: Buffer.byteLength(passOutput) + 10 },
+          emit: (child) => {
+            child.stdout.emit("data", Buffer.from(passOutput));
+            child.stdout.emit("data", Buffer.from("x".repeat(100)));
+          }
+        }
+      };
+
+      function harness(limit, { killFn, setTimeoutFn } = {}) {
+        const spec = LIMITS[limit];
+        const child = pretendedChild();
+        const runs = [];
+        const createRunner = (opts) => {
+          const runner = new CodexCliRunner({
+            ...opts,
+            ...FAST,
+            ...(spec.runnerOptions || {}),
+            killFn,
+            ...(setTimeoutFn ? { setTimeoutFn } : {}),
+            spawnFn: () => {
+              setImmediate(() => spec.emit(child));
+              return child;
+            }
+          });
+          const original = runner.start.bind(runner);
+          runner.start = async (o) => {
+            const run = await original(o);
+            runs.push(run);
+            return run;
+          };
+          runs.runner = runner;
+          return runner;
+        };
+        return { spec, child, runs, createRunner };
+      }
+
+      const stateOf = () => readRunState({ runsDir: runsDirOf(), taskId: reviewRunStateKey("T-0460") });
+
+      async function expectKept(entryReason, result) {
+        const archived = await entries();
+        expect(archived).toHaveLength(1);
+        expect(archived[0].outcome).toBe("BLOCKED");
+        expect(archived[0].reason).toBe(entryReason);
+        expect(exitCodeForResult(result)).not.toBe(0);
+      }
+
+      function expectOneLimit(run, flag) {
+        for (const f of ["timedOut", "budgetExceeded", "outputTooLarge"]) expect(run[f]).toBe(f === flag);
+        expect(run.closeTimedOut).toBe(false);
+        const read = extractCodexResult(run.stdout);
+        expect(read.kind).toBe("payload");
+        expect(read.payload.outcome).toBe("PASS");
+      }
+
+      const ROWS = ["timeout", "token", "output"];
+
+      it.each(ROWS)("case 1 (%s limit): killFn always fails with EPERM: run.closed settles with exitCode null, both signals tried, BLOCKED process-group-not-confirmed-gone, lease and runstate stay", async (limit) => {
+        const calls = [];
+        const killFn = (pid, sig) => {
+          calls.push(sig);
+          throw eperm();
+        };
+        const h = harness(limit, { killFn });
+        const result = await runCodexReviewJob(realDeps({ createRunner: h.createRunner, randomUUIDFn: () => JOB, ...h.spec.job }));
+        const run = h.runs[0];
+        expect((await run.closed).exitCode).toBeNull();
+        expect(calls).toContain("SIGTERM");
+        expect(calls).toContain("SIGKILL");
+        expectOneLimit(run, h.spec.flag);
+        await expectKept("process-group-not-confirmed-gone", result);
+        await expect(fs.access(leaseOf())).resolves.toBeUndefined();
+        expect(await stateOf()).not.toBeNull();
+      }, 15000);
+
+      it.each(ROWS)("case 2 (%s limit): first probe and SIGTERM succeed, the next probe gets ESRCH: run.closed settles only after the grace time from the ESRCH, one BLOCKED entry with the limit's reason, lease and runstate removed", async (limit) => {
+        let esrchAt = null;
+        const sent = [];
+        const killFn = (pid, sig) => {
+          sent.push(sig);
+          if (sig === 0 && sent.includes("SIGTERM")) {
+            if (esrchAt === null) esrchAt = performance.now();
+            throw esrch();
+          }
+        };
+        const h = harness(limit, { killFn });
+        let settledAt = null;
+        const jobPromise = runCodexReviewJob(realDeps({ createRunner: h.createRunner, randomUUIDFn: () => JOB, ...h.spec.job }));
+        const deadline = Date.now() + 5000;
+        while (!h.runs[0] && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+        h.runs[0].closed.then(() => {
+          settledAt = performance.now();
+        });
+        const result = await jobPromise;
+        expect(esrchAt).not.toBeNull();
+        expect(settledAt - esrchAt).toBeGreaterThanOrEqual(FAST.closeGraceMs - 10);
+        expectOneLimit(h.runs[0], h.spec.flag);
+        await expectKept(h.spec.reason, result);
+        await expect(fs.access(leaseOf())).rejects.toThrow();
+        expect(await stateOf()).toBeNull();
+      }, 15000);
+
+      it.each(ROWS)("case 3 (%s limit): only the first wait between probes throws: that error was reached, SIGKILL was never sent, entry/reason/kept files as case 1", async (limit) => {
+        const sent = [];
+        const killFn = (pid, sig) => {
+          sent.push(sig);
+        };
+        let reached = false;
+        const setTimeoutFn = (fn, ms) => {
+          if (ms === FAST.pollMs && !reached) {
+            reached = true;
+            throw new Error("the wait itself failed");
+          }
+          return setTimeout(fn, ms);
+        };
+        const h = harness(limit, { killFn, setTimeoutFn });
+        const result = await runCodexReviewJob(realDeps({ createRunner: h.createRunner, randomUUIDFn: () => JOB, ...h.spec.job }));
+        expect(reached).toBe(true);
+        expect(sent).not.toContain("SIGKILL");
+        expectOneLimit(h.runs[0], h.spec.flag);
+        await expectKept("process-group-not-confirmed-gone", result);
+        await expect(fs.access(leaseOf())).resolves.toBeUndefined();
+        expect(await stateOf()).not.toBeNull();
+      }, 15000);
+
+      it.each(ROWS)("case 4 (%s limit): the first wait does not throw but is held back until the ending's own time limit has settled the job; SIGKILL never sent; releasing it later changes nothing", async (limit) => {
+        const sent = [];
+        const killFn = (pid, sig) => {
+          sent.push(sig);
+        };
+        let held = null;
+        const setTimeoutFn = (fn, ms) => {
+          if (ms === FAST.pollMs && !held) {
+            held = fn;
+            return 0;
+          }
+          return setTimeout(fn, ms);
+        };
+        const h = harness(limit, { killFn, setTimeoutFn });
+        const result = await runCodexReviewJob(realDeps({ createRunner: h.createRunner, randomUUIDFn: () => JOB, ...h.spec.job }));
+        expect(held).not.toBeNull();
+        expect(sent).not.toContain("SIGKILL");
+        expectOneLimit(h.runs[0], h.spec.flag);
+        await expectKept("process-group-not-confirmed-gone", result);
+        await expect(fs.access(leaseOf())).resolves.toBeUndefined();
+        expect(await stateOf()).not.toBeNull();
+        const before = [...sent];
+        held();
+        await new Promise((r) => setTimeout(r, 80));
+        expect(sent).toEqual(before);
+      }, 15000);
+
+      it("case 5: runner.kill(run) after the complete PASS was read and before exit/close (both 0), group confirmed gone: one BLOCKED entry with `killed`, exit code not 0, lease and runstate removed", async () => {
+        const killFn = (pid, sig) => {
+          if (sig === 0) throw esrch();
+        };
+        const h = harness("timeout", { killFn });
+        const jobPromise = runCodexReviewJob(realDeps({ createRunner: h.createRunner, randomUUIDFn: () => JOB, timeoutMs: 0 }));
+        const deadline = Date.now() + 5000;
+        while ((!h.runs[0] || !h.runs[0].stdout.includes("turn.completed")) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 2));
+        h.runs.runner.kill(h.runs[0]);
+        h.child.emit("exit", 0, null);
+        h.child.emit("close", 0, null);
+        const result = await jobPromise;
+        await expectKept("killed", result);
+        await expect(fs.access(leaseOf())).rejects.toThrow();
+        expect(await stateOf()).toBeNull();
+      }, 15000);
+
+      it("case 6: a separate Node process ends by itself with code 1 and one BLOCKED close-timeout entry while a detached, unreferenced child that inherited stdout is still alive", async () => {
+        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-exit-test-"));
+        const pidFile = path.join(dir, "grandchild.pid");
+        const standIn = path.join(dir, "fake-codex.mjs");
+        const driver = path.join(dir, "driver.mjs");
+        let grandchildPid = null;
+        let driverChild = null;
+        try {
+          await fs.writeFile(
+            standIn,
+            `#!${process.execPath}
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const g = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { detached: true, stdio: ["ignore", "inherit", "ignore"] });
+g.unref();
+writeFileSync(${JSON.stringify(pidFile)}, String(g.pid));
+process.stdout.write(${JSON.stringify(passOutput)});
+process.exit(0);
+`,
+            { mode: 0o755 }
+          );
+          const scriptUrl = pathToFileURL(path.resolve("scripts/runCodexReview.js")).href;
+          const runnerUrl = pathToFileURL(path.resolve("src/runner/codexCliRunner.js")).href;
+          await fs.writeFile(
+            driver,
+            `import { runCodexReviewJob, exitCodeForResult } from ${JSON.stringify(scriptUrl)};
+import { CodexCliRunner } from ${JSON.stringify(runnerUrl)};
+const result = await runCodexReviewJob({
+  taskId: "T-0460",
+  worktreeDir: ${JSON.stringify(worktreeDir)},
+  codexBin: ${JSON.stringify(standIn)},
+  codexHome: ${JSON.stringify(dir)},
+  acceptanceCriteriaVersion: "2026-10-21",
+  gitHeadFn: () => ${JSON.stringify(SHA)},
+  randomUUIDFn: () => ${JSON.stringify(JOB)},
+  timeoutMs: 30000,
+  createRunner: (o) => new CodexCliRunner({ ...o, closeGraceMs: 300, escalationMs: 100, killWaitMs: 300, pollMs: 10 })
+});
+process.exitCode = exitCodeForResult(result);
+`
+          );
+          driverChild = nodeSpawn(process.execPath, [driver], { stdio: ["ignore", "ignore", "ignore"] });
+          const exited = await new Promise((resolve) => {
+            const timer = setTimeout(() => resolve({ hung: true }), 20000);
+            driverChild.on("exit", (code, signal) => {
+              clearTimeout(timer);
+              resolve({ code, signal });
+            });
+          });
+          expect(exited.hung).toBeUndefined();
+          expect(exited.code).toBe(1);
+          expect(exited.signal).toBeNull();
+          grandchildPid = Number(await fs.readFile(pidFile, "utf8"));
+          expect(() => process.kill(grandchildPid, 0)).not.toThrow();
+          const archived = await entries();
+          expect(archived).toHaveLength(1);
+          expect(archived[0].outcome).toBe("BLOCKED");
+          expect(archived[0].reason).toBe("close-timeout");
+        } finally {
+          if (driverChild && driverChild.exitCode === null) driverChild.kill("SIGKILL");
+          if (grandchildPid) {
+            try {
+              process.kill(grandchildPid, "SIGKILL");
+            } catch {
+              // already gone
+            }
+          }
+          await rmTemp(dir);
+        }
+      }, 40000);
+
+      it("case 7: a clean child with a valid PASS exits and closes with 0 while one append of the run log is held back: the group's ending has settled gone:true while the append is pending and nothing is published; after the release there is one PASS entry", async () => {
+        let release;
+        const gate = new Promise((resolve) => {
+          release = resolve;
+        });
+        let first = true;
+        const createRunLogFn = async (opts) => {
+          const log = await createRunLog(opts);
+          const original = log.append.bind(log);
+          log.append = (event) => {
+            if (first) {
+              first = false;
+              return gate.then(() => original(event));
+            }
+            return original(event);
+          };
+          return log;
+        };
+        const runs = [];
+        const script = `process.stdout.write(Buffer.from(${JSON.stringify(Buffer.from(passOutput).toString("base64"))}, "base64"));`;
+        const createRunner = (opts) => {
+          const runner = new CodexCliRunner({ ...opts, spawnFn: (_c, _a, options) => nodeSpawn(process.execPath, ["-e", script], options) });
+          const original = runner.start.bind(runner);
+          runner.start = async (o) => {
+            const run = await original(o);
+            runs.push(run);
+            return run;
+          };
+          return runner;
+        };
+        const jobPromise = runCodexReviewJob(realDeps({ createRunner, createRunLogFn, randomUUIDFn: () => JOB, timeoutMs: 30000 }));
+        const deadline = Date.now() + 8000;
+        while ((!runs[0] || !runs[0].terminationPromise) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+        expect(runs[0].terminationPromise).toBeTruthy();
+        expect((await runs[0].terminationPromise).gone).toBe(true);
+        expect(await entries()).toHaveLength(0);
+        release();
+        const result = await jobPromise;
+        const archived = await entries();
+        expect(archived).toHaveLength(1);
+        expect(archived[0].outcome).toBe("PASS");
+        expect(exitCodeForResult(result)).toBe(0);
+      }, 20000);
+    });
+
     // T-0460 round 7, case 13: small REAL child processes (never a real codex), the real runner,
     // extractor and publisher. Each output holds a valid PASS for the right job and otherwise ends
     // cleanly, unless it is the fault under test.
@@ -580,6 +912,74 @@ describe("runCodexReviewJob -- always cleans up, but only once the process group
       it("case 12: more stdout than the limit, without a newline: output-too-large, the group is ended", async () => {
         const { entry } = await runWith(runnerFactory(["x".repeat(5000)], { idle: true, runnerOptions: { maxStdoutBytes: 1000 } }));
         expect(entry.reason).toBe("output-too-large");
+      });
+
+      // T-0460 round 8: whole numbers are written as whole numbers. The numbers go into the
+      // output as TEXT, never through JSON.stringify of a number.
+      describe("whole numbers", () => {
+        const completedWith = (input, output = "0", reasoning = "0") =>
+          `{"type":"turn.completed","usage":{"input_tokens":${input},"output_tokens":${output},"reasoning_output_tokens":${reasoning}}}`;
+        const runLines = async (lines) => {
+          const result = await runCodexReviewJob(
+            realDeps({ createRunner: runnerFactory([lines.join("\n") + "\n"]), randomUUIDFn: () => JOB_ID, timeoutMs: 30000, maxTotalTokens: 500000 })
+          );
+          const archived = await entries();
+          expect(archived).toHaveLength(1);
+          return { result, entry: archived[0] };
+        };
+
+        it.each([
+          ["input_tokens 500000.00000000001", completedWith("500000.00000000001")],
+          ["input_tokens -1e-400", completedWith("-1e-400")],
+          ["input_tokens 1e3", completedWith("1e3")],
+          ["input_tokens 1.0", completedWith("1.0")],
+          ["input_tokens -0", completedWith("-0")],
+          ["output_tokens 1.0", completedWith("0", "1.0")],
+          ["reasoning_output_tokens 1.0", completedWith("0", "0", "1.0")]
+        ])("%s: BLOCKED usage-invalid", async (_label, badLine) => {
+          const { entry, result } = await runLines([agentMessage(passText), badLine]);
+          expect(entry.outcome).toBe("BLOCKED");
+          expect(entry.reason).toBe("usage-invalid");
+          expect(exitCodeForResult(result)).not.toBe(0);
+        });
+
+        it.each([
+          ["input_tokens 0 (control)", completedWith("0")],
+          ["input_tokens 500000 (the limit itself)", completedWith("500000")],
+          ["plain 1 in every count (control)", completedWith("1", "1", "1")]
+        ])("%s is accepted: PASS", async (_label, line) => {
+          const { entry } = await runLines([agentMessage(passText), line]);
+          expect(entry.outcome).toBe("PASS");
+        });
+
+        const withLine = (rawLine, nameText = '"line"') => {
+          const body = JSON.stringify({ ...passPayload, outcome: "CHANGES_REQUESTED", findings: [{ file: "a.js", line: 7, evidence: "e" }] }).replace('"line":7', `${nameText}:${rawLine}`);
+          return agentMessage("```json\n" + body + "\n```");
+        };
+
+        it.each(["1.0", "1e3", "-0", "0.99999999999999999999"])("line %s in an otherwise valid finding: BLOCKED schema-invalid", async (raw) => {
+          const { entry } = await runLines([withLine(raw), completedWith("0")]);
+          expect(entry.outcome).toBe("BLOCKED");
+          expect(entry.reason).toBe("schema-invalid");
+        });
+
+        it("an escaped name (\\u006cine with 1.0 in a finding) is refused too", async () => {
+          const { entry } = await runLines([withLine("1.0", '"\\u006cine"'), completedWith("0")]);
+          expect(entry.outcome).toBe("BLOCKED");
+          expect(entry.reason).toBe("schema-invalid");
+        });
+
+        it.each(["0", "7"])("control: line %s in the same place gives one entry with the outcome of the result", async (raw) => {
+          const { entry } = await runLines([withLine(raw), completedWith("0")]);
+          expect(entry.outcome).toBe("CHANGES_REQUESTED");
+        });
+
+        it("a fraction and an exponent in other fields of an event line, also one named line, change nothing: PASS", async () => {
+          const noisy = '{"type":"item.completed","item":{"id":"c","type":"command_execution","line":1.5,"exit_code":0e0,"duration":1e3}}';
+          const usageNoisy = '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1,"cached_input_tokens":2.5,"line":1e3}}';
+          const { entry } = await runLines([noisy, agentMessage(passText), usageNoisy]);
+          expect(entry.outcome).toBe("PASS");
+        });
       });
     });
   });

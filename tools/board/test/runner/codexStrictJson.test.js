@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseStrictJson } from "../../src/runner/codexStrictJson.js";
+import { parseStrictJson, isPlainWholeNumberText } from "../../src/runner/codexStrictJson.js";
 
 describe("parseStrictJson", () => {
   it("reads ordinary JSON exactly like JSON.parse", () => {
@@ -51,5 +51,23 @@ describe("parseStrictJson", () => {
 
   it("allows surrounding whitespace", () => {
     expect(parseStrictJson(' \n{"a":1}\t ')).toEqual({ a: 1 });
+  });
+});
+
+describe("parseStrictJson -- numbers as written (T-0460 round 8)", () => {
+  it("records the text of every number member in a side table keyed by the object that holds it", () => {
+    const rawNumbers = new WeakMap();
+    const value = parseStrictJson('{"usage":{"input_tokens":1.0,"\\u006futput":-0,"n":7},"line":1e3}', { rawNumbers });
+    expect(rawNumbers.get(value.usage)).toEqual({ input_tokens: "1.0", output: "-0", n: "7" });
+    expect(rawNumbers.get(value)).toEqual({ line: "1e3" });
+  });
+
+  it("without the option the result is exactly what it was before", () => {
+    expect(parseStrictJson('{"a":1.0}')).toEqual({ a: 1 });
+  });
+
+  it("isPlainWholeNumberText accepts only 0 and digits without a leading zero", () => {
+    for (const ok of ["0", "7", "500000", "9007199254740991"]) expect(isPlainWholeNumberText(ok)).toBe(true);
+    for (const bad of ["-0", "1.0", "1e3", "01", "", "500000.00000000001", undefined, 5]) expect(isPlainWholeNumberText(bad)).toBe(false);
   });
 });

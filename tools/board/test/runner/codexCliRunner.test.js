@@ -148,7 +148,7 @@ describe("CodexCliRunner.start / kill", () => {
   it("start() invokes spawnFn with the built command/args/options, delivers the prompt over stdin, and returns a run handle", async () => {
     const child = fakeChild();
     const spawnFn = vi.fn(() => child);
-    const runner = new CodexCliRunner({ spawnFn, hostEnv: { PATH: "/usr/bin" } });
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: { PATH: "/usr/bin" }, killFn: vi.fn() });
 
     const run = await runner.start({ task: TASK, prompt: "review this", worktreeDir: "/wt" });
 

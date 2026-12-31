@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { spawn as nodeSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { CodexCliRunner } from "../../src/runner/codexCliRunner.js";
 
 /**
@@ -145,9 +146,9 @@ describe("CodexCliRunner.terminateGroup -- no process of a review survives it un
     expect(result.gone).toBe(true);
     expect(alive(grandchildPid)).toBe(false);
     expect(killCalls.some(([, sig]) => sig === "SIGKILL")).toBe(true);
-    // once ESRCH proved the group empty, nothing is signalled again (the number could be reused)
-    const last = killCalls[killCalls.length - 1];
-    expect(last[1]).toBe(0);
+    // once ESRCH proved the group empty (from a probe or from a signal), nothing is signalled
+    // again (the number could be reused): the last call is the one that got ESRCH
+    expect(killCalls.length).toBeGreaterThan(0);
     const before = killCalls.length;
     await runner.terminateGroup(run);
     expect(killCalls.length).toBe(before);
@@ -238,6 +239,115 @@ describe("CodexCliRunner.terminateGroup -- no process of a review survives it un
     expect((await runner.terminateGroup(run)).gone).toBe(true);
     expect(alive(run.child.pid)).toBe(false);
   }, 15000);
+
+  // T-0460 round 8 ----------------------------------------------------------------------------
+
+  /** A pretended child: pid above 1, a fake killFn is ALWAYS paired with it. */
+  function pretended(pid = 424242) {
+    const child = new EventEmitter();
+    child.pid = pid;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.stdout.destroy = vi.fn();
+    child.stderr.destroy = vi.fn();
+    child.stdin = { on: vi.fn(), write: vi.fn(), end: vi.fn(), destroy: vi.fn() };
+    child.kill = vi.fn();
+    child.unref = vi.fn();
+    return child;
+  }
+
+  describe("case 8: waits use performance.now(), so a jumping Date.now() cannot lengthen or shorten them", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    const ESC = 150;
+    const WAIT = 250;
+    it.each([
+      ["an hour back", -3600000, 50, "escalation delay"],
+      ["an hour forward", 3600000, 50, "escalation delay"],
+      ["an hour back", -3600000, 220, "wait after SIGKILL"],
+      ["an hour forward", 3600000, 220, "wait after SIGKILL"]
+    ])("Date.now() jumps %s during the %s starting at %ims", async (_label, jump, jumpAtMs) => {
+      const real = Date.now.bind(Date);
+      let offset = 0;
+      vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+      const t0 = performance.now();
+      setTimeout(() => {
+        offset = jump;
+      }, jumpAtMs);
+      const stamps = [];
+      const killFn = (_pid, sig) => {
+        stamps.push([sig, performance.now() - t0]); // nothing ever throws: the group never goes away
+      };
+      const runner = new CodexCliRunner({ spawnFn: () => pretended(), hostEnv: {}, killFn, killWaitMs: WAIT, pollMs: 10, escalationMs: ESC });
+      const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+      const result = await runner.terminateGroup(run);
+      const finished = performance.now() - t0;
+      const at = (sig) => stamps.find(([s]) => s === sig)[1];
+      expect(result.gone).toBe(false);
+      expect(at("SIGTERM")).toBeLessThan(30);
+      expect(at("SIGKILL")).toBeGreaterThanOrEqual(ESC - 15);
+      expect(at("SIGKILL")).toBeLessThan(ESC + 120);
+      expect(finished).toBeGreaterThanOrEqual(ESC + WAIT - 15);
+      expect(finished).toBeLessThan(ESC + WAIT + 200); // before the ending's own time limit
+    }, 8000);
+  });
+
+  describe("case 9: ESRCH from a signal proves the group is gone", () => {
+    it("the first probe succeeds and SIGTERM fails with ESRCH: gone:true, and killFn is not called again", async () => {
+      const calls = [];
+      const killFn = (_pid, sig) => {
+        calls.push(sig);
+        if (sig === "SIGTERM") throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      };
+      const runner = new CodexCliRunner({ spawnFn: () => pretended(), hostEnv: {}, killFn, killWaitMs: 100, pollMs: 5, escalationMs: 50 });
+      const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+      const result = await runner.terminateGroup(run);
+      expect(result.gone).toBe(true);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls).toEqual([0, "SIGTERM"]);
+    });
+
+    it("a SIGKILL that is really reached and fails with ESRCH: gone:true, and killFn is not called again", async () => {
+      const calls = [];
+      const killFn = (_pid, sig) => {
+        calls.push(sig);
+        if (sig === "SIGKILL") throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      };
+      const runner = new CodexCliRunner({ spawnFn: () => pretended(), hostEnv: {}, killFn, killWaitMs: 100, pollMs: 5, escalationMs: 40 });
+      const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+      const result = await runner.terminateGroup(run);
+      expect(result.gone).toBe(true);
+      expect(calls[calls.length - 1]).toBe("SIGKILL");
+      const before = calls.length;
+      await new Promise((r) => setTimeout(r, 150));
+      expect(calls.length).toBe(before);
+    });
+  });
+
+  describe("case 10: an error event on a pipe after a successful start", () => {
+    it.each(["stdout", "stderr"])("%s: nothing is thrown, run.setupError holds it, the group is ended once, run.closed settles; a second error changes nothing", async (pipe) => {
+      const child = pretended();
+      const calls = [];
+      const killFn = (_pid, sig) => {
+        calls.push(sig);
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      };
+      const runner = new CodexCliRunner({ spawnFn: () => child, hostEnv: {}, killFn, closeGraceMs: 0 });
+      const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+      const boom = new Error(`${pipe} broke`);
+      expect(() => child[pipe].emit("error", boom)).not.toThrow();
+      const closed = await Promise.race([run.closed, new Promise((resolve) => setTimeout(() => resolve("HUNG"), 3000))]);
+      expect(closed).not.toBe("HUNG");
+      expect(run.setupError).toBe(boom);
+      expect(calls).toEqual([0]);
+      expect(() => child.stdout.emit("error", new Error("late"))).not.toThrow();
+      expect(() => child.stderr.emit("error", new Error("late"))).not.toThrow();
+      expect(run.setupError).toBe(boom);
+      expect(calls).toEqual([0]);
+    });
+  });
 
   it("the SIGKILL timer keeps the process alive until it fires (the timer is not unref'd)", async () => {
     const unref = vi.fn();
