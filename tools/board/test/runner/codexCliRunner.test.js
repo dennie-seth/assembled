@@ -389,3 +389,111 @@ describe("CodexCliRunner token budget (bounded spend -- enforced, not just confi
     expect(killSpy.mock.calls.length).toBe(callsAfterFirstBreach);
   });
 });
+
+// T-0460 round 7, finding 3: limits that cannot be lost, usage that must be usable, bytes that
+// must decode, output that must stay bounded.
+describe("CodexCliRunner round 7 -- reading the output strictly", () => {
+  function stubbedChild(pid) {
+    const child = new EventEmitter();
+    child.pid = pid;
+    child.stdin = { write: vi.fn(), end: vi.fn(), on: vi.fn() };
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = vi.fn();
+    return child;
+  }
+  const goneKill = () =>
+    vi.fn(() => {
+      throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+    });
+  const usageLine = (usage, newline = true) => `${JSON.stringify({ type: "turn.completed", usage })}${newline ? "\n" : ""}`;
+  async function startRun(extra = {}, childPid = 6100) {
+    const child = stubbedChild(childPid);
+    const killFn = goneKill();
+    const runner = new CodexCliRunner({ spawnFn: () => child, hostEnv: {}, killFn, closeGraceMs: 0, ...extra.runner });
+    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", maxTotalTokens: 1000, ...extra.start });
+    return { child, run, killFn };
+  }
+
+  it("case 9: a last turn.completed over the limit, without a newline, arriving after exit and before close, sets budgetExceeded when run.closed settles", async () => {
+    const { child, run } = await startRun({ runner: { closeGraceMs: 5000 } });
+    child.emit("exit", 0, null);
+    child.stdout.emit("data", Buffer.from(usageLine({ input_tokens: 5000, output_tokens: 1 }, false)));
+    expect(run.budgetExceeded).toBe(false); // a last line without a newline is read once, at the end
+    child.emit("close", 0, null);
+    await run.closed;
+    expect(run.budgetExceeded).toBe(true);
+  });
+
+  it.each([
+    ["usage missing", `${JSON.stringify({ type: "turn.completed" })}\n`],
+    ["a negative count", usageLine({ input_tokens: -1, output_tokens: 1 })],
+    ["a count as text", usageLine({ input_tokens: "5", output_tokens: 1 })],
+    ["an unsafe whole number", '{"type":"turn.completed","usage":{"input_tokens":9007199254740992,"output_tokens":1}}\n'],
+    ["a bad reasoning_output_tokens", usageLine({ input_tokens: 1, output_tokens: 1, reasoning_output_tokens: -3 })],
+    ["a count with its name twice", '{"type":"turn.completed","usage":{"input_tokens":1,"input_tokens":2,"output_tokens":1}}\n'],
+    ["a line that cannot be read after the first event", `${JSON.stringify({ type: "turn.started" })}\n{"type":"turn.comp\n`]
+  ])("case 10: %s sets usageInvalid", async (_name, text) => {
+    const { child, run } = await startRun();
+    child.stdout.emit("data", Buffer.from(text));
+    child.emit("close", 0, null);
+    await run.closed;
+    expect(run.usageInvalid).toBe(true);
+  });
+
+  it("case 10 (counterpart): a full, valid usage never sets usageInvalid, with or without reasoning_output_tokens", async () => {
+    const { child, run } = await startRun();
+    child.stdout.emit("data", Buffer.from(usageLine({ input_tokens: 1, output_tokens: 1, reasoning_output_tokens: 0 })));
+    child.stdout.emit("data", Buffer.from(usageLine({ input_tokens: 1, output_tokens: 1 })));
+    child.emit("close", 0, null);
+    await run.closed;
+    expect(run.usageInvalid).toBeFalsy();
+    expect(run.decodeError).toBeFalsy();
+  });
+
+  it("case 11: a two-byte character split between two chunks arrives whole; a bad byte and an unfinished character at the end each set decodeError", async () => {
+    const whole = await startRun();
+    const bytes = Buffer.from("caf\u00e9\n", "utf8");
+    whole.child.stdout.emit("data", bytes.subarray(0, 4)); // "caf" + first byte of the two-byte character
+    whole.child.stdout.emit("data", bytes.subarray(4));
+    whole.child.emit("close", 0, null);
+    await whole.run.closed;
+    expect(whole.run.stdout).toBe("caf\u00e9\n");
+    expect(whole.run.decodeError).toBeFalsy();
+
+    const bad = await startRun({}, 6101);
+    bad.child.stdout.emit("data", Buffer.from([0x61, 0xff, 0x0a]));
+    bad.child.emit("close", 0, null);
+    await bad.run.closed;
+    expect(bad.run.decodeError).toBeTruthy();
+
+    const unfinished = await startRun({}, 6102);
+    unfinished.child.stdout.emit("data", Buffer.from([0x61, 0xc3]));
+    unfinished.child.emit("close", 0, null);
+    await unfinished.run.closed;
+    expect(unfinished.run.decodeError).toBeTruthy();
+  });
+
+  it("case 12: more stdout than the limit, without any newline, sets outputTooLarge, ends the group and keeps stdout within the limit", async () => {
+    const { child, run, killFn } = await startRun({ runner: { maxStdoutBytes: 100 } });
+    child.stdout.emit("data", Buffer.from("x".repeat(60)));
+    child.stdout.emit("data", Buffer.from("y".repeat(60)));
+    child.stdout.emit("data", Buffer.from("z".repeat(60)));
+    expect(run.outputTooLarge).toBe(true);
+    expect(run.stdout.length).toBeLessThanOrEqual(100);
+    expect(killFn).toHaveBeenCalledWith(-6100, 0); // the group is probed, then ended
+    child.emit("close", null, "SIGTERM");
+    await run.closed;
+    expect(run.stdout.length).toBeLessThanOrEqual(100);
+  });
+
+  it("keeps only the last 64 KiB of stderr", async () => {
+    const { child, run } = await startRun();
+    child.stderr.emit("data", Buffer.from("a".repeat(70 * 1024)));
+    child.stderr.emit("data", Buffer.from("tail"));
+    child.emit("close", 0, null);
+    await run.closed;
+    expect(run.stderr.length).toBe(64 * 1024);
+    expect(run.stderr.endsWith("tail")).toBe(true);
+  });
+});

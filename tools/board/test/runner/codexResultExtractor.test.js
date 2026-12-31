@@ -131,6 +131,92 @@ describe("extractCodexResult", () => {
     });
   });
 
+  // T-0460 round 7: names that appear twice, and only one clean turn counts. Every case below
+  // otherwise holds a valid PASS for the right job and ends cleanly; each must be a parse-failure.
+  describe("round 7: strict reading of the output", () => {
+    const fence = (json) => "```json\n" + json + "\n```";
+    const msgEvent = (text) => ({ type: "item.completed", item: { id: "i", type: "agent_message", text } });
+    const PASS_JSON = JSON.stringify({
+      job: { jobId: "j", ticketId: "T-1", sprintId: "s" },
+      reviewedSha: "a".repeat(40),
+      acceptanceCriteriaVersion: "v1",
+      outcome: "PASS",
+      findings: [],
+      checksPerformed: [],
+      limitations: []
+    });
+    const P = msgEvent(fence(PASS_JSON));
+    const S = { type: "turn.started" };
+    const C = { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } };
+    const expectFailure = (stdout) => {
+      const result = extractCodexResult(stdout);
+      expect(result.kind).toBe("parse-failure");
+      return result;
+    };
+
+    it("sanity: a normal run (turn.started, PASS, turn.completed) is still accepted", () => {
+      expect(extractCodexResult(ndjson(S, P, C)).kind).toBe("payload");
+    });
+
+    it("case 1: outcome twice in the result, in both orders, is a parse-failure", () => {
+      const tail = ',"findings":[],"checksPerformed":[],"limitations":[]}';
+      for (const body of ['{"outcome":"CHANGES_REQUESTED","outcome":"PASS"' + tail, '{"outcome":"PASS","outcome":"CHANGES_REQUESTED"' + tail]) {
+        expectFailure(ndjson(msgEvent(fence(body)), C));
+      }
+    });
+
+    it("case 2: the same with one name written as \\u006foutcome is a parse-failure", () => {
+      for (const body of ['{"outcome":"CHANGES_REQUESTED","\\u006futcome":"PASS"}', '{"\\u006futcome":"PASS","outcome":"CHANGES_REQUESTED"}']) {
+        expectFailure(ndjson(msgEvent(fence(body)), C));
+      }
+    });
+
+    it("case 3: a name twice inside job, and one twice inside a finding, is a parse-failure", () => {
+      const inJob = '{"job":{"jobId":"a","jobId":"b","ticketId":"T","sprintId":"s"},"outcome":"PASS"}';
+      const inFinding = '{"outcome":"PASS","findings":[{"file":"a","line":1,"evidence":"x","line":2}]}';
+      for (const body of [inJob, inFinding]) {
+        expectFailure(ndjson(msgEvent(fence(body)), C));
+      }
+    });
+
+    it("case 4: the only turn.completed line has type twice, and turn.failed then turn.completed, is a parse-failure", () => {
+      const usage = '"usage":{"input_tokens":1,"output_tokens":1}';
+      expectFailure(ndjson(S, P) + `{"type":"turn.failed","type":"turn.completed",${usage}}\n`);
+      expectFailure(ndjson(S, P) + `{"type":"turn.completed","type":"turn.failed",${usage}}\n`);
+    });
+
+    it.each([
+      ["P C S C", [P, C, S, C]],
+      ["P C C", [P, C, C]],
+      ["P S C", [P, S, C]],
+      ["S S P C", [S, S, P, C]]
+    ])("case 5: %s is a parse-failure (only one clean turn counts)", (_name, events) => {
+      expectFailure(ndjson(...events));
+    });
+
+    it.each(["item.started", "item.updated"])("case 6: an %s for an agent_message between the PASS and the only turn.completed is a parse-failure", (type) => {
+      expectFailure(ndjson(S, P, { type, item: { id: "i2", type: "agent_message", text: "partial" } }, C));
+    });
+
+    it("case 7: a top-level error event between the PASS and the only turn.completed is a parse-failure; an item.completed of type error is accepted", () => {
+      expectFailure(ndjson(S, P, { type: "error", message: "stream error" }, C));
+      const warning = { type: "item.completed", item: { id: "w", type: "error", message: "just a warning" } };
+      expect(extractCodexResult(ndjson(S, P, warning, C)).kind).toBe("payload");
+    });
+
+    it.each([
+      ["nothing", ""],
+      ["a space", " "],
+      ["a tab", "\t"]
+    ])("case 8: a cut-off first line {\"type\":\"turn.failed\" with %s in front is a parse-failure", (_name, prefix) => {
+      expectFailure(prefix + '{"type":"turn.failed"\n' + ndjson(S, P, C));
+    });
+
+    it("stray text that does not start with { before the first event is still tolerated", () => {
+      expect(extractCodexResult("Reading additional input from stdin...\n" + ndjson(S, P, C)).kind).toBe("payload");
+    });
+  });
+
   it("tolerates stray non-JSON lines mixed into the stream without throwing", () => {
     const payload = { outcome: "PASS" };
     const stdout = "Reading additional input from stdin...\n" + ndjson({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: JSON.stringify(payload) } }, TURN_COMPLETED);

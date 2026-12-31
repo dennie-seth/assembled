@@ -116,4 +116,19 @@ describe("validateCodexVerdictPayload", () => {
     const result = validateCodexVerdictPayload({ job: {}, findings: "x" });
     expect(result.errors.length).toBeGreaterThan(3);
   });
+
+  it("line is a safe whole number from 0: -1 and 9007199254740992 are refused, 0 is accepted", () => {
+    const withLine = (line) => validateCodexVerdictPayload(validPayload({ findings: [{ file: "a.js", line, evidence: "e" }] }));
+    expect(withLine(-1).valid).toBe(false);
+    expect(withLine(9007199254740992).valid).toBe(false);
+    expect(withLine(0).valid).toBe(true);
+  });
+
+  it("an unknown field in the result, in job and in a finding makes the result invalid", () => {
+    expect(validateCodexVerdictPayload(validPayload({ blockingIssues: [] })).valid).toBe(false);
+    const job = { jobId: "job-1", ticketId: "T-0460", sprintId: "sprint-7", extra: 1 };
+    expect(validateCodexVerdictPayload(validPayload({ job })).valid).toBe(false);
+    const findings = [{ file: "a.js", line: 1, evidence: "e", severity: "high" }];
+    expect(validateCodexVerdictPayload(validPayload({ findings })).valid).toBe(false);
+  });
 });

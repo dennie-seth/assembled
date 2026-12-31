@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { EventEmitter } from "node:events";
+import { spawn as nodeSpawn } from "node:child_process";
 import { readRunState, writeRunState, runStatePath } from "../../src/runner/runState.js";
 import {
   runCodexReviewJob,
@@ -13,10 +14,11 @@ import {
   buildReviewPrompt,
   isEntryPoint,
   exitCodeForResult,
+  runFromEnv,
   REVIEW_SLOT_EXECUTION_ID,
   REVIEW_SLOT_INVOCATION_ID
 } from "../../scripts/runCodexReview.js";
-import { CodexCliRunner } from "../../src/runner/codexCliRunner.js";
+import { CodexCliRunner, DEFAULT_TIMEOUT_MS } from "../../src/runner/codexCliRunner.js";
 import { reservationLeasePath } from "../../src/runner/launchReservation.js";
 import { createRunLog } from "../../src/runner/runLog.js";
 import { readVerdictEntries } from "../../src/lib/verdictArchive.js";
@@ -482,6 +484,104 @@ describe("runCodexReviewJob -- always cleans up, but only once the process group
       expect(await fs.readFile(leaseOf(), "utf8")).toBe(leaseBefore);
       expect(await fs.readFile(runStatePath(runsDir, cardId), "utf8")).toBe(stateBefore);
     });
+
+    // T-0460 round 7, case 13: small REAL child processes (never a real codex), the real runner,
+    // extractor and publisher. Each output holds a valid PASS for the right job and otherwise ends
+    // cleanly, unless it is the fault under test.
+    describe("case 13: one BLOCKED entry with exactly the expected reason, never PASS", () => {
+      const JOB_ID = "11111111-1111-4111-8111-111111111111";
+      const passPayload = {
+        job: { jobId: JOB_ID, ticketId: "T-0460", sprintId: "spike" },
+        reviewedSha: SHA,
+        acceptanceCriteriaVersion: "2026-10-21",
+        outcome: "PASS",
+        findings: [],
+        checksPerformed: ["read the code"],
+        limitations: []
+      };
+      const passText = "```json\n" + JSON.stringify(passPayload) + "\n```";
+      const agentMessage = (text) => JSON.stringify({ type: "item.completed", item: { id: "i", type: "agent_message", text } });
+      const goodUsage = { input_tokens: 10, output_tokens: 2 };
+      const started = [];
+
+      afterEach(() => {
+        for (const child of started.splice(0)) {
+          if (typeof child.pid === "number" && child.pid > 1) {
+            try {
+              process.kill(-child.pid, "SIGKILL");
+            } catch {
+              // already gone
+            }
+          }
+        }
+      });
+
+      /** The child writes `chunks` (strings or Buffers as base64) exactly, then exits 0 (or idles if `idle`). */
+      function runnerFactory(chunks, { idle = false, runnerOptions = {} } = {}) {
+        const encoded = chunks.map((c) => (Buffer.isBuffer(c) ? c : Buffer.from(c, "utf8")).toString("base64"));
+        const script = `
+          for (const c of ${JSON.stringify(encoded)}) process.stdout.write(Buffer.from(c, "base64"));
+          ${idle ? "setInterval(() => {}, 1000);" : ""}
+        `;
+        return (opts) =>
+          new CodexCliRunner({
+            ...opts,
+            ...runnerOptions,
+            spawnFn: (_cmd, _args, options) => {
+              const child = nodeSpawn(process.execPath, ["-e", script], options);
+              started.push(child);
+              return child;
+            }
+          });
+      }
+
+      async function runWith(createRunner, extra = {}) {
+        const result = await runCodexReviewJob(realDeps({ createRunner, randomUUIDFn: () => JOB_ID, timeoutMs: 30000, ...extra }));
+        const archived = await entries();
+        expect(archived).toHaveLength(1);
+        expect(archived[0].outcome).toBe("BLOCKED");
+        expect(archived.some((e) => e.outcome === "PASS")).toBe(false);
+        expect(exitCodeForResult(result)).not.toBe(0);
+        return { result, entry: archived[0] };
+      }
+
+      it("sanity: the same child with a clean PASS publishes PASS", async () => {
+        const lines = [agentMessage(passText), JSON.stringify({ type: "turn.completed", usage: goodUsage })].join("\n") + "\n";
+        const result = await runCodexReviewJob(realDeps({ createRunner: runnerFactory([lines]), randomUUIDFn: () => JOB_ID, timeoutMs: 30000 }));
+        expect((await entries())[0].outcome).toBe("PASS");
+        expect(exitCodeForResult(result)).toBe(0);
+      });
+
+      it("case 1 (outcome twice, PASS last): the extractor's own reason, child exit 0", async () => {
+        const dup = JSON.stringify(passPayload).replace('"outcome":"PASS"', '"outcome":"CHANGES_REQUESTED","outcome":"PASS"');
+        const lines = [agentMessage("```json\n" + dup + "\n```"), JSON.stringify({ type: "turn.completed", usage: goodUsage })].join("\n") + "\n";
+        const { entry } = await runWith(runnerFactory([lines]));
+        expect(entry.reason).toBe("duplicate-key");
+      });
+
+      it("case 9: a last turn.completed over the limit, without a newline: budget-exceeded, child exit 0", async () => {
+        const lines = agentMessage(passText) + "\n" + JSON.stringify({ type: "turn.completed", usage: { input_tokens: 5000, output_tokens: 1 } });
+        const { entry } = await runWith(runnerFactory([lines]), { maxTotalTokens: 100 });
+        expect(entry.reason).toBe("budget-exceeded");
+      });
+
+      it("case 10: usage missing from turn.completed: usage-invalid, child exit 0", async () => {
+        const lines = [agentMessage(passText), JSON.stringify({ type: "turn.completed" })].join("\n") + "\n";
+        const { entry } = await runWith(runnerFactory([lines]));
+        expect(entry.reason).toBe("usage-invalid");
+      });
+
+      it("case 11: a bad byte in the output: output-not-utf8, child exit 0", async () => {
+        const good = [agentMessage(passText), JSON.stringify({ type: "turn.completed", usage: goodUsage })].join("\n") + "\n";
+        const { entry } = await runWith(runnerFactory([Buffer.from([0xff, 0x0a]), good]));
+        expect(entry.reason).toBe("output-not-utf8");
+      });
+
+      it("case 12: more stdout than the limit, without a newline: output-too-large, the group is ended", async () => {
+        const { entry } = await runWith(runnerFactory(["x".repeat(5000)], { idle: true, runnerOptions: { maxStdoutBytes: 1000 } }));
+        expect(entry.reason).toBe("output-too-large");
+      });
+    });
   });
 
   it("the publisher throwing still ends the group, cleans up and closes the log", async () => {
@@ -667,6 +767,35 @@ describe("entry point detection", () => {
     expect(isEntryPoint(pathToFileURL("/a/b.js").href, "/a/c.js")).toBe(false);
     expect(isEntryPoint(pathToFileURL("/a/b.js").href, undefined)).toBe(false);
     expect(isEntryPoint(pathToFileURL("/a/b.js").href, "")).toBe(false);
+  });
+});
+
+describe("CODEX_REVIEW_TIMEOUT_MS -- read by the same code main() uses", () => {
+  const baseEnv = { CODEX_BIN: "/opt/codex/bin/codex", CODEX_HOME: "/opt/codex-home" };
+
+  it.each(["abc", "0", "-1", "1.5", "1e3", "", "2147483648"])("case 14: %j is refused, and the job function is never called", async (value) => {
+    const runJobFn = vi.fn();
+    const outcome = await runFromEnv({ env: { ...baseEnv, CODEX_REVIEW_TIMEOUT_MS: value }, runJobFn });
+    expect(outcome.refused).toBe("invalid-timeout");
+    expect(typeof outcome.message).toBe("string");
+    expect(outcome.message).toContain("CODEX_REVIEW_TIMEOUT_MS");
+    expect(runJobFn).not.toHaveBeenCalled();
+  });
+
+  it("case 14: 480000 reaches the job function as 480000, and not set reaches it as the default", async () => {
+    const runJobFn = vi.fn(async () => ({ jobId: "j" }));
+    await runFromEnv({ env: { ...baseEnv, CODEX_REVIEW_TIMEOUT_MS: "480000" }, runJobFn });
+    expect(runJobFn).toHaveBeenCalledTimes(1);
+    expect(runJobFn.mock.calls[0][0].timeoutMs).toBe(480000);
+    await runFromEnv({ env: { ...baseEnv }, runJobFn });
+    expect(runJobFn).toHaveBeenCalledTimes(2);
+    expect(runJobFn.mock.calls[1][0].timeoutMs).toBe(DEFAULT_TIMEOUT_MS);
+  });
+
+  it("2147483647 is the largest accepted value", async () => {
+    const runJobFn = vi.fn(async () => ({}));
+    await runFromEnv({ env: { ...baseEnv, CODEX_REVIEW_TIMEOUT_MS: "2147483647" }, runJobFn });
+    expect(runJobFn.mock.calls[0][0].timeoutMs).toBe(2147483647);
   });
 });
 
