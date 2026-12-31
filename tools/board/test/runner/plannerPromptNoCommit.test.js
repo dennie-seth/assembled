@@ -52,8 +52,8 @@ describe("buildPlannerPrompt -- planner is never told to commit or run git (T-05
     expect(nums).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it("asks for the untouched-Acceptance note in the run summary", () => {
-    expect(workflow.toLowerCase()).toContain("run summary");
+  it("asks for the untouched-Acceptance note in the card's ## Context", () => {
+    expect(workflow).toContain("`## Context`");
   });
 
   it("still says the planner must not implement the work itself", () => {

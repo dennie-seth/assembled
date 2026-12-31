@@ -3,6 +3,7 @@ import { parseAcceptanceCriteria } from "../lib/acceptanceCriteria.js";
 import { resolveAllowedTools } from "./toolAllowlist.js";
 import { extractBashPrefixes } from "./capabilityPreflight.js";
 import { listSourceIds } from "../lib/referenceSourcePolicy.js";
+import { detectUnseenEvidence } from "./unseenEvidenceWarning.js";
 import { classifyAcceptanceItem } from "./structuralUnsatisfiability.js";
 
 // Case 3 of the three-way rule (T-0300): a criterion phrased so that only a human's own sensory
@@ -161,6 +162,8 @@ export function checkImpossibleAcceptancePreflight(
     if (structural) {
       addWarning(text, `${structural.reason} (owner: ${structural.owner})`);
     }
+    // T-0514: warn-only, same shared detector the nightly vet check reads.
+    for (const reason of detectUnseenEvidence(text)) addWarning(text, reason);
     for (const { re, label } of APPROVAL_CIRCULARITY_PATTERNS) {
       if (re.test(text)) addWarning(text, label);
     }
