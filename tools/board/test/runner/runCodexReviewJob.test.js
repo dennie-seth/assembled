@@ -946,6 +946,8 @@ process.exitCode = exitCodeForResult(result);
         it.each([
           ["input_tokens 0 (control)", completedWith("0")],
           ["input_tokens 500000 (the limit itself)", completedWith("500000")],
+          ["input_tokens 1000 (control for 1e3)", completedWith("1000")],
+          ["input_tokens 1 (control for 1.0)", completedWith("1")],
           ["plain 1 in every count (control)", completedWith("1", "1", "1")]
         ])("%s is accepted: PASS", async (_label, line) => {
           const { entry } = await runLines([agentMessage(passText), line]);
@@ -969,7 +971,7 @@ process.exitCode = exitCodeForResult(result);
           expect(entry.reason).toBe("schema-invalid");
         });
 
-        it.each(["0", "7"])("control: line %s in the same place gives one entry with the outcome of the result", async (raw) => {
+        it.each(["0", "1", "7", "1000", "500000"])("control: line %s in the same place gives one entry with the outcome of the result", async (raw) => {
           const { entry } = await runLines([withLine(raw), completedWith("0")]);
           expect(entry.outcome).toBe("CHANGES_REQUESTED");
         });
