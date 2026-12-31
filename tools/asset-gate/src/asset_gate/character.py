@@ -119,6 +119,7 @@ import json
 import numbers
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 
 from asset_gate import art
@@ -633,6 +634,92 @@ def build_character_gate_report(
         "silhouette_delta_range": [min(silhouette_ratios), max(silhouette_ratios)],
         "checks": checks,
     }
+
+
+def build_evidence_gate_report(
+    sheet: Image.Image,
+    provenance: dict,
+    *,
+    sheet_sha256: str,
+    cols: int,
+    rows: int,
+    cell_px: int,
+    sheet_name: str = "<sheet>",
+    repo_root: Path | str = ".",
+) -> dict:
+    """Gate report for an unquantized RGBA idle render kept as evidence.
+
+    `build_character_gate_report` needs palette indices because shipped sheets
+    have them. An evidence render does not, and quantizing it would change the
+    file under review. For an idle, every enforced metric is a silhouette
+    metric, so the silhouette is read from alpha instead: a pixel is
+    foreground iff its alpha is non-zero. No colour is mapped or rounded.
+
+    Two extra checks tie the report to the file, since the sidecar's numbers
+    are otherwise taken on trust: the sidecar must name this exact file's
+    SHA-256, and its `frame_delta_range` must match the recomputed one.
+
+    Never evidence that a sheet is shippable: palette, index and transparency
+    rules are not evaluated, and the report says so in `evidence_only`.
+    """
+    if sheet.mode != "RGBA":
+        raise ValueError(f"evidence mode expects an RGBA render, got mode {sheet.mode!r}")
+    motion_class = provenance.get("motion_class")
+    if motion_class != "idle":
+        raise ValueError(
+            f"evidence mode supports motion_class 'idle' only, got {motion_class!r} -- "
+            "the other classes are gated on palette-based metrics"
+        )
+
+    rgba = np.array(sheet)
+    rgba[rgba[..., 3] == 0] = 0  # colour under full transparency is invisible
+    silhouette = Image.new("P", sheet.size)
+    silhouette.putdata((rgba[..., 3] > 0).astype(np.uint8).ravel().tolist())
+
+    report = build_character_gate_report(
+        silhouette,
+        provenance,
+        cols=cols,
+        rows=rows,
+        cell_px=cell_px,
+        sheet_name=sheet_name,
+        repo_root=repo_root,
+    )
+
+    for pair in report["frame_pairs"]:
+        a, b = (
+            rgba[r * cell_px : (r + 1) * cell_px, c * cell_px : (c + 1) * cell_px]
+            for r, c in pair["pair"]
+        )
+        pair["pixel_delta_count"] = int(np.count_nonzero((a != b).any(axis=-1)))
+    counts = [pair["pixel_delta_count"] for pair in report["frame_pairs"]]
+    report["pixel_delta_summary"] = {
+        "counts": counts,
+        "max": max(counts),
+        "min": min(counts),
+        "max_min_ratio": (max(counts) / min(counts)) if min(counts) else None,
+    }
+
+    recorded_sha = provenance.get("sheet_sha256")
+    report["checks"]["evidence_sheet_sha256"] = {
+        "passed": recorded_sha == sheet_sha256,
+        "reason": f"{sheet_name}: file is {sheet_sha256}, sidecar records {recorded_sha}",
+    }
+    recorded = provenance.get("frame_delta_range")
+    measured = report["silhouette_delta_range"]
+    matches = _is_well_formed_range(recorded) and all(
+        abs(x - y) <= 1e-9 for x, y in zip(recorded, measured, strict=True)
+    )
+    within_cap = all(pair["within_frame_delta_cap"] for pair in report["frame_pairs"])
+    report["checks"]["evidence_frame_delta_recomputed"] = {
+        "passed": bool(matches and within_cap),
+        "reason": (
+            f"{sheet_name}: recomputed frame_delta_range {measured}, sidecar records "
+            f"{recorded}, every pair within cap: {within_cap}"
+        ),
+    }
+    report["evidence_only"] = True
+    return report
 
 
 def _default_baseline_path() -> Path:

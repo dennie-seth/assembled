@@ -23,8 +23,8 @@ export const ARTIFACT_CACHE_DIRNAME = ".artifact-cache";
  * This is an allowlist, not a blanket "everything untracked and ignored" sweep, and that choice
  * is load-bearing. A card worktree's non-tracked set is dominated by things that are worthless
  * to keep and expensive to move: `__pycache__/`, `.pytest_cache/`, `.ruff_cache/`, `build` dirs,
- * `client/bin/`, `.venv/`, and the `tools/board/node_modules` symlink that
- * `linkBoardNodeModules` recreates on every run anyway. Carrying those across a reclaim would
+ * `client/bin/`, `.venv/`, and the `tools/board/node_modules` copy that
+ * `copyBoardNodeModules` makes afresh on every run anyway. Carrying those across a reclaim would
  * cost real time and disk, and restoring a stale `__pycache__` or build tree into a freshly
  * checked-out worktree is actively harmful -- it is exactly the "stale copy shadows new source"
  * failure the tracked-files-win rule exists to prevent, just one level down where git cannot see

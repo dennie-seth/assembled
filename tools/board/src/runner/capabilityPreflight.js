@@ -7,6 +7,11 @@ const CODE_SPAN_RE = /`([^`]+)`/g;
 const MODEL_FILE_RE = /[A-Za-z0-9][\w.-]*\.(?:safetensors|ckpt|pt|onnx)\b/g;
 const URL_RE = /https?:\/\/([^\s`'")]+)/g;
 
+/** Whether the preflight would check a model file of this name (T-0413: the drift report reuses it). */
+export function preflightChecksModelFile(name) {
+  return new RegExp(`^(?:${MODEL_FILE_RE.source})$`).test(name);
+}
+
 // A ComfyUI custom-node class name in this repo's cards is always genuine PascalCase with at
 // least two humps ("SolidMask", "ImageQuantize") -- a single-hump word or an all-caps acronym
 // (`Godot`, `PASS`, `TDD`) never is, so requiring two humps keeps this from firing on those.
@@ -215,7 +220,8 @@ export function checkCapabilityPreflight(
       if (isModelOutputMention(text, name, match.index)) continue;
       addFailure(
         `AC item "${text}" names checkpoint/LoRA "${name}", which is not in the installed ` +
-          `capability inventory (checked tools/board/src/runner/capabilityInventory.js's INSTALLED_MODELS).`
+          `capability inventory (checked tools/board/src/runner/capabilityInventory.js's INSTALLED_MODELS). If it is ` +
+          `installed, run \`npm run check:model-inventory\` in tools/board and add it to that list.`
       );
     }
 

@@ -382,7 +382,7 @@ function makeHarness({ startIso, trigger, agent = "infra" }) {
     commitAll: vi.fn(async () => true),
     push: vi.fn(async () => {}),
     getHeadCommit: vi.fn(async () => "abc"),
-    linkBoardNodeModules: vi.fn(async () => {}),
+    copyBoardNodeModules: vi.fn(async () => {}),
     commitTaskFile: vi.fn(async () => true),
     autoCommitCardsOnCreateFromEnv: vi.fn(() => true)
   };
