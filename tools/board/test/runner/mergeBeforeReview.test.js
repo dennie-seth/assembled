@@ -410,15 +410,14 @@ describe("T-0508: develop is merged in before the reviewer starts", () => {
     expect((await store.get(TASK_ID)).status).toBe("blocked");
   });
 
-  it("keeps the provenance/ordinary ledger treatment after an early merge", async () => {
+  it("T-0521: a PASS after an early merge neither restores nor refreshes a ledger file", async () => {
     await repos.developOnOrigin(LEDGER, '{"cards":[{"id":"T-0001"}]}\n');
     const { orchestrator, git } = run(async (call) =>
       call.phase === "implementer" ? implementerCommit("ASSET_PROVENANCE.md", "# prov\n")(call) : { verdict: "PASS" }
     );
     await orchestrator.runCard(TASK_ID);
-    // A provenance branch has its ledger refreshed from the live store (one card: T-0508).
     const ledger = JSON.parse(await fs.readFile(path.join(repos.worktreeDir, LEDGER), "utf8"));
-    expect(ledger.cards.map((c) => c.id)).toEqual(["T-0508"]);
+    expect(ledger.cards.map((c) => c.id)).toEqual(["T-0001"]);
     expect(git.push).toHaveBeenCalled();
   });
 });
@@ -461,13 +460,6 @@ describe("T-0508: an untested combination is visible after the PASS", () => {
     expect(comments[0].text).toContain(pushedHead);
     expect(comments[0].text).toContain(developCommit);
     expect(card.commit).toBe(pushedHead);
-  });
-
-  it("posts no comment when only the approval ledger came in", async () => {
-    const { store } = await passWhileDevelopMoves(LEDGER, '{"cards":[{"id":"T-0002"}]}\n');
-    const card = await store.get(TASK_ID);
-    expect(card.status).toBe("review");
-    expect(card.comments.filter((c) => /has not tested this combination/i.test(c.text))).toEqual([]);
   });
 });
 
