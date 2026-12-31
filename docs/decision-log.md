@@ -2514,3 +2514,29 @@ tear and the resonance key of DL-35.
 
 **Touched docs:** DL-35 (a pointer to this entry). The matching gate change is in
 `tools/asset-gate`.
+
+## DL-37 — The board may publish the approval snapshot to `board/approval-data`
+
+**Date:** 2026-12-30
+**Raised by:** T-0520, following the project's decision card of 2026-12-29.
+**Decided by:** @DennieSeth, on the decision card of 2026-12-29: "move the approval list to public
+branch board/approval-data", with the note "list pushes to develop end" (message
+`cmsg_01Wx96Cg8x3mQW7Qe2bbyWvBU9ffKJx5GTMXrXnMawqy7h`).
+**Status:** DECIDED. Takes effect once T-0520 is merged to develop.
+**Applies to:** `tools/board/ops/publishApprovalSnapshot.js` and the scheduled ledger export.
+
+### Decision
+
+- The board may publish generated approval data to this one branch, `board/approval-data`. That is
+  no right to push to any other branch, and the code names only that one constant.
+- The branch has its own history and holds the snapshot (`approval-ledger.json` with `card_count` and
+  `removed_ids`), a README saying it is generated, and one workflow that checks each publication.
+- Publications are append-only: one plain push of one new commit per run, one retry after a refusal.
+  No force push, amend, history rewrite or branch deletion.
+- A card leaves the snapshot only when the task store itself says it does not exist, and more than 5
+  removals since the previous snapshot need a person to run the manual command with the exact number.
+
+### Not decided here
+
+- Switching CI to read the branch. The push to develop goes on unchanged until the next card.
+- The timer and service units, the 24-hour limit and GitHub settings.
