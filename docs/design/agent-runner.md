@@ -1,7 +1,7 @@
 # Agent Runner
 
 **Author:** Claude (Sonnet 5)
-**Status:** design agreed — implementation is Phase 2 (see `docs/PLAN.md`)
+**Status:** implemented (Phase 2, see `docs/PLAN.md`). Code: `tools/board/src/runner/` (`claudeCliRunner.js`, `runOrchestrator.js`). The live board keeps its cards in a database, so read "`tasks/T-NNNN.md`" below as the file-store form of a card (`docs/design/cards-to-database.md`).
 
 ## Architecture
 
@@ -82,7 +82,8 @@ follows the same order, enforced by the `tdd` skill:
 | `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, git) | `sonnet` | Godot + GDExtension |
 | `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU |
 | `audio` | `assets/src/**`, `assets/final/audio/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP, ACE-Step / Stable Audio), Grep, Glob | `sonnet` | Generated music/SFX; shares the `AssetAgent` interface with `assets` (DRY) |
-| `planner` | `tasks/**` (read/write), `docs/**` (read-only) | Read, Write, Edit, Grep, Glob — no Bash, no source paths | `opus` | Audits/extends the backlog against the design docs. Never touches `status`, never deletes a card, never marks anything `done`. |
+| `generic` | whatever the card names (`.claude/agents/generic.md`) | Read, Write, Edit, Grep, Glob, Bash (git only) | `sonnet` | General-purpose implementer for unassigned cards |
+| `planner` | `tasks/**` (read/write), `docs/**` (read-only) | Read, Write, Edit, Grep, Glob, Bash (only `validateBacklog.js` and `checkPlannerDiffGuard.js`) — no source paths | `opus` | Audits/extends the backlog against the design docs. Never touches `status`, never deletes a card, never marks anything `done`. |
 | `reviewer` | path-aware — loads rules for whatever paths a card actually touched | Read, Grep, Glob, Bash (subsystem tests/lint/build only) | `opus` | The `VALIDATION` gate. Read-only on source: no Write/Edit of production code. |
 
 Full definitions: `.claude/agents/*.md`.
@@ -116,8 +117,8 @@ new model names ship independently of this repo.
 
 Current defaults (easily changed per agent — just edit the frontmatter):
 `reviewer` runs on `opus` since it's the quality gate every card passes
-through before a human sees it; the five implementer agents (`infra`,
-`server`, `client`, `assets`, `audio`) run on `sonnet`.
+through before a human sees it; the implementer agents (`infra`,
+`server`, `client`, `assets`, `audio`, `generic`) run on `sonnet`.
 
 ## Rules
 
@@ -128,9 +129,10 @@ touch that path. See `.claude/rules/*.md`.
 |---|---|---|
 | `conduct.md` | all paths (global) | TDD test-first, no free-text UGC, commit trailer, git-flow, never-auto-done, asset provenance |
 | `cpp.md` | `server/**`, `client/**` | clang-format, RAII, CMake, doctest, SOLID/DRY, getters/setters, Doxygen |
-| `js.md` | `tools/**` | ESM, Vite/Vitest, `127.0.0.1` binding, task-store-is-one-file-per-task |
+| `js.md` | `tools/**` | ESM, Vite/Vitest, `127.0.0.1` binding, card store (database live, file store supported), no `board.json` |
 | `godot.md` | `client/**` (`*.gd`, `*.tscn`, `*.tres`) | GDScript conventions, headless tests, scene/node idioms, `shared/` template tables |
 | `assets.md` | `assets/**` | License allowlist hook, provenance, LFS, `art/*` branch policy |
+| `python.md` | `tools/asset-gate/**`, `tools/comfy-client/**`, `tools/gen-client-base/**`, `tools/audio-agent/**`, `tools/palette-extract/**`, `tools/sim/**`, `assets/src/**` | `src/<pkg>/` + `tests/` layout, pinned deps, `ruff`, pure check functions |
 | `sql.md` | `server/**` (migrations) | Plain SQL + version table, up/down idempotent, FK-as-UGC-guarantee |
 | `planner.md` | `tasks/**` | Card-authoring quality, grounding in design docs, ID/dependency hygiene, never-touch-status / never-delete / never-done guardrails |
 

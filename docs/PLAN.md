@@ -44,7 +44,7 @@
 |  |  |- js.md               # paths: ["tools/**"]
 |  |  \- assets.md           # paths: ["assets/**"]
 |  |- agents/                # subagent defs
-|  \- commands/              # custom slash commands
+|  \- skills/                # procedures the agents follow
 |- docs/
 |  |- PLAN.md                # this file
 |  |- DESIGN.md              # index -> design/*
@@ -55,19 +55,19 @@
 |     |- 04-data-model.md
 |     |- 05-art-direction.md
 |     \- 13-asset-pipeline.md # art and audio
-|- tasks/                    # Kanban source of truth — one .md per task
+|- tasks/                    # cards as files; the live board uses a database (`BOARD_TASK_STORE=db`, `tools/board/src/server/boardServer.js`)
 |- tools/
 |  \- board/                 # Node: Kanban + agent console
 |- server/                   # C++ Drogon + Postgres
 |- client/                   # Godot project + GDExtension
-|- shared/                   # protocol structs, template tables (C++ hdr-only)
+|- shared/                   # note templates, word lists and their IDs (C++ hdr-only)
 |- assets/
 |  |- src/                   # generation workflows + prompts (versioned)
 |  \- out/                   # generated (gitignored except curated)
 \- .github/workflows/
 ```
 
-**Rationale:** `shared/` exists so note template IDs and wire structs have exactly one definition. Client and server both include it. Violating this = desync bugs that only appear in prod.
+**Rationale:** `shared/` exists so note templates, word lists and their IDs, and any struct client and server share, have exactly one definition. Client and server both include it. Violating this = desync bugs that only appear in prod.
 
 ---
 
@@ -164,7 +164,7 @@ Browser (vanilla ESM + Vite)
    |  WS    /ws/pty              terminal I/O
    v
 Node process (127.0.0.1 only)
-   |- TaskStore      <- interface; FsTaskStore impl over tasks/*.md
+   |- TaskStore      <- interface; FsTaskStore over tasks/*.md, DbTaskStore (live board)
    |- TaskWatcher    <- chokidar -> WsHub broadcast
    |- PtyBridge      <- node-pty
    \- HttpApi / WsHub
@@ -178,10 +178,10 @@ Node process (127.0.0.1 only)
 ---
 id: T-0007
 title: Implement TaskStore parser
-status: backlog        # backlog|ready|in-progress|review|done|blocked
+status: backlog        # STATUSES in tools/board/src/lib/taskParser.js: backlog|ready|in-progress|validation|review|done|blocked|retired
 priority: P1           # P0..P3
 phase: 1
-agent: infra           # infra|server|client|assets|audio|null
+agent: infra           # ASSIGNABLE_AGENT_NAMES in taskParser.js: infra|server|client|assets|audio|generic|planner|dispatch, or null
 depends_on: [T-0002]
 created: 2026-07-31
 ---
@@ -191,7 +191,7 @@ created: 2026-07-31
 - [ ] ...
 ```
 
-**One file per task.** A single `board.json` guarantees merge conflicts.
+**File store: one file per task.** A single `board.json` guarantees merge conflicts. The live board keeps its cards in a database instead (`docs/design/cards-to-database.md`); the file store is still supported.
 
 ### Tasks
 
@@ -220,7 +220,7 @@ created: 2026-07-31
 
 | Task | Description | Tests first |
 |---|---|---|
-| T-0020 | `AgentRunner` iface; `ClaudeCliRunner` spawns `claude -p --bare --output-format stream-json` | arg construction, env isolation |
+| T-0020 | `AgentRunner` iface; `ClaudeCliRunner` spawns `claude -p --output-format stream-json` (see `tools/board/src/runner/claudeCliRunner.js`) | arg construction, env isolation |
 | T-0021 | NDJSON stream parser -> typed events | partial lines, split UTF-8, malformed JSON, huge lines |
 | T-0022 | Stream events -> WS -> card log pane | — |
 | T-0023 | Prompt builder: task md + `.claude/rules` refs -> prompt | template correctness, injection of task body |
@@ -261,7 +261,7 @@ created: 2026-07-31
 
 ### Data model (`docs/design/04-data-model.md`)
 
-> **Sketch only.** The full schema — identity, sessions, items, escrow, unlocks, vocabulary — is in `docs/HANDOFF.md` §5 and lands as `docs/design/04-data-model.md` (T-0090).
+> **Original sketch, kept as history.** The current schema is `docs/design/04-data-model.md`, implemented by `server/migrations/001`–`018` (for example `server/migrations/004_notes.sql`: `notes.id` is a UUID and the author is `author_token`, and there is no `facing` or `is_broadcast` column there).
 
 ```sql
 -- immutable template tables, seeded from shared/ headers
@@ -289,7 +289,8 @@ notes(
 CREATE INDEX ON notes (archetype_id, anchor_tag, score DESC);
 -- no GiST index. no geometry. lookup is equality.
 
-ratings(note_id BIGINT, voter UUID, val SMALLINT, PRIMARY KEY(note_id, voter));
+-- the ratings table became note_votes (server/migrations/014_note_votes.sql):
+-- note_votes(note_id, voter, val +1/-1, PRIMARY KEY(note_id, voter))
 ```
 
 FK constraints on `template_id`/`slot_*` are the UGC guarantee — arbitrary text is *unrepresentable*.
@@ -326,7 +327,7 @@ POST   /v1/notes/{id}/rate  {val:+/-1}                           -> 204
 | Task | Description | Tests first |
 |---|---|---|
 | T-0060 | Godot 4.x project + godot-cpp submodule, SCons build | extension loads |
-| T-0061 | GDExtension skeleton, one registered class round-trips to GDScript | binding test (gdUnit4) |
+| T-0061 | GDExtension skeleton, one registered class round-trips to GDScript | binding test (a script run by headless Godot, `client/tests/smoke_test.gd`; gdUnit4 is not installed) |
 | T-0062 | libcurl vendored, async multi-handle pumped from `_process` | no main-thread block |
 | T-0063 | `NoteClient` GDExtension node: post/fetch/rate/roll | mock server, timeout, 4xx/5xx paths |
 | T-0064 | Note rendering from `shared/` template table + localized strings | all templates render, missing loc key |
@@ -345,7 +346,7 @@ POST   /v1/notes/{id}/rate  {val:+/-1}                           -> 204
 | T-0070 | ComfyUI install + `--listen` on dev box; document GPU/VRAM baseline |
 | T-0071 | `AssetAgent`: workflow JSON template -> `POST /prompt` -> poll `/history` -> fetch `/view` |
 | T-0072 | Style lock: curate 30–50 refs, train SDXL style LoRA, commit training config |
-| T-0073 | Descent chain: box downscale -> palette quantize (Oklab, **dithering off**) -> cleanup. BiRefNet cutout for props. Quantizer blocked on V-5 |
+| T-0073 | Descent chain: box downscale -> palette quantize (Oklab, **dithering off**) -> cleanup. BiRefNet cutout for props. The palette is extracted from an approved concept sheet (V-5 resolved by T-0105) |
 | T-0074 | Sprite-sheet packer -> Godot `.tres` atlas. **CI build step, not committed** — deterministic layout; assert output stays PIL mode `P` |
 | T-0075 | `ASSET_PROVENANCE.md` auto-writer (model/license/prompt/seed) |
 | T-0076 | Kanban `agent: assets` cards drive generation end-to-end |
@@ -380,7 +381,7 @@ One zone, playable loop, notes visible, one tear, one item-granting puzzle, musi
 - Runtime: prefer **dockerd (moby)** over containerd -> `docker compose` works verbatim.
 - Repo location: **inside the WSL ext4 filesystem** (`~/dev/...`), not `/mnt/c/`. The 9P bridge costs ~9-40x on I/O and degrades agent file search.
 - Consequence: Windows-side Godot editor and WSL-side server work on *different checkouts*. Options: (a) two clones synced via git, (b) client on Windows / server in WSL as separate repos. **Decide before Phase 4** — see open questions.
-- One Postgres per host on `5432` (mirrored networking shares the host namespace).
+- One Postgres per host. The dev compose file binds `127.0.0.1:5433` because 5432 can collide with a host-side Postgres (`server/README.md`, "Dev Postgres"); CI keeps 5432.
 
 **Claude Code**
 - Native Windows install (no WSL needed for the client side).
@@ -403,9 +404,9 @@ One zone, playable loop, notes visible, one tear, one item-granting puzzle, musi
 
 **Open**
 
-None at plan level. Remaining decisions are design-side and tracked in `docs/GDD-OPEN.md`; the only one blocking active work is **V-5** (palette hex set), which gates the quantizer in T-0073 and nothing else.
+None at plan level. Remaining decisions are design-side and tracked in `docs/GDD-OPEN.md`; none blocks active work (V-5, the palette, was resolved by T-0105).
 
-**Pending application:** `docs/HANDOFF.md` §3–§5 deltas are reflected in this file, but the corresponding `tasks/*.md` cards and the new tasks T-0090–T-0103 still need creating.
+**Cards:** the cards for the `docs/HANDOFF.md` §3–§5 deltas, including T-0090–T-0103, exist on the board (the card list is the board's database; `tasks/` holds file-store cards).
 
 ---
 
