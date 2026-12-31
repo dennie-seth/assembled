@@ -820,6 +820,63 @@ describe("limits of a scoped run", () => {
   });
 });
 
+describe("after the limit of stopAll() nothing starts a new signal", () => {
+  it("a held scope call answers 'not loaded' after the halt: no further stopScope call", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild(7701);
+      let release;
+      const stopScope = vi.fn(() => new Promise((resolve) => (release = resolve)));
+      const r = makeRunner({ spawnFn: vi.fn(() => child), scopeAvailable: () => true, stopScope });
+      await r.start(BASE);
+      r.kill(child, { escalationMs: 100000 }); // call 1 is held, asked while the leader lives
+      expect(stopScope).toHaveBeenCalledTimes(1);
+      r.halted = true; // the limit hit; _haltAtLimit ended the leader
+      child.exitCode = 0;
+      release({ state: "gone" });
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(stopScope).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("kill() after the limit sends nothing", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild(7702);
+      const stopScope = vi.fn(async () => ({ state: "sent" }));
+      const r = makeRunner({ spawnFn: vi.fn(() => child), scopeAvailable: () => true, stopScope });
+      await r.start(BASE);
+      r.halted = true;
+      r.kill(child, { escalationMs: 10 });
+      expect(stopScope).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(signalsTo(spy, -7702)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("a second stopAll() after the limit sends nothing", async () => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      const child = fakeChild(7703);
+      const stopScope = vi.fn(async () => ({ state: "sent" }));
+      const r = makeRunner({ spawnFn: vi.fn(() => child), scopeAvailable: () => true, stopScope });
+      await r.start(BASE);
+      r.halted = true;
+      await r.stopAll({ timeoutMs: 10, escalationMs: 10 });
+      expect(stopScope).not.toHaveBeenCalled();
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(signalsTo(spy, -7703)).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 const hasUserSession = (() => {
   if (!process.env.XDG_RUNTIME_DIR) return false;
   return spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "true"], {
