@@ -147,3 +147,26 @@ describe("planner step 4 note", () => {
     expect(step4.toLowerCase()).not.toContain("run summary");
   });
 });
+
+describe("the nightly job still readies a card with the warning", () => {
+  it("vetAndReady readies it and carries the reason in acceptanceFlags", async () => {
+    const { vetAndReady } = await import("../../src/lib/vetAndReady.js");
+    const task = {
+      id: "T-0901",
+      title: "A card",
+      status: "backlog",
+      priority: "P1",
+      phase: 7,
+      agent: "infra",
+      depends_on: [],
+      created: "2026-09-01",
+      deliverable_type: "code",
+      requires_approval: false,
+      body: `## Acceptance\n\n- [ ] Update \`src/lib/doTheThing.js\`.\n- [ ] ${SUMMARY_ITEM}\n`
+    };
+    const result = await vetAndReady({ tasks: [task], gitLogGrep: async () => [] });
+    expect(result.readied.map((r) => r.id)).toEqual(["T-0901"]);
+    const reasons = result.readied[0].acceptanceFlags.flatMap((f) => f.reasons).join("\n");
+    expect(reasons).toMatch(/reviewer cannot see/i);
+  });
+});
