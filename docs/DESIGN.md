@@ -129,4 +129,3 @@ The canonical design documentation. Each child page is one document, mirroring `
 - [18-first-run.md](design/18-first-run.md)
 - [19-vertical-slice-hospital.md](design/19-vertical-slice-hospital.md)
 - [20-vertical-slice-long-descent.md](design/20-vertical-slice-long-descent.md)
-- [21-character-rig-bones.md](design/21-character-rig-bones.md) — the canonical bone list the parts attach to, for every character
