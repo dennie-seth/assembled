@@ -57,7 +57,7 @@ was registered, since that would be a standing-configuration change outside
 this task's scope. If persistence across reboots is wanted, wrap the above
 command in a Scheduled Task or NSSM service as a follow-up.
 
-## Reachability — BLOCKED for WSL, works locally
+## Reachability — works from WSL once the port rule is in place
 
 - From Windows itself: `curl http://127.0.0.1:8188/system_stats` → 200 JSON,
   confirms ComfyUI up, reports device `cuda:0 NVIDIA GeForce RTX 3070 Ti
@@ -74,13 +74,9 @@ command in a Scheduled Task or NSSM service as a follow-up.
   `Public`, so this blocks traffic arriving over the WSL vEthernet adapter
   even though Windows-local loopback (127.0.0.1) bypasses the firewall
   entirely and works fine.
-- **This needs a firewall change, which I did not make** (modifying
-  system/security settings is outside what I'll do unattended). To fix,
-  run as admin on the Windows host:
+- **The fix is one rule, limited to ComfyUI's port.** It is a firewall change, made by hand (an
+  agent does not change system/security settings). Run as admin on the Windows host:
   ```powershell
-  # either allow the existing rule pair, or scope a new one to the WSL subnet:
-  Set-NetFirewallRule -DisplayName "python.exe" -Action Allow
-  # more targeted alternative (recommended): allow just the ComfyUI port from WSL's subnet
   New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
   ```
   After that, re-verify with:
@@ -89,10 +85,10 @@ command in a Scheduled Task or NSSM service as a follow-up.
   not mirrored, so `localhost` doesn't cross the boundary. Re-check the IP
   with `ip route show default` inside WSL if the network is ever
   reconfigured, since NAT-mode gateway IPs can change across WSL restarts.)
-- **AssetAgent base URL:** until the firewall is fixed, use
-  `http://127.0.0.1:8188` only from processes running on the Windows host.
-  From WSL it will need `http://172.18.192.1:8188` (or whatever the current
-  gateway IP is) once the rule above is applied.
+- **AssetAgent base URL:** `http://127.0.0.1:8188` only from processes running on the Windows host.
+  From WSL use `http://172.18.192.1:8188` (or whatever the current gateway IP is). WSL reaches
+  ComfyUI this way today: see "Determinism" below (T-0322) and
+  `tools/comfy-client/src/comfy_client/base_url.py`.
 
 ## VRAM baseline
 
@@ -114,10 +110,10 @@ command in a Scheduled Task or NSSM service as a follow-up.
 ## Bottom line for AssetAgent (T-0070 acceptance)
 
 ComfyUI is installed, running, and generation-verified on the Windows host.
-It is **not yet reachable from WSL** — the AssetAgent (which the task says
-"lives in WSL") cannot drive it over HTTP until the firewall rule above is
-applied by hand. Everything else (install, checkpoint, launch, local
-generation) is done and verified.
+When T-0070 was written it was not reachable from WSL: the firewall blocked it, and the section
+above records the diagnosis (history). It is reachable now, with the port rule above in place. The
+AssetAgent, which lives in WSL, drives it over HTTP. Install, checkpoint, launch and local
+generation were verified in T-0070.
 
 ## Determinism
 

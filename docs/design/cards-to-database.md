@@ -1,6 +1,10 @@
 # Cards to a database: moving card state out of git
 
-**Status:** proposed, not implemented. **Owning code (today):** `tools/board/src/lib/fsTaskStore.js`,
+**Status:** implemented. The board stores its cards in a database (`BOARD_TASK_STORE=db`; the store
+is chosen in `tools/board/src/server/boardServer.js`, and `tools/board/ops/README.md` lists the
+ops jobs that set `db`). The text below is the original proposal and describes the file store as
+"today"; the file store (`fsTaskStore.js`) is still supported and is the default in code. **Owning code
+(file store and shared pieces):** `tools/board/src/lib/fsTaskStore.js`,
 `taskParser.js`, `taskStore.js`, `idAllocator.js`, `taskWatcher.js`; `tools/board/src/runner/gitOps.js`,
 `autoPush.js`, `serviceRestart.js`, `orphanReaper.js`, `cardCreation.js`, `runOrchestrator.js`;
 `tools/board/src/server/httpApi.js`, `boardServer.js`; `tools/board/scripts/validateBacklog.js`,

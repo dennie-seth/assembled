@@ -100,6 +100,13 @@ run check:live-run`.
 Outage #2 (steady divergence from origin) is addressed at the source: every board-authored
 runtime commit now also pushes `develop` to origin.
 
+**With the database store, card edits make no commit and so no push.** Card create, comments and
+edits skip the commit when `taskStoreKind === "db"` (`src/server/httpApi.js`, the
+`taskStoreKind !== "db"` guards; `src/runner/cardCreation.js`). Attachments are also
+outside git in db mode (`attachmentsRootDir` in `httpApi.js`). The rest of this section describes
+the file store, where every card edit is a commit; the push itself still applies to any other
+board-authored commit made through `commitPaths`.
+
 - **Where it lives:** wired into `gitOps.js`'s `commitPaths`/`commitTaskFile` -- the single
   choke point every runtime commit already goes through (card create, comments, attachment
   add/remove) -- so every caller gets it automatically with no changes at the call sites.
@@ -562,9 +569,9 @@ Phase 1 of `docs/design/cards-to-database.md` moves card state into a SQLite fil
 (`BOARD_DB_PATH`, default `~/.local/share/assembled-board/board.db`) that lives outside git --
 losing git's free "every edit is a recoverable commit" property is a real regression the design
 doc calls out explicitly (see its "Backup strategy" section), and this script plus the
-`card_events` audit table are the two mitigations. **Not wired into the live board in this
-phase** -- `BOARD_TASK_STORE` still defaults to `fs`, so this only matters once/if a later phase
-flips that flag.
+`card_events` audit table are the two mitigations. **The live board uses
+the database** (`BOARD_TASK_STORE=db`, see `src/server/boardServer.js`); the code default is still
+`fs`, so the live service sets it in its environment. This backup is what protects the cards.
 
 ```
 npm run backup:db -- [--db-path <path>] [--out-dir <dir>]
