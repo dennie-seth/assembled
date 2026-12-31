@@ -25,6 +25,10 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	if not LevelScript.can_instantiate():
+		printerr("T-0545 FAIL: level script does not compile")
+		quit(1)
+		return
 	_failures += await _test_layout_has_doors()
 	_failures += await _test_doors_stop_player()
 	_failures += await _test_e_still_works()
