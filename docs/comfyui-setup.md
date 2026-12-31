@@ -58,12 +58,12 @@ was registered, since that would be a standing-configuration change outside
 this task's scope. If persistence across reboots is wanted, wrap the above
 command in a Scheduled Task or NSSM service as a follow-up.
 
-## Reachability — works from WSL once the port rule is in place
+## Reachability — works from WSL once the Block rules are disabled, removed or set to Allow and the port rule is in place
 
 - From Windows itself: `curl http://127.0.0.1:8188/system_stats` → 200 JSON,
   confirms ComfyUI up, reports device `cuda:0 NVIDIA GeForce RTX 3070 Ti
   Laptop GPU`, `vram_total` 8589410304 bytes.
-- When T-0070 was written (2 August 2026), before the port rule: from WSL
+- When T-0070 was written (2 August 2026), before the firewall was changed: from WSL
   (`Ubuntu-24.04`) **both** `http://localhost:8188` and the WSL
   gateway IP (`http://172.18.192.1:8188`, from `ip route show default`)
   **timed out** — not "connection refused," a silent drop consistent with a
@@ -72,15 +72,28 @@ command in a Scheduled Task or NSSM service as a follow-up.
   (`Get-NetFirewallRule -DisplayName python.exe`) — inbound TCP and UDP,
   Public profile, program
   `C:\users\denni\appdata\local\programs\python\python312\python.exe`, any
-  remote address. The primary Ethernet adapter's network category is
-  `Public`, so this blocks traffic arriving over the WSL vEthernet adapter
-  even though Windows-local loopback (127.0.0.1) bypasses the firewall
-  entirely and works fine.
-- **The fix is one rule, limited to ComfyUI's port.** It is a firewall change, made by hand (an
-  agent does not change system/security settings). Run as admin on the Windows host:
-  ```powershell
-  New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
-  ```
+  remote address. The primary Ethernet adapter was on the Public profile.
+  The TCP Block rule applies to the connection from WSL if the receiving
+  interface uses that profile and the program matches. Windows-local loopback
+  (127.0.0.1) worked.
+- **The fix is two steps, both made by hand as admin on the Windows host (never by an agent).**
+  The port rule alone is not enough: a matching Block rule beats an Allow rule, in whatever
+  order the rules were made. (The UDP rule of the pair does not affect this HTTP connection.)
+  1. Get the two Block rules named above out of the way. First check that they are the inbound
+     Public-profile rules for that `python.exe`. Disabling them is the narrower way, because it
+     makes no new Allow rule (Allow rules that already exist may then take effect):
+     ```powershell
+     Get-NetFirewallRule -DisplayName "python.exe" | Where-Object Action -eq Block | Disable-NetFirewallRule
+     ```
+     The wider way is to set these two rules to Allow: that lets inbound TCP and UDP in on every
+     port of that `python.exe`, within the rules' profile. This PC is set up in the wider way
+     today: on 31 December 2026 both rules stood on Allow, with the port rule beside them (read
+     on the live machine).
+  2. The port rule, limited to ComfyUI's port. Run it only if the rule does not exist yet. It
+     does not narrow a wider Allow rule for the program.
+     ```powershell
+     New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
+     ```
   After that, re-verify with:
   `wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8188/system_stats"`
   (the gateway IP, not `localhost` — this host is NAT-mode WSL networking,
@@ -113,7 +126,7 @@ command in a Scheduled Task or NSSM service as a follow-up.
 
 ComfyUI is installed, running, and generation-verified on the Windows host.
 When T-0070 was written it was not reachable from WSL: the firewall blocked it, and the section
-above records the diagnosis (history). It is reachable now, with the port rule above in place. The
+above records the diagnosis (history). It is reachable now, with both steps above done. The
 AssetAgent, which lives in WSL, drives it over HTTP. Install, checkpoint, launch and local
 generation were verified in T-0070.
 
