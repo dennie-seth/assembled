@@ -624,8 +624,9 @@ class TestChainKeyConsumption:
         return cfg, engine, next(iter(engine.state.agents))
 
     def test_default_mode_is_transfer_and_key_is_off_by_default(self):
-        assert SimConfig().chain_key_mode == "transfer"
-        assert SimConfig().chain_key_enabled is False
+        cfg = SimConfig(initial_population=1)
+        assert cfg.chain_key_mode == "transfer"
+        assert cfg.chain_key_enabled is False
 
     def test_destroy_mode_permanently_removes_the_rare(self):
         _cfg, engine, agent_id = self._engine_with_rare(chain_key_mode="destroy")
