@@ -104,7 +104,7 @@ runtime commit now also pushes `develop` to origin.
 edits skip the commit when `taskStoreKind === "db"` (`src/server/httpApi.js`, the
 `taskStoreKind !== "db"` guards; `src/runner/cardCreation.js`). Attachments are also
 outside git in db mode (`attachmentsRootDir` in `httpApi.js`). The rest of this section describes
-the file store, where every card edit is a commit; the push itself still applies to any other
+the file store, where card edits are committed by default (`AUTO_COMMIT_CARDS_ON_CREATE`, `src/runner/gitOps.js`); the push itself still applies to any other
 board-authored commit made through `commitPaths`.
 
 - **Where it lives:** wired into `gitOps.js`'s `commitPaths`/`commitTaskFile` -- the single

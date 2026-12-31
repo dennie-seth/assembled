@@ -60,14 +60,14 @@
 |  \- board/                 # Node: Kanban + agent console
 |- server/                   # C++ Drogon + Postgres
 |- client/                   # Godot project + GDExtension
-|- shared/                   # note templates, word lists and their IDs (C++ hdr-only)
+|- shared/                   # note templates, word lists and their IDs (C++ hdr-only; `shared/note_templates.hpp`)
 |- assets/
 |  |- src/                   # generation workflows + prompts (versioned)
 |  \- out/                   # generated (gitignored except curated)
 \- .github/workflows/
 ```
 
-**Rationale:** `shared/` exists so note templates, word lists and their IDs, and any struct client and server share, have exactly one definition. Client and server both include it. Violating this = desync bugs that only appear in prod.
+**Rationale:** `shared/` (see `shared/note_templates.hpp`) exists so note templates, word lists and their IDs, and any struct client and server share, have exactly one definition. Client and server both include it. Violating this = desync bugs that only appear in prod.
 
 ---
 
@@ -261,7 +261,7 @@ created: 2026-07-31
 
 ### Data model (`docs/design/04-data-model.md`)
 
-> **Original sketch, kept as history.** The current schema is `docs/design/04-data-model.md`, implemented by `server/migrations/001`–`018` (for example `server/migrations/004_notes.sql`: `notes.id` is a UUID and the author is `author_token`, and there is no `facing` or `is_broadcast` column there).
+> **Original sketch, kept as history.** `docs/design/04-data-model.md` is the design; the migrations under `server/migrations/` are what exists (for example `server/migrations/004_notes.sql`: `notes.id` is a UUID and the author is `author_token`).
 
 ```sql
 -- immutable template tables, seeded from shared/ headers
@@ -406,7 +406,7 @@ One zone, playable loop, notes visible, one tear, one item-granting puzzle, musi
 
 None at plan level. Remaining decisions are design-side and tracked in `docs/GDD-OPEN.md`; none blocks active work (V-5, the palette, was resolved by T-0105).
 
-**Cards:** the cards for the `docs/HANDOFF.md` §3–§5 deltas, including T-0090–T-0103, exist on the board (the card list is the board's database; `tasks/` holds file-store cards).
+**Cards:** The cards for the `docs/HANDOFF.md` §3–§5 deltas were to be created from that list (history). The board shows what exists now.
 
 ---
 

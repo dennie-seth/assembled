@@ -101,7 +101,7 @@ Not stale — they describe systems the GDD replaced. An agent reading them will
 
 | # | Question | Blocks |
 |---|---|---|
-| **~~V-5~~** | Home palette — **resolved.** Extracted from an approved concept sheet by T-0105 (`13` §6.6), not chosen | — |
+| **~~V-5~~** | Home palette — **resolved.** Extracted from an approved concept sheet by T-0105 (`13` §6.10), not chosen | — |
 | T-1 / T-2 / E-1 | Exact clock durations within their brackets | the sim's *tuning sweep*, not the harness |
 
 **Nothing is blocked on a human decision.** T-1, T-2 and E-1 are sim outputs within brackets already set. Phase 6 starts at **T-0104** (concept sheet), which needs no LoRA, no palette, and no prior calls.

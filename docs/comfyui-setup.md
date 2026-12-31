@@ -7,8 +7,9 @@ Laptop GPU, 8 GB VRAM, driver 581.57 / CUDA 13.0.
 
 Installed and launched ComfyUI so the art pipeline's AssetAgent can drive it
 over HTTP. See `docs/env-inventory.md` for the original probe that flagged
-"no GPU passthrough in WSL" and "tight VRAM headroom" — both still apply;
-ComfyUI runs on the Windows host directly for that reason.
+"no GPU passthrough in WSL" and "tight VRAM headroom". The tight VRAM still
+applies. GPU access in WSL was not confirmed when ComfyUI was installed; since
+12 August 2026 it is (see the update below). ComfyUI stays on the Windows host.
 
 **Update 2026-08-12 — WSL GPU passthrough now confirmed working.** The
 "no GPU passthrough in WSL" premise above was re-checked for T-0072's LoRA
@@ -62,11 +63,12 @@ command in a Scheduled Task or NSSM service as a follow-up.
 - From Windows itself: `curl http://127.0.0.1:8188/system_stats` → 200 JSON,
   confirms ComfyUI up, reports device `cuda:0 NVIDIA GeForce RTX 3070 Ti
   Laptop GPU`, `vram_total` 8589410304 bytes.
-- From WSL (`Ubuntu-24.04`): **both** `http://localhost:8188` and the WSL
+- When T-0070 was written (2 August 2026), before the port rule: from WSL
+  (`Ubuntu-24.04`) **both** `http://localhost:8188` and the WSL
   gateway IP (`http://172.18.192.1:8188`, from `ip route show default`)
-  **time out** — not "connection refused," a silent drop consistent with a
+  **timed out** — not "connection refused," a silent drop consistent with a
   firewall block rather than nothing listening.
-- Root cause found: Windows Firewall has two pre-existing **Block** rules
+- The root cause then was that Windows Firewall had two pre-existing **Block** rules
   (`Get-NetFirewallRule -DisplayName python.exe`) — inbound TCP and UDP,
   Public profile, program
   `C:\users\denni\appdata\local\programs\python\python312\python.exe`, any
@@ -244,11 +246,13 @@ An hourly standing check also now exists as version-controlled ops config:
 `~/.local/state/check-comfyui-regime/check.log`) plus
 `tools/board/ops/systemd/check-comfyui-regime.{service,timer}`, mirroring
 `board-integrity-check.{py,timer}`'s existing pattern (see
-`tools/board/ops/README.md`). **Not yet deployed** — like the reconstructed
-launcher above, wiring the unit files into the live WSL box's
+`tools/board/ops/README.md`). The timer is **installed and enabled** (seen on the live machine on 31 December
+2026, when it had run that day): the unit files are
+`tools/board/ops/systemd/check-comfyui-regime.service` and
+`tools/board/ops/systemd/check-comfyui-regime.timer`. Wiring unit files into
 `~/.local/bin` / `~/.config/systemd/user` and `systemctl --user enable --now`
-needs shell access this card's agents have not had; until that step happens
-the only live check is running `npm run check:comfyui-regime` by hand.
+needs shell access that this repo's agents do not have; you can still run
+`npm run check:comfyui-regime` by hand at any time.
 
 ### Cross-restart reproducibility — measured 2026-09-08, and it passes
 

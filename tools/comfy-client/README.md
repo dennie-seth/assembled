@@ -28,8 +28,8 @@ tooling with no generation content of its own.
 ## Where ComfyUI runs, and how WSL reaches it
 
 ComfyUI (T-0070) runs on the **Windows host** (`F:\ComfyUI`, port 8188,
-`sd_xl_base_1.0` checkpoint) — it needs direct GPU access, so it can't run
-inside WSL. WSL reaches it at the gateway IP (`docs/comfyui-setup.md`, "Determinism", records a live
+`sd_xl_base_1.0` checkpoint) — it was installed there before GPU access in
+WSL was confirmed, and it stays there. WSL reaches it at the gateway IP (`docs/comfyui-setup.md`, "Determinism", records a live
 `GET /system_stats` returning 200 from WSL). When T-0070 was written, Windows Firewall
 block rules for `python.exe` silently dropped traffic from the WSL vEthernet adapter; the diagnosis
 and the one rule that fixes it, limited to port 8188, are in `docs/comfyui-setup.md`

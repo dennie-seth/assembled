@@ -160,7 +160,7 @@ Nothing in §3–5 is blocked on these. **Do not guess at them.**
 | **T-2** | Exact unique-unlock decay within ~1 week | sim tuning |
 | **E-1** | Exact held/world bleed durations within the stated ranges | sim finds these |
 
-All three are **sim-tuning values within brackets that are already set** — none needs a decision made by hand, and the sim answers them (`08` §4). **V-5 is no longer on this list:** the palette is extracted from an approved concept sheet by T-0105 (`13` §6.6), not chosen.
+All three are **sim-tuning values within brackets that are already set** — none needs a decision made by hand, and the sim answers them (`08` §4). **V-5 is no longer on this list:** the palette is extracted from an approved concept sheet by T-0105 (`13` §6.10), not chosen.
 
 T-1 and T-2 block the *tuning sweep*, not the harness — and now have starting brackets to sweep within. Build T-0099 regardless. **E-7 (spawn model) is resolved** — ambient Poisson process per `(archetype_id, anchor_tag, tier)`; uniques are a one-time seed, never respawned. See `07-items-economy.md` §2/§4.
 

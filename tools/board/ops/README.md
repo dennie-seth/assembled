@@ -160,19 +160,25 @@ off) and installed under `~/.config/systemd/user/`, enabled with
 `systemctl --user enable --now <timer>`.
 
 `check-comfyui-regime.timer`'s unit files are new as of T-0322
-(`tools/board/ops/systemd/check-comfyui-regime.{service,timer}`) and, unlike
-every other file in this table, have not yet been deployed to the live box --
-no agent working T-0322 has had shell access to the WSL box outside this
-repo checkout's own Node/npm/git tools, so `cp` to `~/.local/bin` /
-`~/.config/systemd/user` and `systemctl --user enable --now
-check-comfyui-regime.timer` (the same "Deploying changes" step below) are
-still an open step for whoever next has that access. Until then, the only
-live check is the manual `npm run check:comfyui-regime` invocation.
+(`tools/board/ops/systemd/check-comfyui-regime.service` and
+`tools/board/ops/systemd/check-comfyui-regime.timer`). When T-0322 was
+written they had not been deployed: no agent had shell access to the WSL box
+outside the repo checkout's own Node/npm/git tools. The installation has
+happened since: the timer is installed and enabled (seen on the live machine
+on 31 December 2026, when it had run that day). The commands (`cp` to
+`~/.local/bin` / `~/.config/systemd/user`, then `systemctl --user enable --now
+check-comfyui-regime.timer`, the same "Deploying changes" step below) stay as
+the way to install it again. `npm run check:comfyui-regime` still runs the
+check by hand.
 
-`board-vet-and-ready.timer`'s unit files are new as of T-0384 and are
-**deliberately not installed or enabled** -- see "Nightly vet-and-ready
-(T-0384)" below for why this one is different from every other row in this
-table (not just "nobody has had the access yet").
+`board-vet-and-ready.timer`'s unit files are new as of T-0384
+(`tools/board/ops/systemd/board-vet-and-ready.service` and
+`tools/board/ops/systemd/board-vet-and-ready.timer`). They were
+**deliberately not installed or enabled** at first -- see "Nightly
+vet-and-ready (T-0384)" below for why this one was different from every other
+row in this table. The installation has happened since: the timer is installed
+and enabled (seen on the live machine on 31 December 2026, when it had run
+that day).
 
 ## Nightly vet-and-ready (T-0384)
 
@@ -382,12 +388,12 @@ an apply run where every single candidate was refused at write time -- the
 same "reports success and exits 0" shape Codex's P2 #1 objected to on the
 write path itself, just moved to the exit code. A dry run and an ordinary
 selection-time skip are not write-time events and always exit `0`, so the
-live nightly dry run (which currently skips every eligible card) stays a
-green systemd unit; see `board-vet-and-ready.service`'s own comment and
+nightly job stays a green systemd unit when it skips cards (the job runs
+`vetAndReady.sh`, which passes `--apply`, so it is not a dry run); see `board-vet-and-ready.service`'s own comment and
 `vetAndReady.sh`'s header comment for the same table.
 
 Every run prints its full decision table to stdout (captured by
-`journalctl --user -u board-vet-and-ready.service` once installed, since
+`journalctl --user -u board-vet-and-ready.service`, since
 systemd captures a oneshot unit's own stdout automatically -- `vetAndReady.sh`
 does not redirect it away) and also writes it to
 `$BOARD_VET_LOG_DIR/latest.md` (default
@@ -571,10 +577,12 @@ lint` clean.
 
 ### Installing (not done by this card, on purpose)
 
-This card's acceptance is the script, its tests, and these committed unit
-files -- **not** a live, enabled timer. The external `nightly-infra-prep`
-scheduled task stays enabled until this WSL timer is proven; installing this
-one is a separate, later, human step:
+This card's acceptance was the script, its tests, and these committed unit
+files -- **not** a live, enabled timer. The installation has happened since:
+`board-vet-and-ready.timer` is installed and enabled (seen on the live machine
+on 31 December 2026, when it had run that day). The external
+`nightly-infra-prep` scheduled task stayed enabled until this WSL timer was
+proven; installing was a separate, later, human step, and the commands stay:
 
 ```sh
 cp tools/board/ops/vetAndReady.sh ~/.local/bin/board-vet-and-ready.sh
@@ -674,9 +682,12 @@ Accept the deletion: `git rm tools/board/approval-ledger.json`, then commit the 
 
 ### Installing
 
-Same posture as `board-vet-and-ready.timer`: this card's acceptance is the
+Same posture as `board-vet-and-ready.timer`: this card's acceptance was the
 script, its tests, and these committed unit files -- not a live, enabled
-timer on the actual box. Installing is a separate, later, human step:
+timer on the actual box. The installation has happened since:
+`board-ledger-export.timer` is installed and enabled (seen on the live machine
+on 31 December 2026; it ran at 16:00 that day). Installing was a separate,
+later, human step, and the commands stay:
 
 ```sh
 cp tools/board/ops/board-ledger-export.sh ~/.local/bin/board-ledger-export.sh

@@ -39,7 +39,7 @@ ready --[run]--> in-progress --[implementer done]--> VALIDATION --[PASS]--> revi
 | State | Who acts | Entry condition | Exit |
 |---|---|---|---|
 | `ready` | — | human queues the card | Run triggers `in-progress` |
-| `in-progress` | implementer agent (`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
+| `in-progress` | implementer agent (`generic`/`infra`/`server`/`client`/`assets`/`audio`) | Run started | implementer signals done -> `VALIDATION` |
 | `VALIDATION` | `reviewer` agent | implementer finished | PASS -> `review`; FAIL -> `in-progress` if the board retries, otherwise `blocked` (with reasons attached to the card); NEEDS_HUMAN_DECISION -> `blocked` |
 | `review` | no run | reviewer PASS | the board moves it to `done` once its PR has merged into `develop`, or a person bounces it back to `in-progress` with notes. A card with `requires_approval` stays here even after the merge, until `docs/board-invariants.md` §10 is satisfied |
 | `done` | the board, or a person | PR merged into `develop`, or moved by @DennieSeth | terminal |
@@ -59,7 +59,7 @@ is a FAIL.
 
 ## Implementer workflow (ordering)
 
-Every implementer agent (`infra`, `server`, `client`, `assets`, `audio`)
+Every implementer agent (`generic`, `infra`, `server`, `client`, `assets`, `audio`)
 follows the same order, enforced by the `tdd` skill:
 
 1. **Think through the design** — restate the task's acceptance criteria,

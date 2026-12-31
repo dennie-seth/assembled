@@ -60,7 +60,7 @@ Not decisions so much as estimates. Most need the first authored asset to exist 
 
 | # | Question | Unblocks |
 |---|---|---|
-| ~~**V-5**~~ | ~~Home palette: colour count + hex values~~ — **resolved.** Resolved by T-0105: extracted from an approved concept sheet (`docs/design/13-asset-pipeline.md` §6.6; the palette is `assets/final/palette/home_palette.json`) | — |
+| ~~**V-5**~~ | ~~Home palette: colour count + hex values~~ — **resolved.** Resolved by T-0105: extracted from an approved concept sheet (`docs/design/13-asset-pipeline.md` §6.10; the palette is `assets/final/palette/home_palette.json`) | — |
 | **A-2** | Asset inventory: tiles / props / characters / VFX / UI | Phase 6 scope |
 | **A-3** | Variant authoring budget — hours for a second Hospital | V-9, and the whole variety model's affordability |
 | **A-4** | Chroma-intensity shader ramp vs. collapse proximity | Phase 6 |

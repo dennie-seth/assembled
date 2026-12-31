@@ -7,11 +7,11 @@
 > **Why this doc exists:** PR #120 fixed a card rendering both a red
 > ("blocked") and a green ("ready") dependency dot at once. The existing
 > ~1348-test suite did not catch it before it shipped. See
-> [§0 Coverage-gap analysis](#0-coverage-gap-analysis) for why, and the table
+> [§0 Coverage-gap analysis](#0-coverage-gap-analysis-why-tests-missed-the-dual-dot-bug) for why, and the table
 > below for the full sweep this triggered: every user-facing rule the board
 > depends on, whether it's tested today, and what's left.
 >
-> **Headline finding in this PR: [PULL-1](#6-deploy-propagation-pull-on-done)**
+> **Headline finding in this PR: [PULL-1](#6-deploy-propagation-pull-on-done-pull-on-timer)**
 > — the live board's *only* auto-deploy path (pull `origin/develop` when a
 > card is marked done) silently went dead on the 2026-08-07 db-mode cutover,
 > and nothing caught it. Fixed here, with a regression test that fails
@@ -364,7 +364,8 @@ before an approval lands. Editing anything under `.claude/**` was refused at
 the session level while T-0286 was in progress; see
 `docs/T-0286-claude-instruction-edit-blocked-attempt-log.md` for the exact
 refusals and the exact text to apply once a session with `.claude/**` write
-access is available.
+access is available. Still open: on 31 December 2026 neither
+`.claude/rules/assets.md` nor `.claude/agents/assets.md` names that route.
 
 ## 11. Unsatisfiable acceptance criteria (T-0300)
 
