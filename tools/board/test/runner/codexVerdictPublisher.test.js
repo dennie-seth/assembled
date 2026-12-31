@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { publishCodexVerdict, deliveryMarkerPath } from "../../src/runner/codexVerdictPublisher.js";
+import { publishCodexVerdict } from "../../src/runner/codexVerdictPublisher.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
 const SHA_A = "a".repeat(40);
@@ -38,16 +38,6 @@ function makeFakeArchive() {
     }),
     store
   };
-}
-
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 let tasksDir;
