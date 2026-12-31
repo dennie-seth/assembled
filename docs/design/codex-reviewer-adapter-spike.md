@@ -320,8 +320,12 @@ enforced as plain data validation (20 test cases in `codexVerdictSchema.test.js`
 ticketId, sprintId}` all required non-empty strings; `reviewedSha` a 40-hex-char git SHA;
 `acceptanceCriteriaVersion` a non-empty string; `outcome` exactly one of `PASS` /
 `CHANGES_REQUESTED` / `BLOCKED` (`CODEX_VERDICT_OUTCOMES`); `findings[]` each carrying `file`
-(string), `line` (integer), `evidence` (string); `checksPerformed[]` and `limitations[]` both
-string arrays. §4 above is this schema satisfied by a real run, not a synthetic example.
+(string), `line` (a safe whole number from 0: -1 and 9007199254740992 are refused, 0 is accepted),
+`evidence` (string); `checksPerformed[]` and `limitations[]` both string arrays. **The schema is
+exact:** an unknown field in the result, in `job` or in a finding makes the result invalid -- a
+`PASS` carrying an extra `"blockingIssues"` is no longer accepted with the field silently dropped.
+(Tests: `codexVerdictSchema.test.js`.) §4 above is this schema satisfied by a real run, made in
+October with the older adapter, not a synthetic example.
 
 ## 6. A failed process or invalid result is BLOCKED, never PASS
 
@@ -339,26 +343,66 @@ publish `PASS`, so the extractor looks at how the turn ended, not only at the la
 result is accepted only when all of this holds; anything else is a `parse-failure` with its own
 reason, and so `BLOCKED`:
 
-- there is no `turn.failed` anywhere (`turn-failed`);
-- every line after the first readable event is readable (`unreadable-line`); stray text before the
-  first event is tolerated;
+- no line and not the result holds a **name twice in one object** (`duplicate-name`).
+  `JSON.parse` keeps the last of two equal names, so `"outcome":"CHANGES_REQUESTED","outcome":"PASS"`
+  would have published `PASS`. `codexStrictJson.js` is a small decoder that refuses a repeated name at
+  every level and compares decoded names (`"\u006futcome"` equals `"outcome"`); the extractor uses it
+  for every event line and for the result, and the token counter uses it for every line it reads. A
+  decoder error never ends up in the branch that skips stray text. (`streamParser.js`, shared with
+  the board, is unchanged);
+- there is no `turn.failed` (`turn-failed`) and no top-level `error` event (`error-event`). An
+  `item.completed` whose item has type `error` is only a warning (§1) and stays allowed;
+- every line after the first readable event is readable (`unreadable-line`), and so is a line before
+  it that starts with `{` (a cut-off first event). Other stray text before the first event, such as
+  `Reading additional input from stdin...`, is still tolerated;
 - the last non-empty line is a readable `turn.completed` (`turn-not-completed`) -- a normal run ends
   this way;
+- **only one clean turn counts** (`multiple-turns`, `message-in-progress`): one `turn.completed`, at
+  most one `turn.started` (a missing one is allowed), no `turn.started` after a completed
+  `agent_message`, and no `item.started` or `item.updated` for an `agent_message` after the last
+  completed one. This rule is only for the extractor: the token counter still adds up several turns;
 - only the **last** `agent_message` counts, also when its text is missing
   (`last-message-without-text`) or is no result (`invalid-json`); there is no way back to an earlier
   message;
 - that message is exactly one fenced JSON block with nothing but whitespace around it, or bare JSON
   (`not-exactly-one-block` otherwise), and parses to an object (`not-an-object`).
 
-Tests: `codexResultExtractor.test.js`, cases 1 to 4, and `runCodexReviewJob.test.js` case 5 (a valid
-`PASS` block followed by a `CHANGES_REQUESTED` block, child exit 0, real extractor and publisher:
-one `BLOCKED` entry, no `PASS`, non-zero exit code).
+What a normal run looks like (87 real logs, December 2026): one `turn.started`, one `turn.completed`
+as the last line, no top-level `error`, and a `usage` with whole numbers; the largest log was 1.3 MB.
+None of the rules above refuses such a run.
+
+Tests: `codexResultExtractor.test.js`, cases 1 to 4 of the earlier round and cases 1 to 8 of
+"round 7: strict reading of the output"; `codexStrictJson.test.js`; and `runCodexReviewJob.test.js`
+cases 5 and 13 (a valid `PASS` followed by a `CHANGES_REQUESTED` block, or a repeated `outcome` with
+`PASS` last, child exit 0, real extractor and publisher: one `BLOCKED` entry, no `PASS`, non-zero
+exit code).
+
+**What the runner refuses to lose (`codexCliRunner.js`).** The runner flags these on the run; the job
+turns each into `BLOCKED`:
+
+- the token counter never reads a last line that has no newline while the child runs; the rest is
+  read exactly once, before `run.closed` settles (not on `exit`), so a last `turn.completed` over the
+  limit that arrives after `exit` and before `close` still sets `budgetExceeded`;
+- with a token limit set, `usage` must be usable: `input_tokens` and `output_tokens` safe whole
+  numbers from 0, and `reasoning_output_tokens` too when present. A missing or bad `usage`, a count
+  with its name twice, or a line that cannot be read after the first event sets `usageInvalid`
+  (reason `usage-invalid`);
+- stdout is decoded once, as a stream, by a UTF-8 decoder that refuses bad bytes. A character split
+  between two chunks stays whole; a bad byte, or an unfinished character at the end (the decoder is
+  flushed first, then the last line is read, then `run.closed` settles) sets `decodeError` (reason
+  `output-not-utf8`). The run log still gets the raw chunks;
+- at most 32 MiB of stdout (`maxStdoutBytes`, an option of the class so tests can use a small one).
+  The bytes are counted before anything is stored or passed on; above the limit `outputTooLarge` is
+  set, the group is ended and nothing more is kept (reason `output-too-large`). Of stderr only the
+  last 64 KiB are kept.
 
 **How a run ends without a result.** The job (`runCodexReviewJob`, `runCodexReview.js:191`)
 publishes `BLOCKED` with one of these reasons: `process-group-not-confirmed-gone`, `setup-error`
 (listeners, stdin or timer could not be set up after the spawn, and the group end is confirmed),
 `spawn-error` (a missing program: the `error` event arrives after `start()` returned), `budget-exceeded`,
-`timeout`, `close-timeout`, `non-zero-exit`. `exitCodeForResult` (`runCodexReview.js:149`) is zero
+`timeout`, `close-timeout`, `output-too-large`, `output-not-utf8`, `usage-invalid` (these three come
+after `close-timeout` and before `non-zero-exit`, so a child ended for too much output gets the right
+reason), `non-zero-exit`. `exitCodeForResult` (`runCodexReview.js:149`) is zero
 only for a published or superseded `PASS`/`CHANGES_REQUESTED`, and for a `duplicate` only when the
 existing entry's outcome is `PASS` or `CHANGES_REQUESTED`; a duplicate with a missing, unknown or
 `BLOCKED` outcome is non-zero (case 11).
@@ -508,7 +552,7 @@ slice that connects the job to the live board.
 | Reservation lease | `tools/board/src/runner/launchReservation.js:91` (`reserveLaunchSlot`), `:26` (`DuplicateReservationError`) | One attempt for the single review slot. `releaseReservation` is not used |
 | Atomic exclusive create | temp file plus `fs.link`, as in `launchReservation.js:91` | The publisher's one marker per delivery |
 | Runstate | `tools/board/src/runner/runState.js:43`, `:54`, `:63`, `:135` | The subject's runstate is read only (`readRunState`, `isRunLive`); the job writes and clears its own `<card>.codex-review` key |
-| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:321`) |
+| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:408`) |
 
 **What the existing reaper does and does not do.** `orphanReaper.js` sweeps real board cards by
 their id. It does **not** look at the `<card>.codex-review` runstate or at the review lease, so it
@@ -544,11 +588,19 @@ document.
 
 **Wall-clock:** enforced before the fact. `CodexCliRunner.start({ timeoutMs })` arms a timer that
 ends the process group when it fires (default `DEFAULT_TIMEOUT_MS`, 10 minutes,
-`codexCliRunner.js:19`). The real review ran under an 8-minute budget and finished in 44.7 s.
+`codexCliRunner.js:20`). The real review ran under an 8-minute budget and finished in 44.7 s.
+
+`CODEX_REVIEW_TIMEOUT_MS` is read by `parseReviewTimeoutMs` (`runCodexReview.js:385`), called from
+`runFromEnv` (`runCodexReview.js:402`), the step `main()` uses; the job function is a parameter, so a
+test reaches the check without starting a review. It must be a plain decimal whole number from 1 to
+2147483647 (Node shortens a larger timer delay to 1 ms), or not set (the default). `abc`, `0`, `-1`,
+`1.5`, `1e3`, an empty text and `2147483648` end the script with a clear message and a non-zero code
+before anything is claimed or started. `timeoutMs: 0` in the runner's own tests is unchanged. Tests:
+`runCodexReviewJob.test.js` case 14.
 
 **Token ceiling: reactive.** `codex exec` has no pre-spend cap in this version. The runner sums
 `turn.completed` usage from stdout and ends the group when the total passes `maxTotalTokens`
-(`DEFAULT_MAX_TOTAL_TOKENS`, 500,000, `codexCliRunner.js:30`). It only learns usage after a turn
+(`DEFAULT_MAX_TOTAL_TOKENS`, 500,000, `codexCliRunner.js:31`). It only learns usage after a turn
 completes, so it can notice an overspend after the turn that caused it was already billed. **It is
 not a guaranteed maximum.** The job reads `run.budgetExceeded` and publishes `BLOCKED` with reason
 `budget-exceeded`. Whether a reactive bound is acceptable, or a pre-spend ceiling is needed, is a
@@ -581,6 +633,11 @@ None of these was exercised by a real model review.
 
 ## 13. This spike's own limits
 
+**No real review was made with the strict reading of the output.** The one real review is from
+October 2026 (§4, older adapter). Nothing since -- including the rules of §5, §6 and §11 for repeated
+names, one clean turn, usage, UTF-8 and output size, and the timeout check -- was run against a real
+Codex process; they are tested with small real child processes and stubbed children only.
+
 **Proven on this machine, with evidence above:**
 
 - The native Linux Codex build runs non-interactively against a real board worktree, authenticates
@@ -598,7 +655,7 @@ group it cannot confirm gone, a child without a pid (a fake emitter), `codexBoar
 **Assumed, not proven:**
 
 - **`main()` has the card id and the acceptance version fixed in the code**
-  (`runCodexReview.js:372`: `T-0460` and `2026-10-21`). Both must come from the job before any live
+  (`runCodexReview.js:412` and `:417`: `T-0460` and `2026-10-21`). Both must come from the job before any live
   use; as it stands the script can only review this card against that version.
 
 - **Production credentials.** The review used a developer's own interactive login through
