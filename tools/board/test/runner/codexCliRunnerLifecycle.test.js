@@ -177,16 +177,67 @@ describe("CodexCliRunner.terminateGroup -- no process of a review survives it un
     expect(calls.some(([pid, sig]) => pid === -424242 && sig === "SIGKILL")).toBe(true);
   });
 
-  it("never signals a missing or invalid pid as a process group", async () => {
+  it("case 12: every invalid pid, without a spawn error, is gone:false and no group is signalled", async () => {
     for (const pid of [undefined, null, 0, 1, -5, NaN, 1.5, "123"]) {
       const killFn = vi.fn();
       const child = { pid, kill: vi.fn(), once: vi.fn(), on: vi.fn(), stdout: null, stderr: null, stdin: null };
       const runner = new CodexCliRunner({ spawnFn: () => child, hostEnv: {}, killFn, killWaitMs: 20, pollMs: 5 });
       const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
-      await runner.terminateGroup(run, { escalationMs: 20 });
+      const result = await runner.terminateGroup(run, { escalationMs: 20 });
+      expect(result.gone).toBe(false);
       expect(killFn).not.toHaveBeenCalled();
     }
   });
+
+  it("a spawn confirmed to have failed counts as gone: no child at all, or no pid plus a spawn error (err.syscall starts with 'spawn')", async () => {
+    const killFn = vi.fn();
+    const throwing = new CodexCliRunner({
+      spawnFn: () => {
+        throw new Error("spawn exploded");
+      },
+      hostEnv: {},
+      killFn
+    });
+    const noChild = await throwing.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+    expect((await throwing.terminateGroup(noChild)).gone).toBe(true);
+
+    const missing = new CodexCliRunner({ command: "/nonexistent-dir/definitely-not-codex", hostEnv: {}, killFn });
+    const run = await missing.start({ task: TASK, prompt: "x", worktreeDir: process.cwd(), timeoutMs: 0 });
+    await run.closed;
+    expect(run.spawnError.syscall).toMatch(/^spawn/);
+    expect((await missing.terminateGroup(run)).gone).toBe(true);
+    expect(killFn).not.toHaveBeenCalled();
+  });
+
+  it("a spawnError that is not a spawn failure is no proof: no pid + an 'error' event with another syscall stays gone:false", async () => {
+    const handlers = {};
+    const child = { pid: undefined, kill: vi.fn(), once: vi.fn(), on: vi.fn((ev, fn) => (handlers[ev] = fn)), stdout: null, stderr: null, stdin: null };
+    const runner = new CodexCliRunner({ spawnFn: () => child, hostEnv: {}, killFn: vi.fn() });
+    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: "/wt", timeoutMs: 0 });
+    handlers.error(Object.assign(new Error("write EPIPE"), { syscall: "write" }));
+    expect(run.spawnError).toBeTruthy();
+    expect((await runner.terminateGroup(run)).gone).toBe(false);
+  });
+
+  it("case 13: stdin.write throwing after the spawn: start() returns the run with setupError, the group is ended, run.closed settles", async () => {
+    const killFn = vi.fn((pid, sig) => process.kill(pid, sig));
+    const spawnFn = (_cmd, _args, options) => {
+      const child = nodeSpawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], options);
+      started.push(child);
+      child.stdin.write = () => {
+        throw new Error("simulated stdin failure");
+      };
+      return child;
+    };
+    const runner = new CodexCliRunner({ spawnFn, hostEnv: { PATH: process.env.PATH }, killFn });
+    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: process.cwd(), timeoutMs: 0 });
+    expect(run.setupError).toBeInstanceOf(Error);
+    expect(run.setupError.message).toBe("simulated stdin failure");
+    const closed = await Promise.race([run.closed, new Promise((resolve) => setTimeout(() => resolve("HUNG"), 8000))]);
+    expect(closed).not.toBe("HUNG");
+    expect((await runner.terminateGroup(run)).gone).toBe(true);
+    expect(alive(run.child.pid)).toBe(false);
+  }, 15000);
 
   it("the SIGKILL timer keeps the process alive until it fires (the timer is not unref'd)", async () => {
     const unref = vi.fn();

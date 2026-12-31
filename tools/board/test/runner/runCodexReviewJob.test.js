@@ -3,6 +3,8 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { EventEmitter } from "node:events";
+import { readRunState, writeRunState, runStatePath } from "../../src/runner/runState.js";
 import {
   runCodexReviewJob,
   reviewRunStateKey,
@@ -335,30 +337,151 @@ describe("runCodexReviewJob -- always cleans up, but only once the process group
     }
   });
 
-  it("start() throwing: lease removed, runstate cleared, log closed, error rethrown", async () => {
-    const removeOwnLeaseFn = vi.fn(async () => {});
-    const clearRunStateFn = vi.fn(async () => {});
-    const closeSpy = vi.fn(async () => {});
-    const startError = new Error("spawn EMFILE");
-    const createRunner = () => ({
-      start: vi.fn(async () => {
-        throw startError;
-      }),
-      terminateGroup: vi.fn(async () => ({ gone: true }))
+  describe("with the REAL lease, runstate, runner, extractor and publisher in a temp checkout", () => {
+    let worktreeDir;
+    beforeEach(async () => {
+      worktreeDir = await fs.mkdtemp(path.join(os.tmpdir(), "codex-review-real-test-"));
     });
-    await expect(
-      runCodexReviewJob(
-        baseDeps({
-          createRunner,
-          removeOwnLeaseFn,
-          clearRunStateFn,
-          createRunLogFn: vi.fn(async ({ taskId }) => ({ runId: `${taskId}-x`, path: "/tmp/x", append: vi.fn(async () => {}), close: closeSpy }))
-        })
-      )
-    ).rejects.toThrow(startError);
-    expect(removeOwnLeaseFn).toHaveBeenCalledTimes(1);
-    expect(clearRunStateFn).toHaveBeenCalledTimes(1);
-    expect(closeSpy).toHaveBeenCalledTimes(1);
+    afterEach(async () => {
+      await rmTemp(worktreeDir);
+    });
+
+    const runsDirOf = () => path.join(worktreeDir, "tasks", ".runs");
+    const leaseOf = () => reservationLeasePath(runsDirOf(), { cardId: reviewRunStateKey("T-0460"), executionId: REVIEW_SLOT_EXECUTION_ID, invocationId: REVIEW_SLOT_INVOCATION_ID });
+    const entries = () => readVerdictEntries(path.join(worktreeDir, "tasks"), "T-0460");
+
+    /** Real everything except the child process: only the stubs baseDeps adds are removed. */
+    function realDeps(overrides = {}) {
+      const deps = baseDeps({ worktreeDir, ...overrides });
+      for (const key of ["createRunLogFn", "readRunStateFn", "isRunLiveFn", "writeRunStateFn", "clearRunStateFn", "claimReviewSlotFn", "removeOwnLeaseFn", "publishCodexVerdictFn", "writeFileFn", "mkdirFn", "randomUUIDFn"]) {
+        if (!(key in overrides)) delete deps[key];
+      }
+      return deps;
+    }
+
+    /** A child with no pid and no spawn error that exits cleanly. */
+    function pidlessChild() {
+      const child = new EventEmitter();
+      child.pid = undefined;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.stdin = { on() {}, write() {}, end() {} };
+      child.kill = vi.fn();
+      setImmediate(() => {
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      });
+      return child;
+    }
+
+    function ndjsonOf(...events) {
+      return events.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    }
+
+    it("case 5: a valid PASS followed by a CHANGES_REQUESTED block, child exit 0: the archive holds one BLOCKED entry and no PASS, and the exit code is not 0", async () => {
+      const payload = {
+        job: { jobId: "11111111-1111-4111-8111-111111111111", ticketId: "T-0460", sprintId: "spike" },
+        reviewedSha: SHA,
+        acceptanceCriteriaVersion: "2026-10-21",
+        outcome: "PASS",
+        findings: [],
+        checksPerformed: ["read the code"],
+        limitations: []
+      };
+      const text = "```json\n" + JSON.stringify(payload) + "\n```\n\n```json\n" + JSON.stringify({ ...payload, outcome: "CHANGES_REQUESTED" }) + "\n```";
+      const stdout = ndjsonOf({ type: "item.completed", item: { id: "i", type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+      const { runner } = fakeRunner({ stdout, exitCode: 0 });
+      const result = await runCodexReviewJob(realDeps({ createRunner: () => runner, randomUUIDFn: () => "11111111-1111-4111-8111-111111111111" }));
+      const archived = await entries();
+      expect(archived).toHaveLength(1);
+      expect(archived[0].outcome).toBe("BLOCKED");
+      expect(archived.some((e) => e.outcome === "PASS")).toBe(false);
+      expect(exitCodeForResult(result)).not.toBe(0);
+    });
+
+    it("case 6: a child without a valid pid and without a spawn error: BLOCKED, lease and runstate stay, the next start is refused", async () => {
+      const createRunner = (opts) => new CodexCliRunner({ ...opts, spawnFn: () => pidlessChild(), killFn: vi.fn() });
+      const first = await runCodexReviewJob(realDeps({ createRunner }));
+      expect(first.processGroupGone).toBe(false);
+      expect((await entries())[0].outcome).toBe("BLOCKED");
+      expect((await entries())[0].reason).toBe("process-group-not-confirmed-gone");
+      await expect(fs.access(leaseOf())).resolves.toBeUndefined();
+      expect(await readRunState({ runsDir: runsDirOf(), taskId: reviewRunStateKey("T-0460") })).not.toBeNull();
+
+      const spawnAgain = vi.fn();
+      const second = await runCodexReviewJob(realDeps({ createRunner: spawnAgain }));
+      expect(second.refused).toBe("review-lease-present");
+      expect(spawnAgain).not.toHaveBeenCalled();
+    });
+
+    it("case 7: start() throwing: the lease stays, the log is closed, the error is passed on, the next start is refused", async () => {
+      const startError = new Error("spawn EMFILE");
+      const closeSpies = [];
+      const createRunLogFn = async (opts) => {
+        const log = await createRunLog(opts);
+        const original = log.close.bind(log);
+        log.close = vi.fn(() => original());
+        closeSpies.push(log.close);
+        return log;
+      };
+      const createRunner = () => ({ start: vi.fn(async () => { throw startError; }), terminateGroup: vi.fn(async () => ({ gone: true })) });
+      await expect(runCodexReviewJob(realDeps({ createRunner, createRunLogFn }))).rejects.toThrow(startError);
+      expect(closeSpies).toHaveLength(1);
+      expect(closeSpies[0]).toHaveBeenCalledTimes(1);
+      await expect(fs.access(leaseOf())).resolves.toBeUndefined();
+
+      const spawnAgain = vi.fn();
+      const second = await runCodexReviewJob(realDeps({ createRunner: spawnAgain }));
+      expect(second.refused).toBe("review-lease-present");
+      expect(spawnAgain).not.toHaveBeenCalled();
+    });
+
+    it("case 8: a missing program, with the real runner and lease: BLOCKED with spawn-error, lease and runstate are removed", async () => {
+      const createRunner = (opts) => new CodexCliRunner({ ...opts, command: "/nonexistent-dir/definitely-not-codex" });
+      const result = await runCodexReviewJob(realDeps({ createRunner }));
+      const archived = await entries();
+      expect(archived).toHaveLength(1);
+      expect(archived[0].outcome).toBe("BLOCKED");
+      expect(archived[0].reason).toBe("spawn-error");
+      expect(result.processGroupGone).toBe(true);
+      await expect(fs.access(leaseOf())).rejects.toThrow();
+      expect(await readRunState({ runsDir: runsDirOf(), taskId: reviewRunStateKey("T-0460") })).toBeNull();
+    });
+
+    it("case 9: a set-up failure after the spawn: setup-error with a confirmed end (lease and runstate removed), process-group-not-confirmed-gone without one (both stay)", async () => {
+      for (const [gone, reason] of [[true, "setup-error"], [false, "process-group-not-confirmed-gone"]]) {
+        const { runner } = fakeRunner({ gone, run: { setupError: new Error("listener set-up failed") } });
+        const publishCodexVerdictFn = vi.fn(async () => ({ status: "published", outcome: "BLOCKED" }));
+        const clearRunStateFn = vi.fn(async () => {});
+        const removeOwnLeaseFn = vi.fn(async () => {});
+        await runCodexReviewJob(baseDeps({ createRunner: () => runner, publishCodexVerdictFn, clearRunStateFn, removeOwnLeaseFn }));
+        expect(publishCodexVerdictFn.mock.calls[0][0].runResult.reason).toBe(reason);
+        expect(clearRunStateFn).toHaveBeenCalledTimes(gone ? 1 : 0);
+        expect(removeOwnLeaseFn).toHaveBeenCalledTimes(gone ? 1 : 0);
+      }
+    });
+
+    it("case 10: a dead job (real lease and runstate left behind, nobody alive): the next start is refused, starts no child, publishes its own BLOCKED under its own job id, and leaves the old files as they are", async () => {
+      const runsDir = runsDirOf();
+      const cardId = reviewRunStateKey("T-0460");
+      await claimReviewSlot({ runsDir, cardId, owner: { pid: 999999, jobId: "dead-job" } });
+      await writeRunState({ runsDir, taskId: cardId, pid: 999999, runLogPath: "/tmp/dead.jsonl", now: () => new Date("2026-01-01T00:00:00.000Z") });
+      const leaseBefore = await fs.readFile(leaseOf(), "utf8");
+      const stateBefore = await fs.readFile(runStatePath(runsDir, cardId), "utf8");
+
+      const createRunner = vi.fn();
+      const result = await runCodexReviewJob(realDeps({ createRunner }));
+
+      expect(result.refused).toBe("review-lease-present");
+      expect(createRunner).not.toHaveBeenCalled();
+      expect(result.jobId).not.toBe("dead-job");
+      const archived = await entries();
+      expect(archived).toHaveLength(1);
+      expect(archived[0].deliveryId).toBe(result.jobId);
+      expect(archived[0].outcome).toBe("BLOCKED");
+      expect(await fs.readFile(leaseOf(), "utf8")).toBe(leaseBefore);
+      expect(await fs.readFile(runStatePath(runsDir, cardId), "utf8")).toBe(stateBefore);
+    });
   });
 
   it("the publisher throwing still ends the group, cleans up and closes the log", async () => {
@@ -555,5 +678,14 @@ describe("exitCodeForResult", () => {
     expect(exitCodeForResult({ publishResult: { status: "needs-person" } })).not.toBe(0);
     expect(exitCodeForResult({ refused: "review-lease-present", publishResult: { status: "published", outcome: "BLOCKED" } })).not.toBe(0);
     expect(exitCodeForResult({ publishResult: { status: "rejected" } })).not.toBe(0);
+  });
+
+  it("case 11: a duplicate is not 0 with a missing, an unknown or a BLOCKED outcome, and 0 with PASS and CHANGES_REQUESTED", () => {
+    const dup = (outcome) => ({ publishResult: { status: "duplicate", outcome } });
+    expect(exitCodeForResult(dup(undefined))).not.toBe(0);
+    expect(exitCodeForResult(dup("MAYBE"))).not.toBe(0);
+    expect(exitCodeForResult(dup("BLOCKED"))).not.toBe(0);
+    expect(exitCodeForResult(dup("PASS"))).toBe(0);
+    expect(exitCodeForResult(dup("CHANGES_REQUESTED"))).toBe(0);
   });
 });

@@ -146,7 +146,7 @@ describe("publishCodexVerdict -- one marker per delivery, no reclaim (a person d
     expect(JSON.parse(await fs.readFile(markerPath, "utf8"))).toEqual({ pid: 1 });
     expect(archive.appendEntryFn).not.toHaveBeenCalled();
 
-    await fs.writeFile(markerPath, JSON.stringify({ completed: true, entry: { outcome: "PASS" } }), "utf8");
+    await fs.writeFile(markerPath, JSON.stringify({ completed: true, entry: { deliveryId: "d-marker", outcome: "PASS" } }), "utf8");
     archive.store.clear();
     const second = await publishCodexVerdict(baseArgs(archive));
     expect(second.status).toBe("duplicate");
@@ -173,6 +173,73 @@ describe("publishCodexVerdict -- one marker per delivery, no reclaim (a person d
     const [a, b] = await Promise.all([publishCodexVerdict(baseArgs(archive)), publishCodexVerdict(baseArgs(archive))]);
     expect([a.status, b.status].filter((s) => s === "published")).toHaveLength(1);
     expect(archive.store.get("T-0460")).toHaveLength(1);
+  });
+});
+
+describe("publishCodexVerdict -- a marker that already exists but cannot be understood is a question for a person", () => {
+  async function writeMarker(content) {
+    const markerPath = deliveryMarkerPath(tasksDir, "T-0460", "d-marker");
+    await fs.mkdir(path.dirname(markerPath), { recursive: true });
+    await fs.writeFile(markerPath, content, "utf8");
+    return markerPath;
+  }
+
+  it("case 14: a marker that cannot be read (EACCES), and an archive that cannot be read while another process's unfinished marker exists, are needs-person; nothing is appended and the marker's bytes stay", async () => {
+    const markerPath = await writeMarker(JSON.stringify({ pid: 999999 }));
+    const before = await fs.readFile(markerPath, "utf8");
+
+    const archive = makeFakeArchive();
+    const eacces = vi.fn(async (p) => {
+      if (p === markerPath) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return fs.readFile(p, "utf8");
+    });
+    const first = await publishCodexVerdict(baseArgs(archive, { readFileFn: eacces }));
+    expect(first.status).toBe("needs-person");
+    expect(first.markerPath).toBe(markerPath);
+    expect(first.message).toMatch(/marker/i);
+    expect(first.message).toMatch(/could not be read/i);
+
+    const brokenArchive = vi.fn(async () => {
+      throw new Error("archive unreadable");
+    });
+    const second = await publishCodexVerdict(baseArgs(archive, { readEntriesFn: brokenArchive }));
+    expect(second.status).toBe("needs-person");
+    expect(second.markerPath).toBe(markerPath);
+    expect(second.message).toMatch(/archive/i);
+    expect(second.message).toMatch(/could not be read/i);
+
+    expect(archive.appendEntryFn).not.toHaveBeenCalled();
+    expect(await fs.readFile(markerPath, "utf8")).toBe(before);
+  });
+
+  const badCompleted = [
+    ["completed is the text 'true' with an otherwise valid entry", { completed: "true", entry: { deliveryId: "d-marker", outcome: "PASS" } }],
+    ["completed: true without an entry", { completed: true }],
+    ["an entry with another delivery id", { completed: true, entry: { deliveryId: "other", outcome: "PASS" } }],
+    ["an entry with an unknown outcome", { completed: true, entry: { deliveryId: "d-marker", outcome: "MAYBE" } }]
+  ];
+
+  it.each(badCompleted)("case 15: %s, without a matching archive entry, is needs-person and the marker stays byte for byte", async (_label, marker) => {
+    const content = JSON.stringify(marker);
+    const markerPath = await writeMarker(content);
+    const archive = makeFakeArchive();
+    const result = await publishCodexVerdict(baseArgs(archive));
+    expect(result.status).toBe("needs-person");
+    expect(result.markerPath).toBe(markerPath);
+    expect(archive.appendEntryFn).not.toHaveBeenCalled();
+    expect(await fs.readFile(markerPath, "utf8")).toBe(content);
+  });
+
+  it.each(badCompleted)("case 16: %s, with a matching archive entry, is duplicate with that entry's outcome", async (_label, marker) => {
+    const content = JSON.stringify(marker);
+    const markerPath = await writeMarker(content);
+    const archive = makeFakeArchive();
+    archive.store.set("T-0460", [{ deliveryId: "d-marker", outcome: "CHANGES_REQUESTED" }]);
+    const result = await publishCodexVerdict(baseArgs(archive));
+    expect(result.status).toBe("duplicate");
+    expect(result.outcome).toBe("CHANGES_REQUESTED");
+    expect(archive.appendEntryFn).not.toHaveBeenCalled();
+    expect(await fs.readFile(markerPath, "utf8")).toBe(content);
   });
 });
 

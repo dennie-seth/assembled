@@ -26,7 +26,7 @@ function validPayload(overrides = {}) {
   };
 }
 
-/** An in-memory stand-in for verdictArchive's readVerdictEntries/appendVerdictEntry, keyed by taskId. The exactly-once delivery claim itself is real filesystem state under a real temp `tasksDir` (see beforeEach) -- that is the actual mechanism under test, not something to fake away. */
+/** An in-memory stand-in for verdictArchive's readVerdictEntries/appendVerdictEntry, keyed by taskId. The one-marker delivery claim itself is real filesystem state under a real temp `tasksDir` (see beforeEach) -- that is the actual mechanism under test, not something to fake away. */
 function makeFakeArchive() {
   const store = new Map();
   return {
@@ -280,8 +280,8 @@ describe("publishCodexVerdict -- currentHead is required, never silently skipped
 // Also found live: the pre-fix mechanism was read-existing-entries-then-append, two separate
 // awaits with no lock between them -- a real concurrent repro (two identical deliveries
 // in-flight at once, run as part of T-0460's own review) got "published" from both callers and
-// two entries appended, violating exactly-once. The fix below is the claim-before-process step.
-describe("publishCodexVerdict -- exactly-once under real concurrency, not just sequential retries", () => {
+// two entries appended, violating the one-entry-per-delivery rule. The fix below is the claim-before-process step.
+describe("publishCodexVerdict -- one entry per delivery under real concurrency, not just sequential retries", () => {
   it("two concurrent deliveries of the same deliveryId append exactly one entry between them", async () => {
     const archive = makeFakeArchive();
     const args = {
@@ -296,8 +296,9 @@ describe("publishCodexVerdict -- exactly-once under real concurrency, not just s
 
     const [first, second] = await Promise.all([publishCodexVerdict(args), publishCodexVerdict(args)]);
 
-    const statuses = [first.status, second.status].sort();
-    expect(statuses).toEqual(["duplicate", "published"]);
+    const statuses = [first.status, second.status];
+    expect(statuses.filter((s) => s === "published")).toHaveLength(1);
+    expect(statuses.filter((s) => s !== "published")[0]).toMatch(/^(duplicate|needs-person)$/);
     expect(archive.appendEntryFn).toHaveBeenCalledTimes(1);
     expect(archive.store.get("T-0460")).toHaveLength(1);
   });
@@ -343,7 +344,7 @@ describe("publishCodexVerdict -- a result arriving after cancellation", () => {
   });
 });
 
-describe("publishCodexVerdict -- exactly-once on duplicate delivery", () => {
+describe("publishCodexVerdict -- one entry per delivery on duplicate delivery", () => {
   it("delivering the identical result twice (retry/replay) produces exactly one appended entry", async () => {
     const archive = makeFakeArchive();
     const args = {
