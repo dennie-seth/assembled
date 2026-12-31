@@ -277,7 +277,7 @@ The current export shows backlog only, with title, priority, agent, phase. Two a
 
 **D5 — The three must-answer questions are absent.** **INV-14** (impossible with population fixed), **DM-5** (recipient selection), **chain-key consumption**. This round therefore does **not** unfreeze archetype authoring.
 
-**D6 — Source-of-truth drift.** `RESULTS.md` cites `docs/design/OPEN-QUESTIONS.md` and concludes E-4 is not blocked. The canonical inventory is **`GDD-OPEN.md`**, whose §4 Class D **does** list E-4 (`k_c`, `k_r`, unique count) as sim-resolved. A sweep was skipped on the authority of a document that is renamed or stale. With `unique_count=5` against an exit needing *several held simultaneously*, E-4 may be the tightest constraint in the game — it is not safe to lock by default.
+**D6 — Source-of-truth drift.** `RESULTS.md` cites `docs/design/OPEN-QUESTIONS.md` (now `docs/archive/OPEN-QUESTIONS.md`) and concludes E-4 is not blocked. The canonical inventory is **`GDD-OPEN.md`**, whose §4 Class D **does** list E-4 (`k_c`, `k_r`, unique count) as sim-resolved. A sweep was skipped on the authority of a document that is renamed or stale. With `unique_count=5` against an exit needing *several held simultaneously*, E-4 may be the tightest constraint in the game — it is not safe to lock by default.
 
 ### 10.2 Findings worth keeping
 
@@ -308,7 +308,7 @@ The current export shows backlog only, with title, priority, agent, phase. Two a
 | **T-0129** | **Locate the `held_max` cliff.** Sweep `held_max ∈ {75, 80, 85, 90}` with `held_min` fixed. Check whether the edge tracks run length (30–45 min) rather than being an arbitrary constant | The transition point is bracketed to ±5 min with multi-seed support | P1 |
 | **T-0130** | **E-4 sweep** — `k_c`, `k_r`, and especially **`unique_count`**. `GDD-OPEN.md` §4 lists it as sim-resolved; round 1 locked it at defaults on the authority of a non-canonical doc | A viable `unique_count` range is identified against the exit condition from T-0124 | P1 |
 | **T-0131** | **T-2 observability** (F1). Add a metric for unlock-expiry versus remaining collapse time, so `10` §4's endgame race is visible to some check | T-2 sweeps produce differentiated results | P2 |
-| **T-0132** | **Docs fix.** Point the sim at `GDD-OPEN.md` as the canonical open-question inventory; resolve or delete `docs/design/OPEN-QUESTIONS.md` | One inventory exists | P2 |
+| **T-0132** | **Docs fix.** Point the sim at `GDD-OPEN.md` as the canonical open-question inventory; resolve or delete `docs/design/OPEN-QUESTIONS.md` (now `docs/archive/OPEN-QUESTIONS.md`) | One inventory exists | P2 |
 
 ### 10.4 Acceptance criteria for round 2
 

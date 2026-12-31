@@ -2067,7 +2067,7 @@ identity-stability cap from DL-31)
 | `player_crouch_hide_sheet_v1` | 0.4486 | 0.8750 | fails |
 | `player_die_sheet_v1` | 0.4067 | 0.1875 | fails |
 
-These are not near-misses on either measure. [T-0419](T-0419) also *regenerated* the three v2
+These are not near-misses on either measure. T-0419 also *regenerated* the three v2
 sheets on GPU (39 jobs) and they came back worse on pose fidelity — "generate better ones" was
 already tried and failed empirically, not merely assumed to be hopeless.
 
@@ -2076,8 +2076,8 @@ already tried and failed empirically, not merely assumed to be hopeless.
 They were pipeline artifacts, never shipped game assets.
 
 **The poses are not abandoned.** Every P0 successor already `depends_on: ['T-0338']` and
-names it as the replacement: [T-0260](T-0260)/[T-0261](T-0261) (hide/action),
-[T-0267](T-0267)/[T-0268](T-0268)/[T-0269](T-0269) (sitting) — `move` is T-0338's own primary
+names it as the replacement: T-0260/T-0261 (hide/action),
+T-0267/T-0268/T-0269 (sitting) — `move` is T-0338's own primary
 deliverable.
 
 ### Precedent
@@ -2086,7 +2086,7 @@ Commit `70a0f0a7` removed LoRA checkpoints from `assets/final/lora/` for the ide
 an asset that should not be a *final* asset is moved out of `assets/final/`, not deleted and not
 patched around in the gate. This is the same move applied to `character/`.
 
-### Why this is not [T-0419](T-0419)'s gate-weakening mistake
+### Why this is not T-0419's gate-weakening mistake
 
 T-0419's reviewer correctly failed a change that deleted `test_frame_consistency` so regenerated
 pixels would pass — editing the *check* to fit the asset. This card does the opposite: the asset
