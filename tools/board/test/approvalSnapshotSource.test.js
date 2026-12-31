@@ -46,7 +46,7 @@ let pr;
 let data;
 
 /** Appends one publication (raw file text) to the data branch of the throwaway remote. */
-function publish(content) {
+function publish(content, message = "publish") {
   if (!fs.existsSync(data)) git(root, "clone", "-q", origin, data);
   const exists = git(data, "ls-remote", "--heads", "origin", BRANCH) !== "";
   if (exists) {
@@ -58,7 +58,7 @@ function publish(content) {
   }
   fs.writeFileSync(path.join(data, "approval-ledger.json"), typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`);
   git(data, "add", "approval-ledger.json");
-  git(data, "commit", "-q", "-m", "publish");
+  git(data, "commit", "-q", "-m", message);
   git(data, "push", "-q", "origin", `${BRANCH}:${BRANCH}`);
   return git(data, "rev-parse", "HEAD");
 }
@@ -355,13 +355,13 @@ describe("nothing refreshes or recreates the old ledger copy", () => {
 describe("checkApproval.js without the board", () => {
   const run = async (extraEnv = {}) => {
     try {
-      const { stdout } = await execFileAsync("node", [path.join(BOARD, "scripts/checkApproval.js"), "T-0007"], {
+      const { stdout, stderr } = await execFileAsync("node", [path.join(BOARD, "scripts/checkApproval.js"), "T-0007"], {
         env: { ...process.env, BOARD_BASE_URL: "http://127.0.0.1:1", BOARD_GIT_CWD: pr, ...extraEnv },
         cwd: root
       });
-      return { code: 0, verdict: JSON.parse(stdout) };
+      return { code: 0, verdict: JSON.parse(stdout), stderr };
     } catch (err) {
-      return { code: err.code, verdict: JSON.parse(err.stdout) };
+      return { code: err.code, verdict: JSON.parse(err.stdout), stderr: err.stderr };
     }
   };
   const gated = (approved, ageHours) =>
@@ -392,6 +392,71 @@ describe("checkApproval.js without the board", () => {
     const { code, verdict } = await run();
     expect(code).toBe(1);
     expect(verdict.approved).toBe(false);
+  });
+
+  // The list is fetched and fresh; only the one fault differs. Times are relative to the real clock.
+  const approvedNow = (over = {}) => {
+    const at = new Date().toISOString();
+    return { ...snap({ cards: [card("T-0007", { requires_approval: true, approved_by: "@DennieSeth", approved_at: at })] }), generated_at: at, ...over };
+  };
+  const fetchedList = (list) => {
+    publish(list);
+    git(pr, "fetch", "-q", "origin");
+  };
+
+  it("approves with the same fresh list when it has no fault", async () => {
+    fetchedList(approvedNow());
+    const { code, verdict } = await run();
+    expect(code).toBe(0);
+    expect(verdict.approved).toBe(true);
+  });
+
+  for (const [name, mutate] of [
+    ["approver without a date", (l) => ({ ...l, cards: [card("T-0007", { requires_approval: true, approved_by: "@DennieSeth", approved_at: null })] })],
+    ["approval by an agent", (l) => ({ ...l, cards: [card("T-0007", { requires_approval: true, approved_by: "agent", approved_at: l.generated_at })] })],
+    ["wrong version", (l) => ({ ...l, version: 2 })]
+  ]) {
+    it(`refuses a broken list: ${name}`, async () => {
+      fetchedList(mutate(approvedNow()));
+      const { code, verdict } = await run();
+      expect(code).toBe(1);
+      expect(verdict.approved).toBe(false);
+      expect(verdict.verified).toBe(false);
+    });
+  }
+
+  it("a valid 30-day-old list still says no approval needed", async () => {
+    const at = new Date(Date.now() - 30 * 24 * HOUR).toISOString();
+    fetchedList({ ...snap({ cards: [card("T-0007")] }), generated_at: at });
+    const { code, verdict } = await run();
+    expect(code).toBe(0);
+    expect(verdict.requiresApproval).toBe(false);
+    expect(verdict.source).toBe("ledger");
+  });
+
+  describe("freshness budget falls back to 5 minutes", () => {
+    const listOfAge = (minutes) => {
+      const at = new Date(Date.now() - minutes * 60_000).toISOString();
+      return { ...snap({ cards: [card("T-0007", { requires_approval: true, approved_by: "@DennieSeth", approved_at: at })] }), generated_at: at };
+    };
+    for (const bad of ["Infinity", "0", "-1", "abc"]) {
+      it(`for ${bad}`, async () => {
+        fetchedList(listOfAge(2));
+        const young = await run({ BOARD_APPROVAL_FRESHNESS_BUDGET_MS: bad });
+        expect(young.code).toBe(0);
+        expect(young.verdict.approved).toBe(true);
+        expect(young.stderr).toContain("BOARD_APPROVAL_FRESHNESS_BUDGET_MS");
+        publish(listOfAge(10));
+        git(pr, "fetch", "-q", "origin");
+        const old = await run({ BOARD_APPROVAL_FRESHNESS_BUDGET_MS: bad });
+        expect(old.code).toBe(1);
+        expect(old.verdict.approved).toBe(false);
+      });
+    }
+    it("says nothing when the variable is not set", async () => {
+      fetchedList(listOfAge(2));
+      expect((await run()).stderr).not.toContain("BOARD_APPROVAL_FRESHNESS_BUDGET_MS");
+    });
   });
 });
 
@@ -546,5 +611,398 @@ describe("the documents", () => {
 
   it("tells a branch that changed the ledger to accept the deletion", () => {
     expect(read("tools/board/ops/README.md")).toMatch(/accept the deletion/i);
+  });
+
+  it("name history.log and the triggering commit, and no longer latest.log or 16 hours", () => {
+    const readme = read("tools/board/ops/README.md");
+    expect(readme).toContain("history.log");
+    expect(readme).not.toMatch(/latest\.log/);
+    expect(readme).not.toMatch(/\b16h\b|16 hours/);
+    expect(readme).toMatch(/triggering commit/);
+    expect(readme).toContain("BOARD_APPROVAL_SNAPSHOT_SHA");
+  });
+
+  it("nothing sets or reads BOARD_APPROVAL_LEDGER", () => {
+    for (const dir of ["src", "scripts", "ops"]) {
+      const walk = (d) =>
+        fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === "node_modules" ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]));
+      for (const file of walk(path.join(BOARD, dir)).filter((f) => /\.(js|yml|md|sh)$/.test(f))) {
+        expect(fs.readFileSync(file, "utf8"), file).not.toMatch(/BOARD_APPROVAL_LEDGER(?![A-Z_])/);
+      }
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// T-0521 fix round 2: the shared check, the parent, removed_ids, a pinned commit, the limits.
+// ---------------------------------------------------------------------------------------------
+
+describe("a parent's list is never skipped", () => {
+  const good = () => snap({ cards: [card("T-0001"), card("T-0002")] });
+  const incompleteAbout = async (pattern) => {
+    const result = await load();
+    expect(result.ok).toBe(false);
+    expect(codes(result)).toEqual(["incomplete"]);
+    expect(result.problems[0].message).toMatch(/parent/i);
+    expect(result.problems[0].message).toMatch(pattern);
+  };
+
+  it("parent list is an empty object", async () => {
+    publish("{}");
+    publish(good());
+    await incompleteAbout(/empty object/);
+  });
+  it("parent list is null", async () => {
+    publish("null");
+    publish(good());
+    await incompleteAbout(/null/);
+  });
+  it("parent cards holds null", async () => {
+    publish('{"cards":[null]}');
+    publish(good());
+    await incompleteAbout(/null/);
+  });
+  it("parent cards is empty", async () => {
+    publish('{"cards":[]}');
+    publish(good());
+    await incompleteAbout(/empty/);
+  });
+  it("parent card has no text id", async () => {
+    publish('{"cards":[{"id":7}]}');
+    publish(good());
+    await incompleteAbout(/text id/);
+  });
+  it("parent commit has no list file", async () => {
+    publish(good());
+    git(data, "rm", "-q", "approval-ledger.json");
+    fs.writeFileSync(path.join(data, "other.txt"), "x");
+    git(data, "add", "other.txt");
+    git(data, "commit", "-q", "-m", "no file");
+    git(data, "push", "-q", "origin", `${BRANCH}:${BRANCH}`);
+    publish(good());
+    await incompleteAbout(/no list file/);
+  });
+  it("parent list is not JSON", async () => {
+    publish("nope");
+    publish(good());
+    await incompleteAbout(/not valid JSON/);
+  });
+  it("a parent with old fields but usable ids passes", async () => {
+    publish({ version: 0, old_field: true, cards: [{ id: "T-0001", legacy: 1 }, { id: "T-0002" }] });
+    publish(good());
+    const result = await load();
+    expect(result.problems).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+  it("a first commit passes without a comparison", async () => {
+    publish(good());
+    expect((await load()).ok).toBe(true);
+  });
+  it("a first commit whose message has a line starting with parent passes", async () => {
+    publish(good(), "publish\n\nparent 0000000000000000000000000000000000000000\nparent: nothing");
+    const result = await load();
+    expect(result.problems).toEqual([]);
+    expect(result.info.parentSha).toBeNull();
+  });
+  it("a failed read of the raw commit is not a first commit", async () => {
+    publish(good());
+    const real = promisify(execFile);
+    const execFileFn = (file, args, options) => (args.includes("cat-file") ? Promise.reject(new Error("cat-file broke")) : real(file, args, options));
+    const result = await load({ execFileFn });
+    expect(result.ok).toBe(false);
+    const { describeSnapshot } = await import("../src/lib/approvalSnapshotSource.js");
+    expect(describeSnapshot(result)).not.toMatch(/first commit/);
+    expect(describeSnapshot(result)).toMatch(/^parent: unavailable$/m);
+  });
+});
+
+describe("a shallow clone hides nothing", () => {
+  it("shallow clone, parent available: the lost card is named", async () => {
+    publish(snap({ cards: [card("T-0001"), card("T-0002")] }));
+    const head = publish(snap({ cards: [card("T-0001")] }));
+    git(pr, "fetch", "-q", "origin", `+refs/heads/${BRANCH}:refs/heads/data-copy`);
+    fs.writeFileSync(path.join(pr, ".git/shallow"), `${head}\n`);
+    const result = await load();
+    expect(result.ok).toBe(false);
+    expect(result.problems.map((p) => p.message).join("\n")).toMatch(/T-0002/);
+  });
+  it("shallow clone, parent not available: incomplete, and the parent's id is named", async () => {
+    const parent = publish(snap({ cards: [card("T-0001"), card("T-0002")] }));
+    publish(snap({ cards: [card("T-0001")] }));
+    git(pr, "fetch", "-q", "--depth=1", `file://${origin}`, `+refs/heads/${BRANCH}:refs/heads/data-copy`);
+    const result = await load();
+    expect(result.ok).toBe(false);
+    expect(codes(result)).toEqual(["incomplete"]);
+    expect(result.problems[0].message).toContain(parent);
+  });
+});
+
+describe("removed_ids is checked in CI too", () => {
+  const only = async (pattern) => {
+    const result = await load();
+    expect(result.problems, "exactly one problem").toHaveLength(1);
+    expect(codes(result)).toEqual(["incomplete"]);
+    expect(result.problems[0].message).toMatch(pattern);
+  };
+  it("removed id is not text", async () => {
+    publish(snap());
+    publish(snap({ removed: [5] }));
+    await only(/not text/);
+  });
+  it("removed id twice", async () => {
+    publish(snap({ cards: [card("T-0001"), card("T-0002"), card("T-0003")] }));
+    publish(snap({ cards: [card("T-0001"), card("T-0002")], removed: ["T-0003", "T-0003"] }));
+    await only(/T-0003.*(twice|repeated)/);
+  });
+  it("removed id is still in cards", async () => {
+    publish(snap());
+    publish(snap({ removed: ["T-0002"] }));
+    await only(/T-0002.*still in cards/);
+  });
+  it("removed id was not in the parent", async () => {
+    publish(snap());
+    publish(snap({ removed: ["T-0099"] }));
+    await only(/T-0099.*not in the parent/);
+  });
+  it("first commit has removed ids", async () => {
+    publish(snap({ removed: ["T-0009"] }));
+    await only(/first commit.*removed/i);
+  });
+});
+
+describe("one shared check reads a commit and its parent", () => {
+  it("exports checkSnapshotCommit, which the CI loader and the watch both use", async () => {
+    const mod = await import("../src/lib/approvalSnapshotSource.js");
+    expect(typeof mod.checkSnapshotCommit).toBe("function");
+    const watch = fs.readFileSync(path.join(BOARD, "src/runner/approvalLedgerWatch.js"), "utf8");
+    expect(watch).toContain("checkSnapshotCommit");
+    const sha = publish(snap());
+    git(pr, "fetch", "-q", "origin", `+refs/heads/${BRANCH}:refs/heads/data-copy`);
+    const result = await mod.checkSnapshotCommit({ cwd: pr, sha });
+    expect(result.problems).toEqual([]);
+    expect(result.snapshot.cards).toHaveLength(2);
+  });
+});
+
+describe("the check script: a pinned commit, the age limit", () => {
+  let binDir;
+  let gitLog;
+  beforeEach(() => {
+    fs.mkdirSync(path.join(root, "no-cards"));
+    binDir = path.join(root, "bin");
+    gitLog = path.join(root, "git-calls.log");
+    fs.mkdirSync(binDir);
+    const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+    fs.writeFileSync(path.join(binDir, "git"), `#!/bin/sh\necho "$@" >> "${gitLog}"\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  });
+  const clean = () => {
+    const env = { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` };
+    for (const key of ["GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_SHA", "BOARD_APPROVAL_SNAPSHOT_SHA", "BOARD_APPROVAL_LEDGER_STALE_HOURS"]) delete env[key];
+    return env;
+  };
+  const drift = async (extra = {}) => {
+    const provenance = path.join(root, "ASSET_PROVENANCE.md");
+    fs.writeFileSync(provenance, "# Provenance\n\nNothing here names a card.\n");
+    const env = { ...clean(), BOARD_GIT_CWD: pr, BOARD_TASKS_DIR: path.join(root, "no-cards"), BOARD_TASK_STORE: "fs", ...extra };
+    try {
+      const { stdout, stderr } = await execFileAsync("node", [path.join(BOARD, "scripts/checkApprovalProvenanceDrift.js"), provenance, "origin/develop"], { cwd: root, env });
+      return { code: 0, out: `${stdout}${stderr}` };
+    } catch (err) {
+      return { code: err.code, out: `${err.stdout}${err.stderr}` };
+    }
+  };
+  const calls = () => (fs.existsSync(gitLog) ? fs.readFileSync(gitLog, "utf8").trim().split("\n").filter(Boolean) : []);
+  const freshList = (ageHours = 0.05) => ({ ...snap(), generated_at: new Date(Date.now() - ageHours * HOUR).toISOString() });
+
+  describe("a pinned commit is never replaced by the head", () => {
+    const refused = async (value) => {
+      publish(freshList());
+      const result = await drift({ BOARD_APPROVAL_SNAPSHOT_SHA: value });
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("BOARD_APPROVAL_SNAPSHOT_SHA");
+      expect(result.out).not.toMatch(/Approval provenance drift check passed/);
+    };
+    it("pinned commit is empty", () => refused(""));
+    it("is a short id", async () => {
+      const sha = publish(freshList());
+      const result = await drift({ BOARD_APPROVAL_SNAPSHOT_SHA: sha.slice(0, 12) });
+      expect(result.code).toBe(1);
+      expect(result.out).toContain("BOARD_APPROVAL_SNAPSHOT_SHA");
+    });
+    it("is a branch name", () => refused(BRANCH));
+    it("is the id of an annotated tag", async () => {
+      publish(freshList());
+      git(data, "tag", "-a", "v1", "-m", "tag", "HEAD");
+      git(data, "push", "-q", "origin", "refs/tags/v1");
+      git(pr, "fetch", "-q", "origin", "refs/tags/v1:refs/tags/v1");
+      const tagId = git(pr, "rev-parse", "v1");
+      expect(tagId).not.toBe(git(data, "rev-parse", "HEAD"));
+      await refused(tagId);
+    });
+    it("does not exist", () => refused("1".repeat(40)));
+    it("is not on the data branch", async () => {
+      publish(freshList());
+      fs.writeFileSync(path.join(pr, "approval-ledger.json"), JSON.stringify(freshList()));
+      git(pr, "add", "approval-ledger.json");
+      git(pr, "commit", "-q", "-m", "a valid, fresh list that is not on the branch");
+      await refused(git(pr, "rev-parse", "HEAD"));
+    });
+    it("a pinned commit two behind the head is used", async () => {
+      const first = publish(freshList());
+      const second = publish(freshList());
+      publish(freshList());
+      publish(freshList());
+      const result = await drift({ BOARD_APPROVAL_SNAPSHOT_SHA: second });
+      expect(result.code, result.out).toBe(0);
+      expect(result.out).toMatch(new RegExp(`^commit: ${second}$`, "m"));
+      expect(result.out).toMatch(new RegExp(`^parent: ${first}$`, "m"));
+    });
+  });
+
+  describe("a bad limit is refused", () => {
+    for (const bad of ["24h", "NaN", "Infinity", "0", "-1"]) {
+      it(`stale hours refused: ${bad}`, async () => {
+        publish(freshList());
+        const result = await drift({ BOARD_APPROVAL_LEDGER_STALE_HOURS: bad });
+        expect(result.code).toBe(1);
+        expect(result.out).toContain("BOARD_APPROVAL_LEDGER_STALE_HOURS");
+        expect(result.out).toContain(bad);
+        expect(calls()).toEqual([]);
+      });
+    }
+    for (const [name, extra] of [["unset", {}], ["empty", { BOARD_APPROVAL_LEDGER_STALE_HOURS: "" }]]) {
+      it(`stale hours ${name}: 24 applies`, async () => {
+        publish(freshList(23));
+        expect((await drift(extra)).code).toBe(0);
+        publish(freshList(25));
+        const old = await drift(extra);
+        expect(old.code).toBe(1);
+        expect(old.out).toMatch(/older than 24h/);
+      });
+    }
+    it("snapshotProblems refuses a bad limit", async () => {
+      const { snapshotProblems } = await import("../src/lib/approvalSnapshotSource.js");
+      for (const maxAgeHours of [Infinity, NaN, 0, -1, "24", null]) {
+        const problems = snapshotProblems({ snapshot: snap(), parent: null, now: NOW, maxAgeHours });
+        expect(problems.map((p) => p.message).join("\n"), String(maxAgeHours)).toMatch(/limit/);
+      }
+    });
+  });
+
+  it("age is taken after the read", async () => {
+    publish(snap({ ageHours: 0 }));
+    const real = promisify(execFile);
+    let clock = new Date(NOW.getTime() + 23 * HOUR);
+    const execFileFn = async (file, args, options) => {
+      const out = await real(file, args, options);
+      if (args.includes("show")) clock = new Date(NOW.getTime() + 25 * HOUR);
+      return out;
+    };
+    const mod = await import("../src/lib/approvalSnapshotSource.js");
+    const result = await mod.loadApprovalSnapshot({ cwd: pr, now: () => clock, execFileFn });
+    expect(codes(result)).toEqual(["stale"]);
+    expect(mod.describeSnapshot(result)).toMatch(/^age: 25\.0h$/m);
+  });
+
+  it("a list with an unprintable date fails normally", async () => {
+    const sha = publish('{"version":1,"generated_at":{"toString":null},"card_count":1,"removed_ids":[],"cards":[{"id":"T-0001","requires_approval":false,"approved_by":null,"approved_at":null}]}');
+    const mod = await import("../src/lib/approvalSnapshotSource.js");
+    const result = await load();
+    expect(result.ok).toBe(false);
+    expect(mod.describeSnapshot(result)).toMatch(new RegExp(`^commit: ${sha}$`, "m"));
+    expect(mod.describeSnapshot(result)).toMatch(/FAILED/);
+  });
+});
+
+describe("the watch sees a broken list", () => {
+  const watchFor = async (readLedgerFn, { open = null, created = [], updates = [] } = {}) => {
+    const { createApprovalLedgerWatch } = await import("../src/runner/approvalLedgerWatch.js");
+    return createApprovalLedgerWatch({
+      store: { list: async () => (open ? [open] : []), update: async (id, patch) => { updates.push({ id, patch }); return { id, ...patch }; } },
+      idAllocator: {},
+      repoRoot: root,
+      tasksDir: root,
+      owned: true,
+      enabled: true,
+      now: () => NOW,
+      startedAt: new Date(NOW.getTime() - 48 * HOUR),
+      readLedgerFn,
+      readLastRunFn: async () => ({ at: new Date(NOW.getTime() - HOUR), result: "ok" }),
+      createCardFn: async ({ fields }) => { created.push(fields); return { id: "T-9999", ...fields }; },
+      logger: { log: () => {}, error: () => {}, warn: () => {} }
+    });
+  };
+  const raised = async (reason) => {
+    const { readOriginLedger } = await import("../src/runner/approvalLedgerWatch.js");
+    const ledger = await readOriginLedger({ repoRoot: pr });
+    expect(ledger.fetchFailed).toBe(false);
+    expect(ledger.ok).toBe(false);
+    expect(ledger.reason).toMatch(reason);
+    const created = [];
+    const watch = await watchFor(() => readOriginLedger({ repoRoot: pr }), { created });
+    await watch.tick();
+    expect(created).toHaveLength(1);
+    expect(created[0].body).toMatch(reason);
+  };
+
+  it("approver without a date", async () => {
+    publish(snap({ cards: [card("T-0001", { requires_approval: true, approved_by: "@DennieSeth", approved_at: null }), card("T-0002")] }));
+    await raised(/approved_at|approved_by/);
+  });
+  it("card_count is wrong", async () => {
+    publish(snap({ card_count: 9 }));
+    await raised(/card_count/);
+  });
+  it("a card of the parent is lost", async () => {
+    publish(snap());
+    publish(snap({ cards: [card("T-0001")] }));
+    await raised(/T-0002/);
+  });
+
+  describe("with a good, fresh copy already fetched", () => {
+    const legacyOpen = async () => {
+      const { ALERT_MARKER, ALERT_TITLE, ALERT_AGENT } = await import("../src/runner/approvalLedgerWatch.js");
+      return { id: "T-0500", status: "ready", agent: ALERT_AGENT, title: ALERT_TITLE, body: `${ALERT_MARKER}\n\nopen` };
+    };
+    it("the branch is gone: alert", async () => {
+      const { readOriginLedger } = await import("../src/runner/approvalLedgerWatch.js");
+      publish(snap({ ageHours: 1 }));
+      expect((await readOriginLedger({ repoRoot: pr })).ok).toBe(true);
+      git(origin, "update-ref", "-d", `refs/heads/${BRANCH}`);
+      const created = [];
+      const watch = await watchFor(() => readOriginLedger({ repoRoot: pr }), { created });
+      await watch.tick();
+      expect(created).toHaveLength(1);
+      expect(created[0].body).toMatch(/no board\/approval-data branch/);
+    });
+    it("a failed fetch keeps an open alert open", async () => {
+      const { readOriginLedger } = await import("../src/runner/approvalLedgerWatch.js");
+      publish(snap({ ageHours: 1 }));
+      expect((await readOriginLedger({ repoRoot: pr })).ok).toBe(true);
+      git(pr, "remote", "set-url", "origin", path.join(root, "nowhere.git"));
+      const failed = await readOriginLedger({ repoRoot: pr });
+      expect(failed.fetchFailed).toBe(true);
+      expect(failed.ok).toBe(true);
+      const updates = [];
+      const open = await legacyOpen();
+      const watch = await watchFor(() => readOriginLedger({ repoRoot: pr }), { open, updates });
+      await watch.tick();
+      expect(updates).toEqual([]);
+      git(pr, "remote", "set-url", "origin", origin);
+      await watch.tick();
+      expect(updates).toEqual([{ id: "T-0500", patch: { status: "retired" } }]);
+    });
+  });
+});
+
+describe("the alert's texts", () => {
+  it("the alert names history.log", async () => {
+    const { draftAlertCard, evaluateLedgerWatch } = await import("../src/runner/approvalLedgerWatch.js");
+    const ledger = { ok: true, generatedAt: new Date(NOW.getTime() - 20 * HOUR), fetchFailed: false };
+    const evaluation = evaluateLedgerWatch({ ledger, lastRun: null, now: NOW, startedAt: new Date(NOW.getTime() - 48 * HOUR) });
+    const { body } = draftAlertCard({ evaluation, ledger, lastRun: null, now: NOW, logDir: "/tmp/log" });
+    expect(body).toContain("/tmp/log/history.log");
+    expect(body).not.toMatch(/latest\.log/);
+    expect(body).not.toMatch(/\b16h\b/);
   });
 });
