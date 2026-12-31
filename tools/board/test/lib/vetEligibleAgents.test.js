@@ -148,12 +148,11 @@ describe("the limit holds over both agents together", () => {
       makeTask({ id: "T-0011", agent: "client", priority: "P2" }),
       makeTask({ id: "T-0012", agent: "infra", priority: "P1" }),
       makeTask({ id: "T-0013", agent: "client", priority: "P1" }),
-      makeTask({ id: "T-0014", agent: "infra", priority: "P3" }),
-      makeTask({ id: "T-0015", agent: "client", priority: "P3" }),
-      makeTask({ id: "T-0016", agent: "client", priority: "P2" })
+      makeTask({ id: "T-0014", agent: "infra", priority: "P2" }),
+      makeTask({ id: "T-0015", agent: "client", priority: "P3" })
     ];
     const result = await vetAndReady({ tasks, gitLogGrep: NO_GIT_HITS });
-    // Both P1 cards, then the two lower-numbered P2 cards; the report lists them by id.
+    // Both P1 cards, then the two lower-numbered of the three P2 cards (T-0014 loses the tie-break).
     expect(result.readied.map((r) => r.id)).toEqual(["T-0010", "T-0011", "T-0012", "T-0013"]);
   });
 });
