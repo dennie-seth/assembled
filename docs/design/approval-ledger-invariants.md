@@ -4,7 +4,8 @@ The approval snapshot is a record of who approved which card. The board stays th
 authority (DL-27). The snapshot exists because CI cannot reach the board's database.
 
 Since T-0521 it lives in exactly one place: the file `approval-ledger.json` on the data branch
-`board/approval-data` of this repository. Nothing on `develop` holds a copy, and nothing writes one there.
+`board/approval-data` of this repository. The old copy on `develop` is unused since T-0521, is no longer
+refreshed, and is deleted by T-0547. Nothing reads it and nothing writes it.
 
 ## Who writes it
 
@@ -39,7 +40,7 @@ data branch of one commit has no parent to compare with, and that is not an erro
 
 ### Open branches
 
-A branch that never changed the old ledger file merges cleanly with develop, which no longer has it. A
+After T-0547 deletes the old ledger file, a branch that never changed it merges cleanly with develop. A
 branch that did change it gets a modify/delete conflict: accept the deletion. See
 `tools/board/ops/README.md`.
 

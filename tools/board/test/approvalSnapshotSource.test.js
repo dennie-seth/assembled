@@ -304,9 +304,8 @@ describe("nothing is pushed to develop", () => {
   });
 });
 
-describe("the file is gone from develop and nothing recreates it", () => {
-  it("is not in the tree, and the modules that refreshed or exported it are gone", () => {
-    expect(fs.existsSync(path.join(REPO, "tools/board/approval-ledger.json"))).toBe(false);
+describe("nothing refreshes or recreates the old ledger copy", () => {
+  it("the modules that refreshed or exported it are gone", () => {
     expect(fs.existsSync(path.join(BOARD, "src/runner/approvalLedgerRegen.js"))).toBe(false);
     expect(fs.existsSync(path.join(BOARD, "src/lib/approvalLedgerScheduleDecision.js"))).toBe(false);
   });
@@ -317,6 +316,9 @@ describe("the file is gone from develop and nothing recreates it", () => {
   });
 
   it("the exporter script writes only where it is told to", async () => {
+    const oldCopy = path.join(REPO, "tools/board/approval-ledger.json");
+    const snapshot = () => (fs.existsSync(oldCopy) ? fs.readFileSync(oldCopy) : null);
+    const before = snapshot();
     let failure;
     try {
       await execFileAsync("node", [path.join(BOARD, "scripts/exportApprovalLedger.js")], { cwd: root, env: { ...process.env, BOARD_TASKS_DIR: path.join(root, "none") } });
@@ -324,7 +326,8 @@ describe("the file is gone from develop and nothing recreates it", () => {
       failure = err;
     }
     expect(failure?.code).toBe(1);
-    expect(fs.existsSync(path.join(REPO, "tools/board/approval-ledger.json"))).toBe(false);
+    const after = snapshot();
+    expect(after === null ? null : after.toString("hex")).toBe(before === null ? null : before.toString("hex"));
   });
 
   it("an open branch that never changed the ledger merges cleanly into a develop without it", () => {
@@ -532,14 +535,12 @@ describe("the monitor from T-0505", () => {
 describe("the documents", () => {
   const read = (...p) => fs.readFileSync(path.join(REPO, ...p), "utf8");
 
-  it("describe the new source and no longer mention the old copy", () => {
-    // The one place the old path may be named is the instruction for a branch that still has the file.
-    const withoutDeletionAdvice = (t) => t.replace(/\*\*An open branch that still has the old file\.\*\*[\s\S]*?\n\n/, "");
-    for (const raw of [read("docs/design/approval-ledger-invariants.md"), read("tools/board/ops/README.md")]) {
-      const text = withoutDeletionAdvice(raw);
+  it("describe the new source and the unused old copy", () => {
+    for (const text of [read("docs/design/approval-ledger-invariants.md"), read("tools/board/ops/README.md")]) {
       expect(text).toContain(BRANCH);
-      expect(text).not.toMatch(/tools\/board\/approval-ledger\.json/);
-      expect(text).not.toMatch(/approvalLedgerRegen|approvalLedgerScheduleDecision|ledger on `?develop|develop's copy|origin\/develop's/i);
+      expect(text).toMatch(/unused/i);
+      expect(text).toMatch(/T-0547/);
+      expect(text).not.toMatch(/approvalLedgerRegen|approvalLedgerScheduleDecision/);
     }
   });
 

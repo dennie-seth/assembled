@@ -650,14 +650,15 @@ the board uses the snapshot a plain `git fetch` last left in `origin/board/appro
 watch (T-0505, below) reads the same branch. The invariants are in
 [docs/design/approval-ledger-invariants.md](../../../docs/design/approval-ledger-invariants.md).
 
-**Nothing is pushed to develop.** The old copy of the ledger was removed from develop by T-0521 and
-nothing recreates it: a card's PASS neither restores nor refreshes a ledger on any branch,
-and `scripts/exportApprovalLedger.js` needs an output path and writes nowhere by default.
+**Nothing is pushed to develop.** The copy of the ledger on develop is unused since T-0521, is no
+longer refreshed, and is deleted by T-0547. Nothing in the code reads or writes it: a card's PASS neither
+restores nor refreshes a ledger on any branch, and `scripts/exportApprovalLedger.js` needs an output
+path and writes nowhere by default.
 
-**An open branch that still has the old file.** A branch that never changed the ledger merges cleanly
-with develop: git takes develop's deletion. A branch that did change it (an old PASS refresh, or a
-hand edit) gets a modify/delete conflict on `tools/board/approval-ledger.json`. Accept the deletion:
-`git rm tools/board/approval-ledger.json`, then commit the merge. Do not regenerate the file.
+**An open branch that still has the old file.** Once T-0547 has deleted it, a branch that never changed
+the ledger merges cleanly with develop: git takes develop's deletion. A branch that did change it (an old
+PASS refresh, or a hand edit) gets a modify/delete conflict on `tools/board/approval-ledger.json`.
+Accept the deletion: `git rm tools/board/approval-ledger.json`, then commit the merge. Do not regenerate the file.
 
 ### Installing
 
