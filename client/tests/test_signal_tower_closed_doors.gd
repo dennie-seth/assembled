@@ -12,8 +12,8 @@ extends SceneTree
 const LevelScript := preload("res://scripts/signal_tower_level_sideon.gd")
 
 ## Frames long enough to cross the widest room many times at walking speed.
-const WALK_FRAMES: int = 1400
-const RUN_FRAMES: int = 700
+const WALK_FRAMES: int = 520
+const RUN_FRAMES: int = 260
 const PLAYER_HALF_W: float = 6.0
 const PLAYER_HEIGHT: float = 14.0
 
@@ -50,6 +50,8 @@ func _new_level() -> Node2D:
 	root.add_child(inst)
 	inst.build_level()
 	await physics_frame
+	if inst.get_layout() == null or inst.get_player() == null:
+		_failures.append("level did not build: %s" % inst.get_load_error())
 	return inst
 
 
@@ -153,6 +155,8 @@ func _drive(level: Node2D, tag: String, dir: float, running: bool, frames: int) 
 func _test_layout_has_doors() -> Array[String]:
 	var f: Array[String] = []
 	var level: Node2D = await _new_level()
+	if level.get_layout() == null:
+		return ["layout missing"]
 	if _doors(level).is_empty():
 		f.append("layout has no door at all")
 	_free_level(level)

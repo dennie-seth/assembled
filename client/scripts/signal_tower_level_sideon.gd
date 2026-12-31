@@ -59,6 +59,15 @@ const LADDER_TRIGGER_HEIGHT_PX: float = 16.0
 const _PLAYER_BODY_WIDTH_PX: float = 12.0
 const _PLAYER_BODY_HEIGHT_PX: float = 14.0
 
+## Physics layer (bit value) of a closed door's closure. Only the player's
+## collision_mask includes it, so any other body (default layer 1 / mask 1)
+## passes through a doorway untouched.
+const DOOR_CLOSURE_LAYER: int = 2
+## Half thickness of a closure slab, centred on the shared wall plane. Thin
+## enough that a player stopped against it still has its centre inside the
+## door's trigger area (trigger depth 16 px, body half width 6 px).
+const DOOR_CLOSURE_HALF_THICKNESS_PX: float = 4.0
+
 const _WALL_COLOR: Color = Color(0.28, 0.28, 0.28)
 const _FLOOR_COLOR: Color = Color(0.22, 0.22, 0.22)
 ## Grey-box player body colour — deliberately not final art (finding 8).
@@ -94,6 +103,8 @@ var _connector_visual_by_pair: Dictionary = {}
 ## _connector_visual_by_pair (which stores each node under both direction
 ## keys) so build_level()'s idempotent rebuild frees each node exactly once.
 var _connector_visual_nodes: Array = []
+## Invisible door closures (T-0545), freed on rebuild like the visual blocks.
+var _door_closure_nodes: Array = []
 
 var _player: CharacterBody2D
 var _camera: Camera2D
@@ -163,6 +174,11 @@ func build_level(layout_path: String = DEFAULT_LAYOUT_PATH) -> void:
 	for visual: Node in _connector_visual_nodes:
 		if is_instance_valid(visual):
 			visual.free()
+
+	for closure: Node in _door_closure_nodes:
+		if is_instance_valid(closure):
+			closure.free()
+	_door_closure_nodes = []
 
 	_load_error = ""
 	_room_nodes = {}
@@ -674,6 +690,9 @@ func _register_connector(conn: Dictionary, geo: Dictionary, ladder_ranges_by_roo
 	var visual_color: Color = _DOOR_VISUAL_COLOR if conn["type"] == "door" else _LADDER_VISUAL_COLOR
 	_add_connector_visual(a_tag, b_tag, area_a.merge(area_b), visual_color)
 
+	if conn["type"] == "door":
+		_add_door_closure(a_tag, b_tag, geo)
+
 	_connector_records.append({
 		"from": a_tag, "to": b_tag, "type": conn["type"], "branch": conn.get("branch", false),
 	})
@@ -694,11 +713,39 @@ func _add_connector_visual(a_tag: String, b_tag: String, rect: Rect2, color: Col
 	_connector_visual_by_pair["%s|%s" % [b_tag, a_tag]] = visual
 
 
+## Closes a door's opening with an invisible collider the player cannot walk
+## through: a door only changes rooms through _on_player_interact() (E), never
+## by walking (T-0390 fix round 2, T-0403). The slab spans the WHOLE opening
+## (both rooms' floor-anchored windows, unioned), so differing floor heights
+## leave no gap. It lives on DOOR_CLOSURE_LAYER, which only the player's mask
+## includes, so other bodies are not held by it.
+## Any other moving body added to this level later must change rooms through
+## the level's own transition (as E does), never by walking through a door.
+func _add_door_closure(a_tag: String, b_tag: String, geo: Dictionary) -> void:
+	var y0: float = geo["opening_y0_px"]
+	var size := Vector2(DOOR_CLOSURE_HALF_THICKNESS_PX * 2.0, geo["opening_y1_px"] - y0)
+	var body := StaticBody2D.new()
+	body.name = "DoorClosure_%s_%s" % [a_tag.replace(".", "_"), b_tag.replace(".", "_")]
+	body.collision_layer = DOOR_CLOSURE_LAYER
+	body.collision_mask = 0
+	var shape := CollisionShape2D.new()
+	var box := RectangleShape2D.new()
+	box.size = size
+	shape.shape = box
+	shape.position = size * 0.5
+	body.add_child(shape)
+	body.position = Vector2(geo["boundary_x_px"] - DOOR_CLOSURE_HALF_THICKNESS_PX, y0)
+	add_child(body)
+	_door_closure_nodes.append(body)
+
+
 # ── Player ───────────────────────────────────────────────────────────────────
 
 func _build_player() -> void:
 	_player = _PlayerScript.new()
 	_player.name = "Player"
+	## The player (and only the player) collides with closed doors.
+	_player.collision_mask |= DOOR_CLOSURE_LAYER
 	## room_connectors stays empty (T-0390 fix round 2) — doors and ladders
 	## are press-E interactables, not overlap triggers. Feeding it here would
 	## make PlayerController.update_state() emit room_transition on every
