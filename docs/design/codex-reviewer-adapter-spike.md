@@ -386,7 +386,15 @@ turns each into `BLOCKED`:
 - with a token limit set, `usage` must be usable: `input_tokens` and `output_tokens` safe whole
   numbers from 0, and `reasoning_output_tokens` too when present. A missing or bad `usage`, a count
   with its name twice, or a line that cannot be read after the first event sets `usageInvalid`
-  (reason `usage-invalid`);
+  (reason `usage-invalid`). **Whole numbers are written as whole numbers:** `500000.00000000001`
+  decodes to 500000 and `-1e-400` to -0, so the decoded value cannot tell them from a plain count.
+  `codexStrictJson.js` therefore keeps the number as written (`rawNumbers`, a side table keyed by the
+  object that holds it), and the three counts in a `turn.completed` event must match
+  `^(?:0|[1-9][0-9]*)$` as well as be safe whole numbers. The same holds for `line` in a finding: the
+  extractor replaces a `line` that was not written plainly (`1.0`, `1e3`, `-0`,
+  `0.99999999999999999999`) by its text, so the schema refuses it (`schema-invalid`). Everywhere else
+  numbers are read as before, also in other fields with the same names. In 153 real logs all 629 such
+  numbers have the plain form. Tests: `runCodexReviewJob.test.js` "whole numbers", `codexStrictJson.test.js`;
 - stdout is decoded once, as a stream, by a UTF-8 decoder that refuses bad bytes. A character split
   between two chunks stays whole; a bad byte, or an unfinished character at the end (the decoder is
   flushed first, then the last line is read, then `run.closed` settles) sets `decodeError` (reason
@@ -398,11 +406,40 @@ turns each into `BLOCKED`:
 
 **How a run ends without a result.** The job (`runCodexReviewJob`, `runCodexReview.js:191`)
 publishes `BLOCKED` with one of these reasons: `process-group-not-confirmed-gone`, `setup-error`
-(listeners, stdin or timer could not be set up after the spawn, and the group end is confirmed),
-`spawn-error` (a missing program: the `error` event arrives after `start()` returned), `budget-exceeded`,
-`timeout`, `close-timeout`, `output-too-large`, `output-not-utf8`, `usage-invalid` (these three come
-after `close-timeout` and before `non-zero-exit`, so a child ended for too much output gets the right
-reason), `non-zero-exit`. `exitCodeForResult` (`runCodexReview.js:149`) is zero
+(listeners, stdin, timer or a pipe could not be set up or broke after the spawn, and the group end is
+confirmed), `spawn-error` (a missing program: the `error` event arrives after `start()` returned),
+`budget-exceeded`, `timeout`, `close-timeout`, `output-too-large`, `output-not-utf8`, `usage-invalid`
+(these three come after `close-timeout` and before `killed`), `killed` (`kill(run)` was called and no
+limit explains it; a clean exit code after it proves nothing), `non-zero-exit`.
+
+**A run always settles.** The time limit, the token limit and the output limit call `kill(run)`, which
+marks the run `killed` before the first signal and ties the ending of the group to `run.closed`.
+If the ending says `gone: false` (for example every signal fails with EPERM) and neither `exit` nor
+`close` follows, `run.closed` settles at once with `exitCode: null` and the job reports
+`process-group-not-confirmed-gone`, keeping the lease and the runstate. If it says `gone: true`,
+`run.closed` waits at most `closeGraceMs` for `close` and then settles, also without `exit`/`close`;
+a grace time already running is never extended, and a grace of 0 means no extra wait. The job then
+reports the reason that caused the kill, not `close-timeout`. An ordinary `exit` works as before:
+output drains until `close` or the close limit. The output is finalized exactly once and every timer
+of the run is cleared when it settles. When a run settles without `close`, the child's three pipes
+are destroyed and the child is `unref()`'d, so a leftover process that holds a pipe cannot keep Node
+alive after the exit code is decided (case 6 runs a separate Node process to show it). The job ends
+the group first and only then waits for the run log, so a held-back log write cannot delay the
+ending (case 7).
+
+**The ending itself (`terminateGroup`, `codexCliRunner.js:476`).** It never rejects and always
+settles. The one ending is stored on the run before the first probe; the first probe and the first
+SIGTERM still go out at once. It has its own time limit (escalation + wait after SIGKILL + a small
+margin) on a timer that does not depend on the waits between probes and is not unref'd: an
+unexpected error inside the ending (including a wait that throws), or that limit, gives
+`{ gone: false }`, and a late callback of a held-back wait then probes and signals nothing (cases
+3 and 4). EPERM from a probe or a signal is no proof and does not stop the escalation; **ESRCH from a
+probe or from SIGTERM/SIGKILL proves the group gone**, and then nothing is probed or signalled again
+(case 9). Waits use `performance.now()`, so a jumping clock cannot lengthen or shorten them (case 8).
+The escalation delay is an option of the class (`escalationMs`), with today's default; a single
+call's `escalationMs` still counts. An `error` event on stdout or stderr before the run has settled
+sets `run.setupError`, ends the group once and settles `run.closed`; the handlers stay in place, so a
+later error neither throws nor starts a second ending (case 10). `exitCodeForResult` (`runCodexReview.js:149`) is zero
 only for a published or superseded `PASS`/`CHANGES_REQUESTED`, and for a `duplicate` only when the
 existing entry's outcome is `PASS` or `CHANGES_REQUESTED`; a duplicate with a missing, unknown or
 `BLOCKED` outcome is non-zero (case 11).
@@ -492,6 +529,13 @@ cancelled: true })` returns `{ status: "rejected", reason: "job-cancelled" }` an
 The rejection is recorded only in that return value. There is no live cancel signal in this spike;
 the case is tested by calling the publisher directly (mocked).
 
+What does exist is `kill(run)` on the runner. It marks the run `killed`, ends the group, and settles
+`run.closed` whether or not the child ever emits `exit`/`close` (§6, "A run always settles"). If it
+is called after a complete `PASS` was read, the job publishes `BLOCKED`/`killed`, never `PASS`, even
+when the child then exits and closes with 0 (case 5, real runner, publisher, lease and runstate,
+pretended child). With a confirmed end the lease and runstate are removed; without one they stay and
+the reason is `process-group-not-confirmed-gone`.
+
 ### 8d. Model text cannot count as a validation result
 
 `selfImprovementTrigger.js` scans archived text for lines such as `## Validation: FAIL (...)`. In
@@ -552,7 +596,7 @@ slice that connects the job to the live board.
 | Reservation lease | `tools/board/src/runner/launchReservation.js:91` (`reserveLaunchSlot`), `:26` (`DuplicateReservationError`) | One attempt for the single review slot. `releaseReservation` is not used |
 | Atomic exclusive create | temp file plus `fs.link`, as in `launchReservation.js:91` | The publisher's one marker per delivery |
 | Runstate | `tools/board/src/runner/runState.js:43`, `:54`, `:63`, `:135` | The subject's runstate is read only (`readRunState`, `isRunLive`); the job writes and clears its own `<card>.codex-review` key |
-| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:408`) |
+| Kill escalation delay | `tools/board/src/runner/runState.js:252` (`DEFAULT_KILL_ESCALATION_MS`) | The SIGKILL delay in `CodexCliRunner.terminateGroup` (`codexCliRunner.js:476`) |
 
 **What the existing reaper does and does not do.** `orphanReaper.js` sweeps real board cards by
 their id. It does **not** look at the `<card>.codex-review` runstate or at the review lease, so it
@@ -589,9 +633,13 @@ document.
 **Wall-clock:** enforced before the fact. `CodexCliRunner.start({ timeoutMs })` arms a timer that
 ends the process group when it fires (default `DEFAULT_TIMEOUT_MS`, 10 minutes,
 `codexCliRunner.js:20`). The real review ran under an 8-minute budget and finished in 44.7 s.
+**Each of the three limits (time, token, output) is only a trigger:** what matters is that the run
+then always settles and the job always ends, even if the kill fails (EPERM), a wait throws or a wait
+never returns -- see §6, "A run always settles". Tests: `runCodexReviewJob.test.js`, "ending a run",
+cases 1 to 4, once for each limit, with a pretended child and a fake `killFn`.
 
-`CODEX_REVIEW_TIMEOUT_MS` is read by `parseReviewTimeoutMs` (`runCodexReview.js:385`), called from
-`runFromEnv` (`runCodexReview.js:402`), the step `main()` uses; the job function is a parameter, so a
+`CODEX_REVIEW_TIMEOUT_MS` is read by `parseReviewTimeoutMs` (`runCodexReview.js:389`), called from
+`runFromEnv` (`runCodexReview.js:406`), the step `main()` uses; the job function is a parameter, so a
 test reaches the check without starting a review. It must be a plain decimal whole number from 1 to
 2147483647 (Node shortens a larger timer delay to 1 ms), or not set (the default). `abc`, `0`, `-1`,
 `1.5`, `1e3`, an empty text and `2147483648` end the script with a clear message and a non-zero code
@@ -633,10 +681,20 @@ None of these was exercised by a real model review.
 
 ## 13. This spike's own limits
 
-**No real review was made with the strict reading of the output.** The one real review is from
-October 2026 (§4, older adapter). Nothing since -- including the rules of §5, §6 and §11 for repeated
-names, one clean turn, usage, UTF-8 and output size, and the timeout check -- was run against a real
-Codex process; they are tested with small real child processes and stubbed children only.
+**No real review was made with the strict reading of the output, or with the new ending of a run.**
+The one real review is from October 2026 (§4, older adapter, commit `2abe5f97`). Nothing since --
+including the rules of §5, §6 and §11 for repeated names, one clean turn, usage, whole numbers, UTF-8
+and output size, the timeout check, and the settling and ending of a run -- was run against a real
+Codex process; they are tested with small real child processes, pretended children and fake `killFn`s
+only. Cases 1 to 4 and 8 to 10 of "the 10 cases for ending a run" use pretended children; case 6
+uses a real separate Node process with a real detached child; cases 5 and 7 use a pretended and a
+real child.
+
+**Open, on purpose, and named here:** a write error of the runstate, the run log or the evidence file;
+a file operation that never ends, which can still hold up the job; a limit on the number of events;
+the order of two reasons that are both `BLOCKED`; an ordinary `exit` without `close` when the grace
+time is set to 0 (the script never does); and the check of `usage` when the token limit is switched
+off (the script never does).
 
 **Proven on this machine, with evidence above:**
 
@@ -655,7 +713,7 @@ group it cannot confirm gone, a child without a pid (a fake emitter), `codexBoar
 **Assumed, not proven:**
 
 - **`main()` has the card id and the acceptance version fixed in the code**
-  (`runCodexReview.js:412` and `:417`: `T-0460` and `2026-10-21`). Both must come from the job before any live
+  (`runCodexReview.js:416` and `:421`: `T-0460` and `2026-10-21`). Both must come from the job before any live
   use; as it stands the script can only review this card against that version.
 
 - **Production credentials.** The review used a developer's own interactive login through
@@ -682,7 +740,7 @@ dispatch wiring, the scratch-writable review environment or recovery the board w
 
 ## 14. Test status and gitleaks
 
-- `cd tools/board && npx vitest run`: all test files pass at this round's head (272 files, 5782
+- `cd tools/board && npx vitest run`: all test files pass at this round's head (269 files, 5902
   tests), including this card's: `codexVerdictSchema.test.js`,
   `codexResultExtractor.test.js`, `codexCliRunner.test.js`, `codexCliRunnerLifecycle.test.js`,
   `codexVerdictPublisher.test.js`, `codexVerdictPublisherSingleMarker.test.js`,
