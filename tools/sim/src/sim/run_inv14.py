@@ -14,11 +14,14 @@ T-0156 (Fold chain-key consumption in):
     - explicit P-invariance verdict for rooms-per-run
 
 The core question (docs/HANDOFF.md §13.1-13.4):
+  The chain-tear key is a RARE item (DL-13), and the rare supply scales with
+  P (cap int(k_r * P)). The exit condition, by contrast, needs uniques, and
   unique_count is a fixed absolute count (~5) that does NOT scale with P.
-  At P=50 roughly 10% of players can hold a unique; at P=10^5 roughly 0.005%.
-  Round 2 measured 2,032 chain crossings in three weeks at P≈50 — healthy
-  looking but a single population point. This sweep tests whether the same
-  system breaks down at P=2,000 or P=20,000.
+  Round 2 measured 2,032 chain crossings in three weeks at P≈50 under the old
+  unique-key rule (a record only) — healthy looking but a single population
+  point. This sweep tests whether the system breaks down at P=2,000 or
+  P=20,000. The default key mode is `transfer` (DL-13); `destroy` remains
+  available for comparison.
 
 Run via `python -m sim.run_inv14` (writes tools/sim/results/inv14_*.json/.csv).
 """
@@ -53,7 +56,7 @@ TICKS_PER_RUN: int = 200
 # Chain-key defaults (docs/design/12-tears.md §3a, 07-items-economy.md §2)
 UNIQUE_COUNT: int = 5
 CHAIN_KEY_CROSSINGS_REQUIRED: int = 2
-CHAIN_KEY_MODE: str = "destroy"
+CHAIN_KEY_MODE: str = "transfer"  # DL-13: the key's meaning is transfer, not destroy
 N_EXIT: int = 3  # distinct unique types held simultaneously to complete (T-0130)
 
 # P-invariance test threshold: CV of median rooms-per-run across P values.
@@ -128,7 +131,7 @@ def _run_one_point(
     @param population                  Number of agents; fixed (no joins/quits).
     @param ticks                       Simulated minutes to run; must be < collapse_duration.
     @param seed                        PRNG seed for reproducibility.
-    @param chain_key_enabled           If False, uniques follow normal bleed; no crossings.
+    @param chain_key_enabled           If False, rares follow normal bleed; no crossings.
     @param chain_key_mode              "destroy" or "transfer" (07-items-economy.md §2).
     @param chain_key_crossings_required Number of tears an agent must cross to complete
                                        their chain-key progression (12-tears.md §3a).
@@ -505,8 +508,9 @@ def monotonicity_verdict(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     Only considers rows where median_ttc is not None (i.e. at least one agent
     completed within the run window). Populations with zero completions are
-    reported in median_ttc_by_population as None and treated as evidence that
-    TTC has grown beyond the measurement window (consistent with increasing TTC).
+    reported in median_ttc_by_population as None. That says only that no completion
+    was seen in the window; it is no evidence for or against a trend. With the rare
+    key, none is possible at P = 2, because the rare cap int(k_r * P) is 0.
 
     @param rows  Output of run_inv14_ttc_sweep.
     @return      Dict with "monotonic" bool, "direction" str
@@ -577,7 +581,7 @@ def _write_inv14_report(
         "T-0132 swept E-4 constants.",
         "**Chain-key:** `chain_key_enabled=True`, "
         f"`mode={CHAIN_KEY_MODE}`, `crossings_required={CHAIN_KEY_CROSSINGS_REQUIRED}`, "
-        f"`unique_count={UNIQUE_COUNT}`.",
+        f"key = rare item (DL-13); exit-condition `unique_count={UNIQUE_COUNT}`.",
         "",
         "---",
         "",
@@ -608,8 +612,8 @@ def _write_inv14_report(
         "",
         f"**Monotonicity verdict:** {mono['verdict']}",
         "",
-        "> *Populations where `fraction_completed ≈ 0%` indicate that TTC exceeds the "
-        f"{TICKS_PER_RUN}-tick measurement window, consistent with TTC → ∞ as P grows.*",
+        "> *For populations with `fraction_completed` 0%, no completion was seen in the "
+        f"{TICKS_PER_RUN}-tick measurement window.*",
         "",
         "---",
         "",
@@ -642,7 +646,7 @@ def _write_inv14_report(
         "- `inv14_chain_key_sweep.json` / `.csv` — chain crossings + rooms sweep",
         "- `inv14_p_invariance.json` — P-invariance verdict for rooms-per-run",
     ]
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:  # pragma: no cover

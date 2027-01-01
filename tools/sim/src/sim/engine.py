@@ -424,7 +424,7 @@ class SimEngine:
 
                 if (
                     cfg.chain_key_enabled
-                    and item.rarity == Rarity.UNIQUE
+                    and item.rarity == Rarity.RARE
                     and agent.chain_progress < cfg.chain_key_crossings_required
                 ):
                     self._consume_chain_key(agent, item, world_items)
@@ -449,12 +449,13 @@ class SimEngine:
     def _consume_chain_key(
         self, agent: Agent, item: ItemInstance, world_items: list[ItemInstance]
     ) -> None:
-        """Spend a held unique to cross a chain tear (12 §3a, 07 §2 — Q4).
+        """Spend a held rare to cross a chain tear (12 §3a, 07 §2 — Q4, DL-13).
 
-        "destroy": the instance is permanently removed — literally the
-        "pool that never respawns." "transfer": it is sent onward
-        immediately, same as the door-key semantics in 12 §3a — it stays
-        in circulation rather than being destroyed.
+        The key is rare-tier; uniques are never spent. "transfer" (the
+        default): the instance is sent onward immediately, same as the
+        door-key semantics in 12 §3a — it stays in circulation. "destroy"
+        (kept for comparison): the instance is removed, which frees its
+        place under the rare cap for a new spawn.
         """
         cfg = self.cfg
         agent.chain_progress += 1
