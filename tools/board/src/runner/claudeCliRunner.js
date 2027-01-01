@@ -187,8 +187,21 @@ export class ClaudeCliRunner extends AgentRunner {
     this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
     this.logger = logger;
     this.groupGraceMs = groupGraceMs;
-    this.stopScope = stopScope;
-    this.scopeActive = scopeActive;
+    // A call that throws counts as a failed one, so no cleanup and no stop is cut short by it.
+    this.stopScope = async (...args) => {
+      try {
+        return await stopScope(...args);
+      } catch (error) {
+        return { state: "failed", error };
+      }
+    };
+    this.scopeActive = async (...args) => {
+      try {
+        return await scopeActive(...args);
+      } catch {
+        return null;
+      }
+    };
     this.activeChildren = new Set();
     // child -> its target { runId, pgid, unit, gone }: the one place that remembers "this run's
     // processes are gone". kill(), _endGroup() and _haltAtLimit() all read and set `gone`.
@@ -199,9 +212,11 @@ export class ClaudeCliRunner extends AgentRunner {
     this.endingTargets = new Map();
     // Pending waits of _endGroup and SIGKILL timers of kill(): stopAll() cancels them at its limit.
     this.sleepers = new Set();
-    this.escalationTimers = new Set();
-    // Set when stopAll() hit its time limit: nothing checks or signals after that.
+    this.escalationTimers = new Map(); // timer -> the target it is for
+    // How stopAll() ended: `halted` at its time limit, `finished` with nothing left or all ended in
+    // time. Everything that waits or signals asks `stopped`, which is either of the two.
     this.halted = false;
+    this.finished = false;
     // The stopAll() under way, if any: a second call joins it.
     this.stopping = null;
     this.closing = false;
@@ -396,6 +411,7 @@ export class ClaudeCliRunner extends AgentRunner {
       unit: invocation.scopeUnit ?? null,
       child: child && typeof child === "object" ? child : null,
       gone: false,
+      killed: false, // a SIGKILL has reached its scope
       logged: false
     };
     if (target.pgid !== null) {
@@ -415,7 +431,7 @@ export class ClaudeCliRunner extends AgentRunner {
       this.activeChildren.add(child);
       child.once("exit", () => {
         this.activeChildren.delete(child);
-        if (this.halted || target.gone) return;
+        if (this.stopped || target.gone) return;
         // The leader just exited. In a scope, whatever is left in it is ours: end it. Without a
         // scope, while members of its group live the number cannot have been reused, so a live
         // group here is ours.
@@ -504,11 +520,14 @@ export class ClaudeCliRunner extends AgentRunner {
    * still exists, then SIGKILL; the entry is dropped once the group is gone. Started once per group.
    */
   _endGroup(target) {
-    if (this.halted || target.gone) return Promise.resolve();
+    if (this.stopped || target.gone) return Promise.resolve();
     const key = target.unit ?? target.pgid;
     if (this.endingGroups.has(key)) return this.endingGroups.get(key);
+    // Every step first asks the shared mark: once anything saw the run gone, nothing signals it.
+    const over = () => this.stopped || target.gone;
+    // No new wait once it is over: an answer that comes after the halt must not start a timer.
     const sleep = (ms) =>
-      new Promise((resolve) => {
+      over() ? Promise.resolve() : new Promise((resolve) => {
         const entry = {
           timer: setTimeout(() => {
             this.sleepers.delete(entry);
@@ -519,8 +538,6 @@ export class ClaudeCliRunner extends AgentRunner {
         if (typeof entry.timer.unref === "function") entry.timer.unref();
         this.sleepers.add(entry);
       });
-    // Every step first asks the shared mark: once anything saw the run gone, nothing signals it.
-    const over = () => this.halted || target.gone;
     // A scope is looked at every 250 ms (each look is a systemctl call), a group every 50 ms.
     const step = target.unit ? 250 : 50;
     const stillThere = async () => {
@@ -602,7 +619,7 @@ export class ClaudeCliRunner extends AgentRunner {
   _signalGroup(target, signal) {
     if (target.gone) return "gone";
     // After the limit nothing signals. A child that never started has no group.
-    if (this.halted || !isGroupNumber(target.pgid)) return "failed";
+    if (this.stopped || !isGroupNumber(target.pgid)) return "failed";
     try {
       process.kill(-target.pgid, signal);
       return "sent";
@@ -630,11 +647,12 @@ export class ClaudeCliRunner extends AgentRunner {
     // A "not loaded" answer means "gone" only if the question was asked after the leader ended
     // (the leader is a member of its own scope). Asked earlier, the scope may just not exist yet.
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (this.halted) return "failed"; // after the stopAll() limit nothing starts a new call
+      if (this.stopped) return "failed"; // after the end of stopAll() nothing starts a new call
       const askedWhileAlive = leaderAlive();
       const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
+      if (res.state === "sent" && signal === "SIGKILL") target.killed = true;
       if (target.gone) return "gone";
-      if (this.halted) return res.state === "sent" ? "sent" : "failed";
+      if (this.stopped) return res.state === "sent" ? "sent" : "failed";
       if (res.state === "sent") return "sent";
       if (res.state === "gone") {
         if (!askedWhileAlive) {
@@ -643,13 +661,13 @@ export class ClaudeCliRunner extends AgentRunner {
         }
         if (!leaderAlive()) continue; // the leader ended meanwhile: the answer says nothing, ask again
         // The live leader's own group is surely ours; the escalation goes on.
-        if (!this.halted && target.pgid !== null) this._signalGroup(target, signal);
+        if (!this.stopped && target.pgid !== null) this._signalGroup(target, signal);
         return "sent";
       }
       this._logSignalFailure(target, signal, res.error);
       // The call can have lasted seconds: look again now. Only a leader that is still alive after
       // the call proves the number is ours; a reaped one (or a halted runner) never gets it.
-      if (leaderAlive() && !this.halted && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
+      if (leaderAlive() && !this.stopped && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
       return "failed";
     }
     return "failed";
@@ -674,9 +692,12 @@ export class ClaudeCliRunner extends AgentRunner {
   }
 
   async _stopAllOnce({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
-    if (this.halted) return; // the limit was hit before: nothing signals any more
+    if (this.stopped) return; // an earlier stop has ended: nothing signals any more
     const children = [...this.activeChildren];
-    if (children.length === 0 && this.endingGroups.size === 0) return;
+    if (children.length === 0 && this.endingGroups.size === 0) {
+      this._finish(); // a kill() from before the stop may still have its escalation ahead
+      return;
+    }
     // A child that failed to start emits 'error' and 'close' but never 'exit': either ends the wait.
     const exits = children.map(
       (child) =>
@@ -708,7 +729,19 @@ export class ClaudeCliRunner extends AgentRunner {
     clearTimeout(timer);
     // In the same step as the limit: nothing may run between the last signal and the halt.
     if (limitHit) this._haltAtLimit(children);
-    else this._cancelTimers(); // all ended in time: no escalation of kill() may follow
+    else this._finish(); // all ended in time: no escalation of kill() may follow
+  }
+
+  /** True once a stop has ended, in whatever way: nothing starts a wait or a signal any more. */
+  get stopped() {
+    return this.halted || this.finished;
+  }
+
+  /** The end of a stop before its limit. An older scope call may still answer; nothing follows it. */
+  _finish() {
+    for (const target of this._owedScopeKill()) this._lastScopeKill(target);
+    this.finished = true;
+    this._cancelTimers();
   }
 
   /**
@@ -719,7 +752,7 @@ export class ClaudeCliRunner extends AgentRunner {
   _haltAtLimit(children) {
     if (this.halted) return;
     // Own groups: a leader that has not exited yet, or an entry of endingGroups that was never dropped.
-    const targets = new Set(this.endingTargets.values());
+    const targets = new Set([...this.endingTargets.values(), ...this._owedScopeKill()]);
     for (const child of children) {
       const target = this.targets.get(child);
       if (!target) continue;
@@ -729,12 +762,7 @@ export class ClaudeCliRunner extends AgentRunner {
     for (const target of targets) {
       if (target.gone) continue;
       if (target.unit) {
-        // Not awaited: the call has its own time limit, and nothing waits on it after the halt.
-        void Promise.resolve(this.stopScope({ unit: target.unit }, { signal: "SIGKILL", env: this.hostEnv }))
-          .then((res) => {
-            if (res && res.state === "failed") this._logSignalFailure(target, "SIGKILL", res.error, { force: true });
-          })
-          .catch(() => {});
+        this._lastScopeKill(target);
         // A live leader's own group is surely ours, also while its scope does not exist yet.
         const leader = target.child;
         if (leader && leader.exitCode == null && leader.signalCode == null && target.pgid !== null) {
@@ -751,6 +779,23 @@ export class ClaudeCliRunner extends AgentRunner {
     this.endingTargets.clear();
   }
 
+  /**
+   * Runs with an escalation still ahead whose scope no SIGKILL has reached yet, for example because
+   * the call of the cleanup failed. The end of a stop cancels the timer, so it sends the signal.
+   */
+  _owedScopeKill() {
+    return new Set([...this.escalationTimers.values()].filter((t) => t.unit && !t.gone && !t.killed));
+  }
+
+  /** The last SIGKILL to a scope when a stop ends. Not awaited: the call has its own time limit. */
+  _lastScopeKill(target) {
+    void Promise.resolve(this.stopScope({ unit: target.unit }, { signal: "SIGKILL", env: this.hostEnv }))
+      .then((res) => {
+        if (res && res.state === "failed") this._logSignalFailure(target, "SIGKILL", res.error, { force: true });
+      })
+      .catch(() => {});
+  }
+
   /** Cancels every pending wait of _endGroup() and every SIGKILL timer of kill(). */
   _cancelTimers() {
     for (const entry of this.sleepers) {
@@ -758,7 +803,7 @@ export class ClaudeCliRunner extends AgentRunner {
       entry.resolve();
     }
     this.sleepers.clear();
-    for (const t of this.escalationTimers) clearTimeout(t);
+    for (const t of this.escalationTimers.keys()) clearTimeout(t);
     this.escalationTimers.clear();
   }
 
@@ -781,7 +826,7 @@ export class ClaudeCliRunner extends AgentRunner {
     if (!child || typeof child.kill !== "function") {
       return;
     }
-    if (this.halted) return; // after the stopAll() limit nothing starts a new signal
+    if (this.stopped) return; // after the end of stopAll() nothing starts a new signal
 
     const pid = isGroupNumber(child.pid) ? child.pid : null;
     // The run's shared mark: once any part of the runner saw it gone, no signal goes to it.
@@ -828,12 +873,12 @@ export class ClaudeCliRunner extends AgentRunner {
     // Not cancelled when the leader exits: `claude` may exit on SIGTERM while a grandchild that
     // ignores it lives on, and in its own scope nothing else would end it. A group that no longer
     // exists is no error (sendSignal swallows ESRCH).
-    if (this.halted) return;
+    if (this.stopped || target.gone) return;
     const escalationTimer = setTimeoutFn(() => {
       this.escalationTimers.delete(escalationTimer);
-      if (!this.halted) sendSignal("SIGKILL");
+      if (!this.stopped) sendSignal("SIGKILL");
     }, escalationMs);
-    this.escalationTimers.add(escalationTimer);
+    this.escalationTimers.set(escalationTimer, target);
     if (typeof escalationTimer.unref === "function") {
       escalationTimer.unref();
     }
