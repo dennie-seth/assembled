@@ -45,13 +45,14 @@ async function makeRepos() {
   const pusher = path.join(root, "pusher");
   await fs.mkdir(worktreesDir, { recursive: true });
   sh(root, "init", "-q", "--bare", "-b", "develop", origin);
-  sh(root, "clone", "-q", origin, pusher);
+  // No line-ending conversion, whatever the machine's git is set to: the tests compare whole files.
+  sh(root, "clone", "-q", "-c", "core.autocrlf=false", origin, pusher);
   configure(pusher);
   sh(pusher, "checkout", "-q", "-b", "develop");
   await commitFile(pusher, "README.md", "base\n");
   await commitFile(pusher, LEDGER, '{"cards":[]}\n');
   sh(pusher, "push", "-q", "origin", "develop");
-  sh(root, "clone", "-q", origin, worktreeDir);
+  sh(root, "clone", "-q", "-c", "core.autocrlf=false", origin, worktreeDir);
   configure(worktreeDir);
   sh(worktreeDir, "checkout", "-q", "-b", `feature/${TASK_ID}`);
   const developOnOrigin = async (rel, content) => {
@@ -998,7 +999,10 @@ describe("T-0534: a real conflict from the review to the push, and the ledger on
     const { seen, store, pushedHeads, runner } = await conflictRun({ resolve: true });
 
     expect(runner.calls.map((c) => c.phase)).toEqual(["implementer", "reviewer", "merge-conflict"]);
-    // Before the review: the conflicting merge was undone.
+    // Before the review: develop was really merged, conflicted, and the merge was undone.
+    const earlyMerge = logEvents.filter((e) => /merge before review/.test(e.message ?? ""));
+    expect(earlyMerge).toHaveLength(1);
+    expect(earlyMerge[0].message).toMatch(/origin\/develop conflicts in shared\.txt; merge aborted/);
     expect(seen.reviewerHead).toBe(seen.implementerHead);
     expect(seen.reviewerStatus).toBe("");
     expect(seen.reviewerMerging).toBe(false);
@@ -1015,8 +1019,14 @@ describe("T-0534: a real conflict from the review to the push, and the ledger on
     expect(isAncestor(repos.worktreeDir, seen.developCommit, pushedHead)).toBe(true);
     expect(isAncestor(repos.worktreeDir, seen.implementerHead, pushedHead)).toBe(true);
     expect(sh(repos.worktreeDir, "show", `${pushedHead}:shared.txt`)).toBe("resolved by the stand-in");
-    // git grep exits 1 when nothing matches: no file of the pushed head holds a conflict marker.
-    expect(() => sh(repos.worktreeDir, "grep", "-l", "-E", "^(<<<<<<< |>>>>>>> )", pushedHead)).toThrow();
+    // git grep exits 1 when nothing matches, and with more than 1 when it fails.
+    let grepExit = 0;
+    try {
+      sh(repos.worktreeDir, "grep", "-l", "-E", "^(<<<<<<< |>>>>>>> )", pushedHead);
+    } catch (err) {
+      grepExit = err.status;
+    }
+    expect(grepExit).toBe(1);
     expect(hasMergeHead(repos.worktreeDir)).toBe(false);
     expect(sh(repos.worktreeDir, "status", "--porcelain")).toBe("");
 
