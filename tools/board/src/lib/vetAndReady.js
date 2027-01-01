@@ -311,17 +311,27 @@ export function classifyCommitForCard(commit, id) {
   const subjectHit = idRe.test(subject);
   if (isRevert && (subjectHit || idRe.test(body))) return "revert";
   if (subjectHit) return "own";
-  // The verb stands directly before the id (only "card" and/or "#" between) and is not negated.
-  const closing = new RegExp(`\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\s+(?:card\\s+)?#?${idRe.source}`, "gi");
-  const negated = /(?:\bnot|\bnever|n't)\s+(?:yet\s+)?$/i;
+  // T-0512: the verb is followed by a list of ids (", " / " and " / " & " between, only "card(s)"
+  // and "#" decoration) and is not negated. The list ends at the first other word or line break.
   const own = body.split(/\r?\n/).some((line) => {
-    for (const m of line.matchAll(closing)) {
-      if (!negated.test(line.slice(0, m.index))) return true;
+    for (const m of line.matchAll(CLOSING_LIST_RE)) {
+      if (NEGATED_RE.test(line.slice(0, m.index))) continue;
+      const listed = m[1].match(/[A-Za-z]+-\d+/g) ?? [];
+      if (listed.some((listedId) => listedId.toUpperCase() === id.toUpperCase())) return true;
     }
     return false;
   });
   return own ? "own" : "mention";
 }
+
+const CLOSING_ITEM = "(?:cards?\\s+)?#?[A-Za-z]+-\\d+";
+const CLOSING_SEP = "(?:\\s*,\\s*(?:and\\s+|&\\s*)?|\\s+and\\s+|\\s*&\\s*)";
+const CLOSING_LIST_RE = new RegExp(
+  `\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\s+(${CLOSING_ITEM}(?:${CLOSING_SEP}${CLOSING_ITEM})*)(?![\\w-])`,
+  "gi"
+);
+/** A negation right before the verb, with only softeners ("yet", "fully", ...) between. */
+const NEGATED_RE = /(?:\bnot|\bnever|\bcannot|n't)\s+(?:(?:yet|fully|really|actually|currently)\s+)*$/i;
 
 /** Every name the card's text puts in backticks (gitBranchState matches it against origin's whole branch list), plus the card's own `feature/<id>`. */
 export function extractNamedBranches(body, id) {

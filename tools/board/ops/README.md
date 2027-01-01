@@ -228,7 +228,13 @@ The vetting rules:
      or completes that card. In a body the verb stands directly before the
      number, with only "card" or "#" between, and is not negated: "Closes
      T-0480", "Closes card T-0480" count; "Implements T-0481 and references
-     T-0480" and "Does not implement T-0480" do not count for T-0480. A plan document or ledger update that only names
+     T-0480" and "Does not implement T-0480" do not count for T-0480. Two
+     more rules (T-0512): **a list counts for each number** ("Closes T-0480,
+     T-0481" and "Closes T-0480 and T-0481" are the work of both cards; the
+     list ends at the first other word or at the line break), and **a negated
+     verb counts for none** ("Cannot implement T-0480", "Does not fully
+     implement T-0480"; the negation reaches only its own clause, so "T-0481
+     is not done, closes T-0480" still counts for T-0480). A plan document or ledger update that only names
      the number in its body is ignored. `T-0480` never matches `T-04801`; a
      subject naming several cards counts for each. A revert commit naming the
      card is not merged work, and the card is skipped as uncertain, even when

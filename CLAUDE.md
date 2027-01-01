@@ -68,6 +68,8 @@ Full plan: [docs/PLAN.md](docs/PLAN.md). Branching: [docs/branching.md](docs/bra
 ## Conventions
 
 - **TDD, non-negotiable.** Test file committed before implementation. Red -> green -> refactor.
+  The one exception, for a test that a review found missing, is in
+  [conduct.md](.claude/rules/conduct.md).
 - **DRY/SOLID.** One reason to change per module. Depend on interfaces, not impls.
 - **Branching:** git-flow (`main`/`develop`/`feature/*`/`release/*`/`hotfix/*`)
   plus a dedicated `art/*` line for assets, strictly additive. See
