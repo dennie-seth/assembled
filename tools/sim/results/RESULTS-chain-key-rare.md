@@ -10,8 +10,10 @@ agent that added this file did not run the simulator.
 | Tier of the key | unique | rare |
 
 Both with Python 3.12.3 and the same script, `tools/sim/scripts/chain_key_measure.py`
-(SHA-256 `7a7b43e6659156ba8869900f803b3d4420474b543c9ba511e4b1a0323453a96f`). It names the mode in every
-run, so the new default (`transfer`, DL-13) has no influence on the numbers. From `tools/sim`:
+(SHA-256 `6dae8fd426043cd887d117a40e129224bab42e7716fb292cda8b8af3ae983023`). During the measured
+runs its SHA-256 was `7a7b43e6659156ba8869900f803b3d4420474b543c9ba511e4b1a0323453a96f`; since then only the
+comment at its top has changed. `q4` and `sweep` name the mode in every run, and `keyoff` switches the key
+off, so the new default (`transfer`, DL-13) has no influence on the numbers. From `tools/sim`:
 
 ```
 PYTHONPATH=src python3 scripts/chain_key_measure.py keyoff keyoff.json
@@ -31,7 +33,8 @@ repository then.
 - **Very small worlds lose the key.** At P = 2 there is no room for a rare item (`int(0.2 * 2)` is 0), so
   nobody crosses. At P = 20 fewer players cross than before with `transfer`.
 - **`destroy` keeps the pool of rares almost always empty** in the long run of Q4, while `transfer` does not.
-- **With the key off, nothing changed.** All three stored runs are the same, down to the next random number.
+- **With the key off, each of the three stored runs gave the same totals and the same next random number**
+  before and after the change.
 
 ## The rule behind the numbers
 

@@ -1,12 +1,13 @@
 """T-0519: measures the chain key by hand, for the version of tools/sim that is on PYTHONPATH.
 
 Usage, from tools/sim:
-  PYTHONPATH=src python3 chain_key_measure.py keyoff OUT.json
-  PYTHONPATH=src python3 chain_key_measure.py q4     OUT.json
-  PYTHONPATH=src python3 chain_key_measure.py sweep  OUT.json [workers]
+  PYTHONPATH=src python3 scripts/chain_key_measure.py keyoff OUT.json
+  PYTHONPATH=src python3 scripts/chain_key_measure.py q4     OUT.json
+  PYTHONPATH=src python3 scripts/chain_key_measure.py sweep  OUT.json [workers]
 
-It only uses functions that exist before and after the change, and gives the mode explicitly,
-so the default of chain_key_mode has no influence on the numbers.
+It only uses functions that exist before and after the change. q4 and sweep give the mode
+explicitly, and keyoff switches the key off, so the default of chain_key_mode has no influence
+on the numbers.
 """
 import json
 import sys
