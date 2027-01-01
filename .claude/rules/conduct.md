@@ -11,7 +11,24 @@ files add to this, they never relax it.
 
 - **TDD, test-first.** The test file is committed before the implementation
   it tests. Red -> green -> refactor. A test written after the code it's
-  testing proves nothing and does not satisfy this rule.
+  testing proves nothing and does not satisfy this rule, with one exception.
+  **A test that a review found missing** may be committed after the code,
+  but only if a commit message on the branch says all of this:
+  - which test it is, that it came after the code, and which review asked
+    for it (a FAIL verdict on the card, or a review of the pull request);
+  - that the test passes with the code and failed without it for the expected
+    reason: on which version it was run (an earlier commit without that code,
+    or a scratch copy with it taken out), and which assertion failed. An
+    unrelated failure or a missing file or import does not count.
+
+  The exception is only for missing coverage of code that was already
+  committed when the review looked at it. Never leave a known test for the
+  review to ask for. A test for a code change that the review asks for still
+  comes before that change. A late test that passes without the code does not
+  meet the exception. History is not rewritten to hide the order. Short
+  versions of the TDD rule in other files mean this rule. (Decided by Dennie
+  on 31 December 2026, for every card from then on; the first two cases are
+  PR 517 and T-0514.)
 - **No free-text UGC, ever.** Zero fields a player can populate with
   arbitrary text. Every note is `template_id` + slot FKs, enforced at the
   database schema so arbitrary text is unrepresentable, not just filtered.
