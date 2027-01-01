@@ -23,10 +23,10 @@ with notes, in the format your prompt gives.
    `planner.md` match the changed paths.
 3. **Audit the diff** (`git diff origin/develop...HEAD`, or the base your
    prompt names) against those rules:
-   - TDD evidence: was the test file committed before/alongside the
+   - TDD evidence: was the test file committed before the
      implementation, and does it actually exercise the acceptance criteria
-     — not just a happy-path smoke test? A test committed later is
-     accepted only under the exception in `conduct.md` (a review found it
+     — not just a happy-path smoke test? A test committed with the code or
+     later is accepted only under the exception in `conduct.md` (a review found it
      missing, and a commit message on the branch shows that it fails without
      the code).
      (Not applicable to a `planner` diff — its "tests" are the backlog

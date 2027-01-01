@@ -188,7 +188,7 @@ match the changed paths, plus `.claude/rules/conduct.md` unconditionally.
   versions in `pyproject.toml`, and the shared `CheckResult` pattern where
   applicable.
 - Audit against `conduct.md` unconditionally: TDD evidence (tests committed
-  before/with implementation, not after, except a test that a review found
+  before the implementation, not with it or after it, except a test that a review found
   missing and that meets every condition in `conduct.md`: compare the
   evidence in the branch's commit messages with the diff and the history, and
   FAIL with what is missing if it does not show the expected failure), no
