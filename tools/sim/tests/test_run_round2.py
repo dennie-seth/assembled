@@ -7,6 +7,7 @@ docs/design/12-tears.md §3a.
 from __future__ import annotations
 
 from sim.run_round2 import (
+    _chainkey_config,
     gini,
     run_chain_key_sweep,
     run_dm5_sweep,
@@ -123,22 +124,59 @@ class TestChainKeySweep:
         assert {row["mode"] for row in result["summary"]} == {"destroy", "transfer"}
         assert all(row["mode"] in ("destroy", "transfer") for row in result["series"])
 
-    def test_destroy_mode_never_exceeds_initial_unique_count(self):
+    def test_series_and_summary_count_the_keys_tier_not_uniques(self):
         result = run_chain_key_sweep(modes=["destroy"], ticks=600, sample_every=60, seed=1)
         for row in result["series"]:
-            assert row["unique_count"] <= 5
+            assert "rare_count" in row
+        for row in result["summary"]:
+            assert "rare_count_initial" in row
+            assert "rare_count_final" in row
+        keys = {k for r in result["series"] + result["summary"] for k in r}
+        assert not any("unique" in k for k in keys)
 
-    def test_transfer_mode_keeps_pool_at_initial_size(self):
-        result = run_chain_key_sweep(modes=["transfer"], ticks=600, sample_every=60, seed=1)
-        summary = result["summary"][0]
-        assert summary["unique_count_final"] == summary["unique_count_initial"]
-        assert summary["exhausted_at_tick"] is None
+    def test_destroy_mode_never_exceeds_the_rare_cap(self):
+        # Rares are not a fixed pool: the ceiling is the cap, int(k_r * P), set by
+        # the population. Bound by the largest population seen in the series.
+        cfg = _chainkey_config("destroy")
+        result = run_chain_key_sweep(modes=["destroy"], ticks=600, sample_every=60, seed=1)
+        peak_population = max(row["population"] for row in result["series"])
+        for row in result["series"]:
+            assert row["rare_count"] <= int(cfg.k_r * peak_population)
 
-    def test_destroy_mode_can_drain_the_pool_under_sustained_demand(self):
+    def test_transfer_mode_yields_more_crossings_than_destroy(self):
+        # measured over 600 ticks, seed 1: 61 against 1
+        result = run_chain_key_sweep(
+            modes=["destroy", "transfer"], ticks=600, sample_every=60, seed=1
+        )
+        crossings = {
+            r["mode"]: r["total_chain_crossings_completed"] for r in result["summary"]
+        }
+        assert crossings["transfer"] > crossings["destroy"]
+
+    def test_destroy_mode_pool_counts_as_exhausted_only_after_a_rare_was_seen(self):
+        # The run begins without rares, so an empty first sample is not "exhausted":
+        # exhaustion is the first empty sample after a sample that had a rare
+        # (measured: first rare at 1,440, empty at 1,470).
         result = run_chain_key_sweep(modes=["destroy"], ticks=3000, sample_every=30, seed=1)
         summary = result["summary"][0]
-        assert summary["unique_count_final"] == 0
-        assert summary["exhausted_at_tick"] is not None
+        expected = None
+        seen = False
+        for row in result["series"]:
+            if row["rare_count"] > 0:
+                seen = True
+            elif seen:
+                expected = row["tick"]
+                break
+        assert expected is not None
+        assert summary["exhausted_at_tick"] == expected
+
+    def test_exhausted_at_tick_is_none_when_no_rare_is_ever_sampled(self):
+        result = run_chain_key_sweep(modes=["destroy"], ticks=600, sample_every=60, seed=1)
+        assert all(row["rare_count"] == 0 for row in result["series"])
+        summary = result["summary"][0]
+        assert summary["exhausted_at_tick"] is None
+        # the share of samples at zero still counts all samples
+        assert summary["fraction_of_run_at_zero"] == 1.0
 
     def test_deterministic_for_fixed_seed(self):
         r1 = run_chain_key_sweep(modes=["destroy"], ticks=500, sample_every=60, seed=9)

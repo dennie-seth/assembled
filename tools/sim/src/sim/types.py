@@ -79,7 +79,7 @@ class Agent:
     is_hoarder: bool = False      # never voluntarily transfers (hoarder cohort sweep)
     items_received: int = 0       # run-scoped pickups; reset on collapse, used by INV-9
     ticks_active: int = 0         # run-scoped active ticks; reset on collapse (INV-9)
-    chain_progress: int = 0       # uniques consumed to cross chain tears (12 §3a)
+    chain_progress: int = 0       # rare keys spent to cross chain tears (12 §3a, DL-13)
     vocabulary: set[int] = field(default_factory=set)  # identity-level: type_ids ever held
     is_complete: bool = False       # True once exit condition achieved (01-vision.md §5)
     completed_at: int | None = None  # sim tick of first completion; identity-level

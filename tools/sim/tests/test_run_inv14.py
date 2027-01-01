@@ -7,12 +7,16 @@ T-0156: Fold chain-key consumption into this sweep; report chain crossings per
 The core question (docs/HANDOFF.md §13.1-13.4):
   - unique_count is a fixed absolute count (~5); it does NOT scale with P.
   - At P=50: ~10% of players can hold one; at P=10^5: ~0.005%.
-  - Does per-player chain-crossing rate fall as P grows? (expected: yes)
+  - Does per-player chain-crossing rate fall as P grows? (expected: no. The key is
+    a rare item (DL-13), and the room for rares grows with P, so crossings do not
+    fall; see results/RESULTS-chain-key-rare.md)
   - Is rooms-per-run (items received per universe) P-invariant? (expected: yes,
     because common+rare supply scales with k_c*P / k_r*P).
 """
 
 from __future__ import annotations
+
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +26,7 @@ from sim.run_inv14 import (
     _iqr_stats,
     _run_one_point,
     _run_one_point_ttc,
+    _write_inv14_report,
     monotonicity_verdict,
     p_invariance_verdict,
     run_chain_key_population_sweep,
@@ -116,26 +121,48 @@ class TestRunOnePoint:
         )
         assert all(c == 0 for c in result["chain_crossings"])
 
-    def test_unique_consumed_reduces_pool(self):
-        """In destroy mode, crossings should consume uniques from the world pool.
-        After enough crossings in a small population, the pool may be depleted.
-        This is a qualitative test: just confirm the field is there and makes sense."""
-        result = _run_one_point(
-            population=3,
-            ticks=300,
-            seed=1,
+    def test_default_chain_key_mode_is_transfer(self):
+        """DL-13: the chain-tear key means `transfer`, not `destroy`."""
+        import inspect
+
+        from sim import run_inv14
+
+        assert run_inv14.CHAIN_KEY_MODE == "transfer"
+        for fn in (
+            run_inv14._run_one_point,
+            run_inv14._run_one_point_ttc,
+            run_inv14.run_chain_key_population_sweep,
+            run_inv14.run_inv14_ttc_sweep,
+        ):
+            assert inspect.signature(fn).parameters["chain_key_mode"].default == "transfer"
+
+    def test_rare_consumed_frees_cap_slots_so_crossings_exceed_the_cap(self):
+        """In destroy mode a spent rare frees its place under the rare cap, so more
+        crossings happen than the cap alone could ever hold -- and the cap is never
+        exceeded. Fixed P=20 -> at most int(0.2 * 20) = 4 rares at any tick."""
+        from sim.config import SimConfig
+        from sim.engine import SimEngine
+        from sim.types import Rarity
+
+        cfg = SimConfig(
+            initial_population=20,
+            join_rate=0.0,
+            quit_rate=0.0,
+            num_anchors=200,
+            unique_count=2,
             chain_key_enabled=True,
             chain_key_mode="destroy",
-            unique_count=2,
             chain_key_crossings_required=2,
         )
-        # Total crossings cannot exceed unique_count * (chain_key_crossings_required)
-        # because each crossing requires a unique, and destroy removes them permanently.
-        # However, transfer mode recirculates so this bound doesn't hold for transfer.
-        total_crossings = sum(result["chain_crossings"])
-        # In destroy mode, each crossing removes one unique permanently.
-        # We started with unique_count=2 uniques, so at most 2 crossings total.
-        assert total_crossings <= 2
+        engine = SimEngine(cfg, seed=1)
+        cap = int(cfg.k_r * 20)
+        assert cap == 4
+        for _ in range(300):
+            engine.tick()
+            rares = sum(1 for it in engine.state.items.values() if it.rarity == Rarity.RARE)
+            assert rares <= cap
+        total_crossings = sum(a.chain_progress for a in engine.state.agents.values())
+        assert total_crossings > cap  # measured: 8 (the old unique rule gives 2)
 
 
 # ---------------------------------------------------------------------------
@@ -202,28 +229,25 @@ class TestRunChainKeyPopulationSweep:
         for i in range(len(densities) - 1):
             assert densities[i] > densities[i + 1]
 
-    def test_chain_crossings_fall_as_p_grows(self):
-        """Median chain crossings per player fall as P grows (unique pool is fixed
-        absolute count; at high P each player has a much lower chance of encountering
-        one). Requires enough ticks and seeds to be signal-not-noise.
-
-        docs/HANDOFF.md §13.1: at P=50 ~10% hold a unique; at P=10^5 ~0.005%.
+    def test_chain_crossings_follow_the_rare_supply_not_a_fixed_pool(self):
+        """The key is a rare item and rares scale with P (cap int(k_r * P)), so the
+        median crossings per player are 0 at P=2 (no room for a rare: int(0.2*2)=0),
+        positive at P=20 and not lower at P=200. Expectation for exactly these
+        parameters (measured: 0, 1, 2): P=2, 20, 200, 300 ticks, seed 1, 5 seeds,
+        `transfer`.
         """
         rows = run_chain_key_population_sweep(
-            population_range=[2, 200],
+            population_range=[2, 20, 200],
             ticks_per_run=300,
             seed=1,
             seeds_per_point=5,
-            unique_count=5,
             chain_key_enabled=True,
+            chain_key_mode="transfer",
         )
-        crossings_low_p = rows[0]["chain_crossings_median"]
-        crossings_high_p = rows[1]["chain_crossings_median"]
-        # Low P should have more crossings per player than high P
-        assert crossings_low_p >= crossings_high_p, (
-            f"expected fewer crossings at P=200 than P=2, "
-            f"got {crossings_low_p} vs {crossings_high_p}"
-        )
+        medians = [r["chain_crossings_median"] for r in rows]
+        assert medians[0] == 0
+        assert medians[1] > 0
+        assert medians[2] >= medians[1]
 
     def test_rooms_per_run_non_negative(self):
         rows = run_chain_key_population_sweep(
@@ -414,38 +438,45 @@ class TestRunOnePointTtc:
         assert len(result["completion_ticks"]) == 8
 
     def test_completion_tick_is_positive_or_none(self):
-        result = _run_one_point_ttc(population=5, ticks=100, seed=1)
+        # P=10, 300 ticks, two crossings, seed 1 (measured: 1 player finishes)
+        result = _run_one_point_ttc(population=10, ticks=300, seed=1)
+        assert any(t is not None for t in result["completion_ticks"])
         for t in result["completion_ticks"]:
             assert t is None or t >= 1
 
     def test_no_completion_when_chain_key_disabled(self):
-        """chain_key_enabled=False means chain_progress stays 0 — no completions."""
-        result = _run_one_point_ttc(population=5, ticks=200, seed=1, chain_key_enabled=False)
+        """chain_key_enabled=False means chain_progress stays 0 — no completions.
+        The same parameters (P=10, 300 ticks, seed 1) do complete with the key on,
+        so the disabled run really shows the key's effect."""
+        with_key = _run_one_point_ttc(population=10, ticks=300, seed=1, chain_key_enabled=True)
+        assert any(t is not None for t in with_key["completion_ticks"])
+        result = _run_one_point_ttc(population=10, ticks=300, seed=1, chain_key_enabled=False)
         assert all(t is None for t in result["completion_ticks"])
 
     def test_some_complete_small_pop_long_run(self):
-        """P=2, unique_count=5, crossings_required=1, 300 ticks: expect at least one
-        completion (unique pool >> crossings required, run long enough)."""
+        """P=10, crossings_required=1, 300 ticks, seed 1: expect completions
+        (measured: 6 players finish). P=2 has no room for a rare, so it cannot be used."""
         result = _run_one_point_ttc(
-            population=2,
+            population=10,
             ticks=300,
             seed=1,
             chain_key_crossings_required=1,
-            unique_count=5,
         )
         completions = [t for t in result["completion_ticks"] if t is not None]
-        assert len(completions) > 0, "expected ≥1 completion: P=2, unique_count=5, 300 ticks"
+        assert len(completions) > 0, "expected ≥1 completion: P=10, 1 crossing, 300 ticks"
 
     def test_deterministic_for_fixed_seed(self):
-        kwargs = dict(population=5, ticks=100, seed=7)
+        kwargs = dict(population=10, ticks=300, seed=7)  # measured: 2 finish
         r1 = _run_one_point_ttc(**kwargs)
         r2 = _run_one_point_ttc(**kwargs)
+        assert any(t is not None for t in r1["completion_ticks"])
         assert r1["completion_ticks"] == r2["completion_ticks"]
 
     def test_completion_tick_bounded_by_ticks(self):
         """No completion tick should exceed the run length."""
-        ticks = 80
-        result = _run_one_point_ttc(population=5, ticks=ticks, seed=2)
+        ticks = 300
+        result = _run_one_point_ttc(population=10, ticks=ticks, seed=2)  # measured: 7 finish
+        assert any(t is not None for t in result["completion_ticks"])
         for t in result["completion_ticks"]:
             assert t is None or t <= ticks
 
@@ -489,13 +520,15 @@ class TestRunInv14TtcSweep:
             assert field in row, f"missing field: {field}"
 
     def test_fraction_completed_in_range(self):
+        # P=20, 200 ticks, seed 3, 2 seeds: the share lies strictly between 0 and 1
+        # (measured: 25%).
         rows = run_inv14_ttc_sweep(
-            population_range=[5],
-            ticks_per_run=60,
-            seed=1,
+            population_range=[20],
+            ticks_per_run=200,
+            seed=3,
             seeds_per_point=2,
         )
-        assert 0.0 <= rows[0]["fraction_completed"] <= 1.0
+        assert 0.0 < rows[0]["fraction_completed"] < 1.0
 
     def test_population_recorded_correctly(self):
         rows = run_inv14_ttc_sweep(
@@ -508,33 +541,35 @@ class TestRunInv14TtcSweep:
         assert rows[1]["population"] == 15
 
     def test_deterministic_for_fixed_seed(self):
+        # P=20 and 40, 200 ticks, seed 3, 2 seeds (measured: 25% and 34% finish)
         kwargs = dict(
-            population_range=[5, 20],
-            ticks_per_run=60,
+            population_range=[20, 40],
+            ticks_per_run=200,
             seed=3,
             seeds_per_point=2,
         )
         rows1 = run_inv14_ttc_sweep(**kwargs)
         rows2 = run_inv14_ttc_sweep(**kwargs)
         for r1, r2 in zip(rows1, rows2):
+            assert r1["fraction_completed"] > 0.0
             assert r1["fraction_completed"] == pytest.approx(r2["fraction_completed"])
-            assert r1["median_ttc"] == pytest.approx(r2["median_ttc"] or 0.0)
+            assert r1["median_ttc"] is not None
+            assert r1["median_ttc"] == r2["median_ttc"]
 
     def test_iqr_bounds_consistent_when_completions_exist(self):
         """q1 ≤ median ≤ q3 and iqr = q3 - q1, for populations where completions occur."""
         rows = run_inv14_ttc_sweep(
-            population_range=[2],
+            population_range=[20],
             ticks_per_run=300,
             seed=1,
             seeds_per_point=5,
             chain_key_crossings_required=1,
-            unique_count=5,
         )
         row = rows[0]
-        if row["fraction_completed"] > 0:
-            assert row["q1_ttc"] <= row["median_ttc"]
-            assert row["median_ttc"] <= row["q3_ttc"]
-            assert row["iqr_ttc"] == pytest.approx(row["q3_ttc"] - row["q1_ttc"])
+        assert row["fraction_completed"] > 0
+        assert row["q1_ttc"] <= row["median_ttc"]
+        assert row["median_ttc"] <= row["q3_ttc"]
+        assert row["iqr_ttc"] == pytest.approx(row["q3_ttc"] - row["q1_ttc"])
 
     def test_n_agents_total_matches_seeds_times_population(self):
         """n_agents_total = seeds_per_point × population (no joins/quits)."""
@@ -642,3 +677,75 @@ class TestMonotonicityVerdict:
         rows = self._make_ttc_rows({2: None, 20: None})
         v = monotonicity_verdict(rows)
         assert v["monotonic"] is True
+
+
+# ---------------------------------------------------------------------------
+# _write_inv14_report
+# ---------------------------------------------------------------------------
+
+
+class TestWriteInv14Report:
+    def test_zero_completion_note_does_not_claim_ttc_diverges_with_p(self, tmp_path):
+        """The 0% note only reports that no completion was seen in the window.
+
+        The old sentence belonged to the fixed unique-count key; with the rare-tier
+        key (DL-13) crossings do not fall as P grows.
+        """
+        ttc_rows = [
+            {
+                "population": 2,
+                "fraction_completed": 0.0,
+                "median_ttc": None,
+                "q1_ttc": None,
+                "q3_ttc": None,
+                "iqr_ttc": None,
+            },
+            {
+                "population": 20,
+                "fraction_completed": 0.25,
+                "median_ttc": 120.0,
+                "q1_ttc": 80.0,
+                "q3_ttc": 160.0,
+                "iqr_ttc": 80.0,
+            },
+        ]
+        ck_rows = [
+            {
+                "population": 2,
+                "unique_density": 2.5,
+                "chain_crossings_median": 0.0,
+                "chain_crossings_q1": 0.0,
+                "chain_crossings_q3": 0.0,
+                "rooms_per_run_median": 10.0,
+                "rooms_per_run_q1": 9.0,
+                "rooms_per_run_q3": 11.0,
+            }
+        ]
+        path = tmp_path / "inv14_report.md"
+        _write_inv14_report(
+            ttc_rows,
+            {"verdict": "indeterminate"},
+            ck_rows,
+            {"verdict": "invariant"},
+            path,
+        )
+        text = path.read_text(encoding="utf-8")
+        assert "no completion was seen in the" in text
+        assert "tick measurement window" in text
+        assert "exceeds the" not in text
+        assert "TTC → ∞" not in text
+
+    def test_report_is_written_as_utf8(self, tmp_path, monkeypatch):
+        """The report holds characters such as '∈', so it must not depend on the system encoding."""
+        seen = []
+        original = Path.write_text
+
+        def record(self, data, encoding=None, *args, **kwargs):
+            seen.append(encoding)
+            return original(self, data, encoding, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", record)
+        _write_inv14_report(
+            [], {"verdict": "v"}, [], {"verdict": "v"}, tmp_path / "inv14_report.md"
+        )
+        assert seen == ["utf-8"]
