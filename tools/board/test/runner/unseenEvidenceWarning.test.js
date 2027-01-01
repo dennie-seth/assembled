@@ -76,6 +76,44 @@ describe("detectUnseenEvidence", () => {
     expect(detectUnseenEvidence(`${SUMMARY_ITEM}; ${LAST_COMMIT_ITEM}`)).toHaveLength(2);
   });
 
+  // The agreed list of the round of 1 January 2027. Other wordings are out of scope for T-0514.
+  it.each([
+    "Do not edit the file, but explain why in the run summary",
+    "Don’t edit the file but explain why in the run summary",
+    "Never rewrite the log, instead list the commits in the run report",
+    "The run summary says why the file does not change",
+    "Do not put it in the run summary, but explain it in the closing message",
+    "Explain it in the run summary and the closing message"
+  ])("a prohibition of something else does not hide the unseen place: %s", (text) => {
+    const reasons = detectUnseenEvidence(text);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/reviewer cannot see/i);
+  });
+
+  it.each([
+    "Record the evidence in the last commit",
+    "The reason is stated in the last commit",
+    "Do not edit the file, but record the reason in the last commit",
+    "The last commit contains the evidence"
+  ])("flags evidence in the last commit without the word message: %s", (text) => {
+    const reasons = detectUnseenEvidence(text);
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/lint fix or merge/i);
+  });
+
+  it.each([
+    "Don’t put it in the run summary",
+    "The card doesn’t ask for a run report",
+    "Never put it in a comment, a note or the run summary",
+    "The run summary must not be the only evidence",
+    "Do not record the evidence in the last commit",
+    "Record the version that stands in the last commit on develop",
+    "The suite passes in the last commit",
+    "The suite passes on the final commit"
+  ])("does not flag: %s", (text) => {
+    expect(detectUnseenEvidence(text)).toEqual([]);
+  });
+
   it("is not part of the structural-unsatisfiability registry", () => {
     expect(classifyAcceptanceItem(SUMMARY_ITEM, { agentName: "infra" })).toBeNull();
     expect(classifyAcceptanceItem(LAST_COMMIT_ITEM, { agentName: "infra" })).toBeNull();
