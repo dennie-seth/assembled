@@ -21,7 +21,9 @@ WARN-only too: a person decides what belongs in the list (T-0413).
 import json
 import os
 import random
+import selectors
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -49,6 +51,11 @@ SAMPLE_SIZE = int(os.environ.get("INTEGRITY_SAMPLE_SIZE", "15"))
 FRESHNESS_MAX_AGE_HOURS = float(os.environ.get("INTEGRITY_FRESHNESS_MAX_AGE_HOURS", "2"))
 BACKUP_DELTA_MIN = int(os.environ.get("INTEGRITY_BACKUP_DELTA_MIN", "10"))
 BACKUP_DELTA_PCT = float(os.environ.get("INTEGRITY_BACKUP_DELTA_PCT", "0.1"))
+
+# Limits for the report of checkModelInventory.js, so that a broken script cannot fill memory or the log.
+MODEL_REPORT_TIMEOUT = 60
+MODEL_REPORT_MAX_BYTES = 1024 * 1024
+MODEL_REPORT_MAX_DETAILS = 1000
 
 LOG_DIR = Path(os.environ.get("INTEGRITY_LOG_DIR", str(HOME / ".local" / "state" / "board-integrity-check")))
 LOG_FILE = LOG_DIR / "check.log"
@@ -330,12 +337,66 @@ def check_pipeline_freshness():
     return CheckResult(name, "PASS", f"index.json fresh ({age_hours:.2f}h) and task_count matches live", details)
 
 
+def read_limited(args, max_bytes, timeout):
+    """Runs args and returns what it printed. Raises if it prints more than max_bytes, runs longer
+    than timeout seconds or fails. In every case whatever is left of its process group is ended."""
+    deadline = time.monotonic() + timeout
+
+    def time_left():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"it did not finish within {timeout} seconds")
+        return left
+
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        out = bytearray()
+        with selectors.DefaultSelector() as sel:
+            sel.register(proc.stdout, selectors.EVENT_READ)
+            while True:
+                if not sel.select(time_left()):
+                    continue  # the next time_left() raises
+                chunk = os.read(proc.stdout.fileno(), min(65536, max_bytes + 1 - len(out)))
+                if not chunk:
+                    break
+                out += chunk
+                if len(out) > max_bytes:
+                    raise ValueError(f"it printed more than {max_bytes} bytes")
+        # Look without collecting it: until proc.wait() below, its number and its group stay its own.
+        while (end := os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)) is None:
+            time.sleep(min(0.02, time_left()))
+        if end.si_code != os.CLD_EXITED or end.si_status != 0:
+            raise RuntimeError(f"it failed (exit code or signal {end.si_status})")
+        return out.decode("utf-8")
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass  # stuck in the kernel, for example on a drive that does not answer
+        proc.stdout.close()
+
+
+def text_problem(value):
+    """Why a value cannot be logged as text, or None."""
+    if not isinstance(value, str):
+        return f"is not a string (got {type(value).__name__})"
+    try:
+        value.encode("utf-8")  # JSON can carry half a surrogate pair, which the log file cannot store
+    except UnicodeEncodeError:
+        return "contains invalid Unicode"
+    return None
+
+
 def check_model_inventory():
     name = "model_inventory"
     script = BOARD_REPO_ROOT / "tools" / "board" / "scripts" / "checkModelInventory.js"
     try:
-        run = subprocess.run(["node", str(script), "--json"], capture_output=True, text=True, timeout=60, check=True)
-        report = json.loads(run.stdout)
+        report = json.loads(read_limited(["node", str(script), "--json"], MODEL_REPORT_MAX_BYTES, MODEL_REPORT_TIMEOUT))
     except Exception as e:
         return CheckResult(name, "WARN", f"could not run {script}: {e}")
     # This check may only ever warn, so a report of the wrong shape is a WARN, never a crash or FAIL.
@@ -346,17 +407,20 @@ def check_model_inventory():
             return CheckResult(name, "WARN", f"{script} report has no {key}")
     status, summary, details = report["status"], report["summary"], report["details"]
     if not isinstance(status, str) or status not in ("PASS", "WARN", "SKIP"):
-        return CheckResult(name, "WARN", f"{script} report has an unknown status: {status!r}")
+        return CheckResult(name, "WARN", f"{script} report has an unknown status: {repr(status)[:100]}")
     if not isinstance(details, list):
         return CheckResult(name, "WARN", f"{script} report details is not a list (got {type(details).__name__})")
     # Before any status is handled, SKIP included: a malformed report never counts as PASS.
-    for field, value in [("summary", summary), *((f"details[{i}]", d) for i, d in enumerate(details))]:
-        if not isinstance(value, str):
-            return CheckResult(name, "WARN", f"{script} report {field} is not a string (got {type(value).__name__})")
-        try:
-            value.encode("utf-8")  # JSON can carry half a surrogate pair, which the log file cannot store
-        except UnicodeEncodeError:
-            return CheckResult(name, "WARN", f"{script} report {field} contains invalid Unicode")
+    problem = text_problem(summary)
+    if problem:
+        return CheckResult(name, "WARN", f"{script} report summary {problem}")
+    if len(details) > MODEL_REPORT_MAX_DETAILS:
+        return CheckResult(name, "WARN", f"{script} report has too many details "
+                                         f"({len(details)}, at most {MODEL_REPORT_MAX_DETAILS})")
+    for i, detail in enumerate(details):
+        problem = text_problem(detail)
+        if problem:
+            return CheckResult(name, "WARN", f"{script} report details[{i}] {problem}")
     if status == "SKIP":
         # An unmounted drive says nothing about the list, so it is not a drift warning.
         return CheckResult(name, "PASS", f"skipped: {summary}")
