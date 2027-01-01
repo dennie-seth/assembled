@@ -82,8 +82,17 @@ function isValidMemoryMax(value) {
   return Boolean(size) && Number(size[1]) > 0;
 }
 
+/**
+ * Whether `pgid` may be used as a group number: a whole number above 1. kill(-0) is the board's
+ * own group and kill(-1) is every process of the user, so neither is ever a run's group.
+ */
+function isGroupNumber(pgid) {
+  return Number.isInteger(pgid) && pgid > 1;
+}
+
 /** Whether any process of group `pgid` is still alive (EPERM still means it exists). */
 function groupAlive(pgid) {
+  if (!isGroupNumber(pgid)) return false;
   try {
     process.kill(-pgid, 0);
     return true;
@@ -193,6 +202,8 @@ export class ClaudeCliRunner extends AgentRunner {
     this.escalationTimers = new Set();
     // Set when stopAll() hit its time limit: nothing checks or signals after that.
     this.halted = false;
+    // The stopAll() under way, if any: a second call joins it.
+    this.stopping = null;
     this.closing = false;
     this._memoryPlan = null;
   }
@@ -381,12 +392,22 @@ export class ClaudeCliRunner extends AgentRunner {
     const run = { runId: task.id, child, invocation, spawnError: null };
     const target = {
       runId: task.id,
-      pgid: child && typeof child.pid === "number" ? child.pid : null,
+      pgid: child && isGroupNumber(child.pid) ? child.pid : null,
       unit: invocation.scopeUnit ?? null,
       child: child && typeof child === "object" ? child : null,
       gone: false,
       logged: false
     };
+    if (target.pgid !== null) {
+      // The new child got this number, so an older run's group that had it is gone: its cleanup
+      // must not signal the new run's group.
+      const older = this.endingTargets.get(target.pgid);
+      if (older) {
+        older.gone = true;
+        this.endingGroups.delete(target.pgid);
+        this.endingTargets.delete(target.pgid);
+      }
+    }
     if (child && typeof child === "object") this.targets.set(child, target);
     // All a run records about itself for stopRunScope(): its scope unit.
     if (target.unit) run.scope = { unit: target.unit };
@@ -550,8 +571,11 @@ export class ClaudeCliRunner extends AgentRunner {
           if (look === "timeout" || look === false) return;
         }
       } finally {
-        this.endingGroups.delete(key);
-        this.endingTargets.delete(key);
+        // The entry may belong to a newer run with the same number by now.
+        if (this.endingTargets.get(key) === target) {
+          this.endingGroups.delete(key);
+          this.endingTargets.delete(key);
+        }
       }
     })();
     this.endingGroups.set(key, done);
@@ -577,6 +601,8 @@ export class ClaudeCliRunner extends AgentRunner {
    */
   _signalGroup(target, signal) {
     if (target.gone) return "gone";
+    // After the limit nothing signals. A child that never started has no group.
+    if (this.halted || !isGroupNumber(target.pgid)) return "failed";
     try {
       process.kill(-target.pgid, signal);
       return "sent";
@@ -633,9 +659,21 @@ export class ClaudeCliRunner extends AgentRunner {
    * T-0486: a child in its own scope no longer dies with the board's unit, so board shutdown
    * stops every active child itself. Resolves once all have exited or after `timeoutMs`.
    */
-  async stopAll({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
+  stopAll(options = {}) {
     // From this moment no new child can start (see start()).
     this.closing = true;
+    // A call while another one is under way joins it: one set of signals, one deadline (the first
+    // call's, also when the second asks for a shorter one), and both return together. No child
+    // can have been added in between.
+    if (!this.stopping) {
+      this.stopping = this._stopAllOnce(options).finally(() => {
+        this.stopping = null;
+      });
+    }
+    return this.stopping;
+  }
+
+  async _stopAllOnce({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
     if (this.halted) return; // the limit was hit before: nothing signals any more
     const children = [...this.activeChildren];
     if (children.length === 0 && this.endingGroups.size === 0) return;
@@ -668,7 +706,9 @@ export class ClaudeCliRunner extends AgentRunner {
       })
     ]);
     clearTimeout(timer);
+    // In the same step as the limit: nothing may run between the last signal and the halt.
     if (limitHit) this._haltAtLimit(children);
+    else this._cancelTimers(); // all ended in time: no escalation of kill() may follow
   }
 
   /**
@@ -677,6 +717,7 @@ export class ClaudeCliRunner extends AgentRunner {
    * checks or signals after this.
    */
   _haltAtLimit(children) {
+    if (this.halted) return;
     // Own groups: a leader that has not exited yet, or an entry of endingGroups that was never dropped.
     const targets = new Set(this.endingTargets.values());
     for (const child of children) {
@@ -701,10 +742,17 @@ export class ClaudeCliRunner extends AgentRunner {
         }
         continue;
       }
-      if (!groupAlive(target.pgid)) continue;
+      if (!groupAlive(target.pgid)) continue; // also false for a child that never started
       this._signalGroup(target, "SIGKILL");
     }
     this.halted = true;
+    this._cancelTimers();
+    this.endingGroups.clear();
+    this.endingTargets.clear();
+  }
+
+  /** Cancels every pending wait of _endGroup() and every SIGKILL timer of kill(). */
+  _cancelTimers() {
     for (const entry of this.sleepers) {
       clearTimeout(entry.timer);
       entry.resolve();
@@ -712,8 +760,6 @@ export class ClaudeCliRunner extends AgentRunner {
     this.sleepers.clear();
     for (const t of this.escalationTimers) clearTimeout(t);
     this.escalationTimers.clear();
-    this.endingGroups.clear();
-    this.endingTargets.clear();
   }
 
   observe(run) {
@@ -737,7 +783,7 @@ export class ClaudeCliRunner extends AgentRunner {
     }
     if (this.halted) return; // after the stopAll() limit nothing starts a new signal
 
-    const pid = typeof child.pid === "number" ? child.pid : null;
+    const pid = isGroupNumber(child.pid) ? child.pid : null;
     // The run's shared mark: once any part of the runner saw it gone, no signal goes to it.
     let target = this.targets.get(child);
     if (!target) {

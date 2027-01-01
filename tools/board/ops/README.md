@@ -665,8 +665,13 @@ no hard barrier: a process of the same Linux user can still find the session
   (`systemctl` runs with `LC_ALL=C`); exit code 5 alone does not.
 - **What is left, without a scope:** a run started without `systemd-run`
   (CI, no user session) is still stopped by process group number, with the
-  shared "gone" mark. The one gap is a number that Linux gives to another group
-  within a single look of 50 ms.
+  shared "gone" mark. Such a run is not fully safe: if its group ends and Linux
+  gives the number to another group before the board looks again, the board can
+  take that group for the run's and signal it. It normally looks every 50 ms, but a
+  busy board can take longer. A run in a scope does not have this gap.
+- **Two stops at once:** a second `stopAll()` joins the one under way. There is
+  one set of signals and one time limit, the first call's. After it the board
+  starts no further signal; one already handed to systemd may still arrive.
 - **Recognise a run that hit the limit:** the reliable sign is the scope's
   out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
   `assembled-run-<card>-<random>.scope: A process of this unit has been killed by the OOM killer`.
