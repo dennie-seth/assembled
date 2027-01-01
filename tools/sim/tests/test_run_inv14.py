@@ -16,6 +16,8 @@ The core question (docs/HANDOFF.md §13.1-13.4):
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from sim.run_inv14 import (
@@ -684,7 +686,7 @@ class TestMonotonicityVerdict:
 
 class TestWriteInv14Report:
     def test_zero_completion_note_does_not_claim_ttc_diverges_with_p(self, tmp_path):
-        """The 0% note says TTC exceeds the window, not 'TTC -> inf as P grows'.
+        """The 0% note only reports that no completion was seen in the window.
 
         The old sentence belonged to the fixed unique-count key; with the rare-tier
         key (DL-13) crossings do not fall as P grows.
@@ -728,6 +730,22 @@ class TestWriteInv14Report:
             path,
         )
         text = path.read_text(encoding="utf-8")
-        assert "exceeds the" in text
+        assert "no completion was seen in the" in text
         assert "tick measurement window" in text
+        assert "exceeds the" not in text
         assert "TTC → ∞" not in text
+
+    def test_report_is_written_as_utf8(self, tmp_path, monkeypatch):
+        """The report holds characters such as '∈', so it must not depend on the system encoding."""
+        seen = []
+        original = Path.write_text
+
+        def record(self, data, encoding=None, *args, **kwargs):
+            seen.append(encoding)
+            return original(self, data, encoding, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", record)
+        _write_inv14_report(
+            [], {"verdict": "v"}, [], {"verdict": "v"}, tmp_path / "inv14_report.md"
+        )
+        assert seen == ["utf-8"]
