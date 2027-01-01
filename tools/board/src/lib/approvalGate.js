@@ -62,6 +62,7 @@ export const AGENT_ACTOR_IDENTITIES = Object.freeze(
     "implementer",
     "reviewer",
     "system",
+    "importer",
     ...ASSIGNABLE_AGENT_NAMES
   ])
 );
@@ -165,9 +166,20 @@ export function isAgentActor(value) {
   // Fail closed on the whole shape rather than picking a value to trust: a browser sends
   // exactly one actor, so more than one is never a claim worth believing.
   const values = actor.split(",").map((part) => part.trim()).filter(Boolean);
-  if (values.length > 1) return true;
+  return values.length > 1 || isReservedName(value);
+}
 
-  return values.some((one) => one.startsWith("agent:") || AGENT_ACTOR_IDENTITIES.has(one));
+/**
+ * Is this, or a part of it between commas, a name of the board or of one of its agents? Also with
+ * the mark that `recordedActorFromHeaders` adds. A posted comment can't state such a name as its
+ * author: the board reads its own comments as its records (src/lib/roundCap.js). The board's own
+ * code writes them through the store, not by a request.
+ */
+export function isReservedName(value) {
+  return stripTrailingMarks(normalizeActor(value))
+    .split(",")
+    .map((part) => part.trim())
+    .some((one) => one.startsWith("agent:") || AGENT_ACTOR_IDENTITIES.has(one));
 }
 
 /**

@@ -129,15 +129,17 @@ class SimConfig:
 
     # ------------------------------------------------------------------
     # Chain-tear key consumption — open question (12 §3a, 07 §2)
-    # When enabled, a unique picked up by an agent still short of
+    # When enabled, a RARE item picked up by an agent still short of
     # chain_key_crossings_required is spent to cross a chain tear
-    # instead of following the normal held-bleed timer.
-    #   "destroy"   instance is permanently removed — the pool that
-    #               never respawns (07 §2), taken literally
+    # instead of following the normal held-bleed timer (DL-13: the key
+    # is rare-tier and its meaning is `transfer`). Uniques are never spent.
     #   "transfer"  instance is sent onward immediately (12 §3a: "using
     #               the key sends it onward to another player") — stays
     #               in circulation, functionally an instant bleed-land
+    #               (the default)
+    #   "destroy"   instance is removed, freeing its place under the rare
+    #               cap — kept for comparison only
     # ------------------------------------------------------------------
     chain_key_enabled: bool = False
-    chain_key_mode: str = "destroy"
+    chain_key_mode: str = "transfer"
     chain_key_crossings_required: int = 2

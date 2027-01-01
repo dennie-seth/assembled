@@ -206,15 +206,17 @@ describe("AP-5: an agent can never approve its own work", () => {
     expect(updated.comments).toHaveLength(1);
   });
 
-  it("ignores an APPROVED marker authored under an agent identity, even from an unstamped request", async () => {
-    for (const author of ["assembled-board", "reviewer", "assets", "planner"]) {
+  it("refuses an APPROVED marker authored under an agent identity, from whatever request", async () => {
+    for (const author of ["assembled-board", "reviewer", "assets", "planner", "importer"]) {
       const task = await createTask({ requires_approval: true, status: "review" });
-      const updated = await (
-        await comment(task.id, { author, text: "APPROVED" }, { "Content-Type": "application/json" })
-      ).json();
+      for (const headers of [{ "Content-Type": "application/json" }, HUMAN]) {
+        expect((await comment(task.id, { author, text: "APPROVED" }, headers)).status, author).toBe(409);
+      }
 
-      expect(updated.status, author).toBe("review");
-      expect(updated.approved_by, author).toBe(null);
+      const after = await store.get(task.id);
+      expect(after.status, author).toBe("review");
+      expect(after.approved_by, author).toBe(null);
+      expect(after.comments ?? [], author).toHaveLength(0);
     }
   });
 
