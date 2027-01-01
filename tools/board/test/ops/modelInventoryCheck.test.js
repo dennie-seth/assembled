@@ -34,12 +34,17 @@ describe("describeDrift wording against the preflight's own search", () => {
     `${name} (not listed, so cards that need it are refused, cards that make it are not)`;
   const noName = "the preflight finds no model name in this file name";
 
+  // The whole report, not only its first line: a second line could contradict the first.
+  const only = (lines) => {
+    expect(lines).toEqual([expect.any(String)]);
+    return lines[0];
+  };
+
   const unlisted = (file, listed) =>
-    describeDrift({ ...NONE, unlisted: [file] }, listed)[0];
+    only(describeDrift({ ...NONE, unlisted: [file] }, listed));
 
   const caseLine = (file, listed) =>
-    describeDrift(compareInventory(listed, [file]), listed)
-      .find((line) => line.startsWith("listed as "));
+    only(describeDrift(compareInventory(listed, [file]), listed));
 
   it("qualifies refusal for an exact unlisted name", () => {
     expect(unlisted("loras/a.safetensors", [])).toBe(
@@ -98,11 +103,12 @@ describe("describeDrift wording against the preflight's own search", () => {
   });
 
   it("reports a shorter listed name in a real case-only difference", () => {
-    expect(caseLine("loras/My Player.safetensors", [
-      "my player.safetensors", "Player.safetensors"
-    ])).toBe(
-      "listed as my player.safetensors but installed as loras/My Player.safetensors; the preflight reads Player.safetensors (listed)"
-    );
+    const listed = ["my player.safetensors", "Player.safetensors"];
+    const drift = compareInventory(listed, ["loras/My Player.safetensors"]);
+    expect(describeDrift(drift, listed)).toEqual([
+      "listed as my player.safetensors but installed as loras/My Player.safetensors; the preflight reads Player.safetensors (listed)",
+      "listed but not found on disk: Player.safetensors"
+    ]);
   });
 
   it("reports no match for an uppercase extension in case-only drift", () => {
@@ -120,9 +126,10 @@ describe("describeDrift wording against the preflight's own search", () => {
   it("does not predict when a card naming a stale model fails", () => {
     const listed = ["My Player.safetensors"];
     const drift = compareInventory(listed, ["loras/other.safetensors"]);
-    expect(describeDrift(drift, listed)).toContain(
+    expect(describeDrift(drift, listed)).toEqual([
+      `on disk but not listed, the preflight reads ${verdict("other.safetensors")}: loras/other.safetensors`,
       "listed but not found on disk: My Player.safetensors"
-    );
+    ]);
   });
 });
 
@@ -142,18 +149,20 @@ describe("check_model_inventory()", () => {
   });
   afterEach(() => rmTemp(dir));
 
-  const run = (stdout) => {
+  const run = (stdout, setup = "") => {
     const out = path.join(dir, "out.txt");
     fs.writeFileSync(out, stdout);
     const code = [
       "import importlib.util, json, sys",
       "spec = importlib.util.spec_from_file_location('integrity', sys.argv[1])",
       "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)",
+      setup,
       "r = m.check_model_inventory()",
       "print(json.dumps({'status': r.status, 'summary': r.summary, 'details': r.details}))"
     ].join("\n");
     const res = execFileSync("python3", ["-c", code, SCRIPT], {
       encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
@@ -251,6 +260,105 @@ describe("check_model_inventory()", () => {
     };
     expect(run(JSON.stringify(report))).toEqual(report);
   });
+  describe("limits", () => {
+    const MIB = 1024 * 1024;
+    const report = (status, details, summary = "s") => JSON.stringify({ status, summary, details });
+    // A valid report of exactly this many bytes.
+    const sized = (status, bytes) => report(status, ["x".repeat(bytes - report(status, [""]).length)]);
+
+    it("accepts a report of exactly 1 MiB", () => {
+      const r = run(sized("PASS", MIB));
+      expect([r.status, r.details.length]).toEqual(["PASS", 1]);
+    });
+    it.each(["PASS", "WARN", "SKIP"])("warns about a %s report one byte larger", (status) => {
+      const r = run(sized(status, MIB + 1));
+      expect(r.status).toBe("WARN");
+      expect(r.summary).toMatch(/printed more than 1048576 bytes/);
+      expect(r.details).toEqual([]);
+    });
+    it("accepts 1000 details", () => {
+      const r = run(report("WARN", Array(1000).fill("d")));
+      expect([r.status, r.summary, r.details.length]).toEqual(["WARN", "s", 1000]);
+    });
+    it.each(["PASS", "WARN", "SKIP"])("warns about 1001 details, also for %s", (status) => {
+      const r = run(report(status, Array(1001).fill("d")));
+      expect(r.status).toBe("WARN");
+      expect(r.summary).toMatch(/too many details \(1001, at most 1000\)/);
+      expect(r.details).toEqual([]);
+    });
+    it("names a wrong summary before it looks at any detail", () => {
+      expect(run(report("PASS", Array(1001).fill(3), 5)).summary).toMatch(/summary is not a string/);
+    });
+    it("shortens an unknown status", () => {
+      const r = run(report("y".repeat(5000), []));
+      expect(r.summary).toMatch(/unknown status: 'yyy/);
+      expect(r.summary.length).toBeLessThan(600);
+    });
+
+    // A child of the script is collected by init, which can take a moment.
+    const isGone = (id) => {
+      for (let i = 0; i < 40; i++) {
+        try {
+          if (/^State:\s+Z/m.test(fs.readFileSync(`/proc/${id}/status`, "utf8"))) return true;
+        } catch {
+          return true;
+        }
+        execFileSync("sleep", ["0.05"]);
+      }
+      return false;
+    };
+
+    // Each stand-in would go on for 8 seconds. It writes its process ids down, so the test can see
+    // that none of them is left. 5 MB are far above the limit and harmless if nothing stops them.
+    const flood = "head -c 5000000 /dev/zero | tr '\\0' x";
+    it.each([
+      ["keeps running after it printed too much", `echo $$ >> "$PIDS"; ${flood}; exec sleep 8`, /printed more than/],
+      [
+        "has ended, but left a child that prints too much",
+        `sh -c 'echo $$ >> "$PIDS"; ${flood.replaceAll("'", '"')}; exec sleep 8' &`,
+        /printed more than/
+      ],
+      ["prints nothing and does not end", 'echo $$ >> "$PIDS"; exec sleep 8', /did not finish within 1 seconds/],
+      [
+        "closes its output and does not end",
+        'echo $$ >> "$PIDS"; exec sleep 8 >/dev/null',
+        /did not finish within 1 seconds/
+      ],
+      [
+        "prints a little all the time",
+        'echo $$ >> "$PIDS"; i=0; while [ $i -lt 800 ]; do echo x; sleep 0.01; i=$((i+1)); done',
+        /did not finish within 1 seconds/
+      ],
+      [
+        "fails, and left a silent child",
+        `sh -c 'echo $$ >> "$PIDS"; exec sleep 8' >/dev/null & until [ -s "$PIDS" ]; do sleep 0.01; done; exit 3`,
+        /it failed \(exit code or signal 3\)/
+      ]
+    ])("stops a script that %s", (_label, body, re) => {
+      const pids = path.join(dir, "pids");
+      fs.writeFileSync(path.join(dir, "bin", "node"), `#!/bin/sh\nPIDS='${pids}'; export PIDS\n${body}\n`, { mode: 0o755 });
+      const started = Date.now();
+      const r = run("", re.source.includes("finish") ? "m.MODEL_REPORT_TIMEOUT = 1" : "");
+      expect(r.status).toBe("WARN");
+      expect(r.summary).toMatch(re);
+      expect(Date.now() - started).toBeLessThan(6000);
+      const ids = fs.readFileSync(pids, "utf8").trim().split("\n").map(Number);
+      expect(ids).toHaveLength(1);
+      expect(isGone(ids[0])).toBe(true);
+    }, 20000);
+    it("takes a good report and ends a silent child that was left", () => {
+      const pids = path.join(dir, "pids");
+      fs.writeFileSync(
+        path.join(dir, "bin", "node"),
+        `#!/bin/sh\n(echo start; exec sleep 8) >'${pids}' &\nuntil [ -s '${pids}' ]; do sleep 0.01; done\necho $! >'${pids}'\ncat "$FAKE_NODE_OUT"\n`,
+        { mode: 0o755 }
+      );
+      expect(run(report("PASS", ["d"]))).toEqual({ status: "PASS", summary: "s", details: ["d"] });
+      const id = fs.readFileSync(pids, "utf8").trim();
+      expect(isGone(id)).toBe(true);
+    }, 20000);
+  });
+
   it("still warns on invalid JSON", () => {
     expect(run("not json").status).toBe("WARN");
   });
