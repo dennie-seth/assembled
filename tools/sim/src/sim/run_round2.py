@@ -8,7 +8,7 @@ answered the questions the design docs actually block on
   1. INV-14  Does population measurably help? ("the pitch depends on this")
   2. DM-5    Recipient-selection policy on bleed/pickup contention
   3. OPS-1   Shard population floor — below which INV-7/INV-8 fail
-  4. Chain-key consumption — does the unique pool drain over time?
+  4. Chain-key consumption — does the rare pool (the key's tier) drain over time?
 
 Run via `python -m sim.run_round2` (writes tools/sim/results/round2_*.json/.csv).
 """
@@ -186,7 +186,7 @@ def run_dm5_sweep(
 
 
 # ---------------------------------------------------------------------------
-# Q4 — chain-key consumption / unique drain (12 §3a, 07 §2, 14/19/20)
+# Q4 — chain-key consumption / rare-pool drain (12 §3a, 07 §2, 14/19/20, DL-13)
 # ---------------------------------------------------------------------------
 
 CHAINKEY_MODES: list[str] = ["destroy", "transfer"]
@@ -214,7 +214,11 @@ def run_chain_key_sweep(
     sample_every: int = CHAINKEY_SAMPLE_EVERY,
     seed: int = SEED,
 ) -> dict[str, Any]:
-    """Returns {"series": [...], "summary": [...]} — a per-mode unique-pool drain curve."""
+    """Returns {"series": [...], "summary": [...]} — a per-mode rare-pool curve.
+
+    The chain-tear key is a rare item (DL-13), so the pool counted here is the
+    rares in the world.
+    """
     series: list[dict[str, Any]] = []
     summary: list[dict[str, Any]] = []
 
@@ -224,23 +228,33 @@ def run_chain_key_sweep(
         exhausted_at: int | None = None
         zero_samples = 0
         total_samples = 0
+        seen_rare = False
 
         for t in range(1, ticks + 1):
             engine.tick()
             if t % sample_every == 0 or t == ticks:
-                unique_count = sum(
-                    1 for it in engine.state.items.values() if it.rarity == Rarity.UNIQUE
+                rare_count = sum(
+                    1 for it in engine.state.items.values() if it.rarity == Rarity.RARE
                 )
-                series.append({"mode": mode, "tick": t, "unique_count": unique_count})
+                series.append(
+                    {
+                        "mode": mode,
+                        "tick": t,
+                        "rare_count": rare_count,
+                        "population": engine.state.population,
+                    }
+                )
                 total_samples += 1
-                if unique_count == 0:
+                if rare_count == 0:
                     zero_samples += 1
-                    if exhausted_at is None:
+                    # A run begins without rares: the pool is exhausted only at the
+                    # first empty sample AFTER a sample that had a rare.
+                    if seen_rare and exhausted_at is None:
                         exhausted_at = t
+                else:
+                    seen_rare = True
 
-        final_unique_count = sum(
-            1 for it in engine.state.items.values() if it.rarity == Rarity.UNIQUE
-        )
+        final_rare_count = sum(1 for it in engine.state.items.values() if it.rarity == Rarity.RARE)
         total_crossings = sum(a.chain_progress for a in engine.state.agents.values())
 
         summary.append(
@@ -248,8 +262,8 @@ def run_chain_key_sweep(
                 "mode": mode,
                 "seed": seed,
                 "ticks_run": ticks,
-                "unique_count_initial": cfg.unique_count,
-                "unique_count_final": final_unique_count,
+                "rare_count_initial": 0,  # a run begins without rares
+                "rare_count_final": final_rare_count,
                 "exhausted_at_tick": exhausted_at,
                 "exhausted_at_week": (exhausted_at / TICKS_PER_WEEK) if exhausted_at else None,
                 "fraction_of_run_at_zero": zero_samples / total_samples if total_samples else 0.0,
