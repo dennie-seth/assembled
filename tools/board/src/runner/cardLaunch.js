@@ -262,7 +262,7 @@ export async function launchCardRun({
   try {
     await assertCanMoveToInProgress(orchestrator.store, id);
     // T-0344: a card that has settled ROUND_CAP rounds without a promoted deliverable cannot
-    // start another round until a human re-scopes it -- see roundCap.js.
+    // start another round until Codex's recorded answer or a person lifts the cap -- see roundCap.js.
     await assertRoundCapClear(orchestrator.store, id);
   } catch (err) {
     if (err instanceof UnmetDependencyError || err instanceof DependencyCycleError || err instanceof RoundCapExceededError) {

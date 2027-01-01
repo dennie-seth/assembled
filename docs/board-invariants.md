@@ -423,35 +423,76 @@ and `docs/card-authoring-agent-satisfiability.md` are the durable record in the 
 
 ## 12. Experiment-round cap (T-0344)
 
-A **round** is one full re-launch of a card after a settled verdict — a fresh `runCard()`
-invocation, started by a human clicking Run (or the auto-launch poller), that ends either in
+A **round** is one full launch of a card that reaches a settled verdict, the first one included — a
+fresh `runCard()` invocation, started by a human clicking Run (or the auto-launch poller), that ends either in
 `review` (a PASS, a promoted deliverable) or `blocked` (exhausted retries or a
 NEEDS_HUMAN_DECISION verdict, no deliverable). This is a **different unit than an attempt**: the
 bounded implementer/reviewer retry loop *inside* one round (`attempts`/`max_attempts`, T-0343,
 §RUN-4's own gate is unrelated to this). A round can burn many attempts before it settles; what
-this section caps is how many times a card may settle with nothing to show for it before a human
-has to look.
+this section caps is how many times a card may settle with nothing to show for it before somebody
+outside the run has to look.
 
 Motivated by T-0272/T-0317 (twelve rounds, 84 attempts against a mechanism wrong from round one)
 and T-0259 (thirteen sessions) — nothing in the loop forced a human to look up until the cost was
 already spent.
 
-The mechanism (`src/lib/roundCap.js`) mirrors §10's approval gate almost exactly: a `round`
-counter (frontmatter field, defaults to 0 — never retroactive against a card's existing history)
-increments by exactly 1 each time `runOrchestrator.js` settles a run `blocked` with no
-deliverable, and resets to 0 on a PASS. Once `round` reaches `ROUND_CAP` (2), `cardLaunch.js`'s
-Run path and `httpApi.js`'s manual PATCH-to-`in-progress` path both refuse the next launch with a
-409 until a human comments a rescope marker ("RESCOPED" / "/rescope") on the card — the same
-comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and stamps
-`rescoped_by`/`rescoped_at`.
+The mechanism (`src/lib/roundCap.js`) is a `round` counter (frontmatter field, defaults to 0 —
+never retroactive against a card's existing history). It increments by exactly 1 each time
+`runOrchestrator.js` settles a run `blocked` with no deliverable, and resets to 0 on a PASS. Once
+`round` reaches `ROUND_CAP` (2), `cardLaunch.js`'s Run path and `httpApi.js`'s manual
+PATCH-to-`in-progress` path both refuse the next launch with a 409.
+
+**What lifts the limit.** Dennie decided on 1 January 2027 that an answer from Codex lifts the
+limit, so that no person is needed for it: "Please, remove this rule about a person's input from the board's
+ruleset. Replace it with Codex's answer rule." (project message
+`cmsg_01Wx96Cg8x3mQW7Qe2bbyWvBRwcc4pe8k36NQXgQz7DfzV`). This is about the round limit only. The
+approval gate of §10, merges to `main`, permissions and everything else that waits for Dennie are
+unchanged.
+
+1. **A recorded answer from Codex**, as a comment whose first non-empty line is `CODEX ANSWER`. It sets `round` to 1, so it
+   is good for one further round:
+
+   ```
+   CODEX ANSWER
+   Card: T-0123
+   Answer: <where Codex's answer is kept: a file, a link or an id>
+   Reason: <why one more round is worth it>
+   Next round: <what it must do differently>
+   ```
+
+   The marker and the names of the fields may be in any case, and the fields in any order. Every field
+   has at least one letter or digit, and a value that is nothing but a `<…>` text is refused. Card and
+   Answer are one line each. Reason and Next round each have at least three words with a letter or
+   digit in them; a line that starts with no field name continues them. A session outside the board's runs asks Codex, keeps the answer and records
+   it. By convention it is Claude, under the name `claude`. The session that does the card's work and
+   the one that reviews it never record an answer for it.
+
+   The request is refused and changes nothing if a field is missing, empty or twice there, if it
+   names another card, if the card has an active run, is not `blocked` or is not at its limit, if the
+   same reference was used on this card before, or if it comes from nobody or from one of the board's
+   own agents. Two references are the same if they are the same text after Unicode normalization
+   (NFC), trimmed, with every run of white space counted as one space. Case counts.
+2. **A person's comment "RESCOPED"** (or "/rescope") on a card at its limit, as before. It resets
+   `round` to 0. From nobody, from an agent, or during a run it is an ordinary comment.
+
+Both are recorded in `rescoped_by`/`rescoped_at` and in a comment by the board. In
+database mode `card_events.actor` has the name of the request, written by the same rules as for every
+other change.
+
+**This guards against mistakes; it is no proof of identity.** The board runs on `127.0.0.1` without a
+login, and names are self-reported. The board can't check that an answer really came from Codex, nor
+that a session which calls itself `claude` is not the one that did the work. Whoever doubts an answer
+reads the file or link that it names.
 
 | ID | Invariant | Why it matters | Status |
 |----|-----------|-----------------|--------|
 | RND-1 | `round` increments by exactly 1 when a run settles `blocked` without a promoted deliverable (exhausted-attempts FAIL or NEEDS_HUMAN_DECISION), and does NOT increment for a retrying FAIL mid-loop. | The whole point is counting *rounds*, not attempts — an intra-run retry loop must never inflate the cap. | ✅ Covered — `runOrchestrator.roundCap.test.js`. |
 | RND-2 | `round` resets to 0 on a PASS. | A promoted deliverable is exactly what the cap exists to force a look-up *before*; reaching one clears the count, the same as `attempts`. | ✅ Covered — `runOrchestrator.roundCap.test.js`. |
 | RND-3 | A card at or above `ROUND_CAP` cannot start another round via the Run button, the auto-launch poller, or a manual PATCH to `in-progress` — all three route through `assertRoundCapClear`. | Mirrors RUN-4: one guard, not two agreeing implementations that can drift. | ✅ Covered — `cardLaunch.test.js`, `httpApi.roundCap.test.js`. |
-| RND-4 | The refusal names the exact human action required (comment "RESCOPED" or "/rescope"), and that comment resets the counter and is recorded (`rescoped_by`/`rescoped_at`) — human actor only, never an agent. | "Cannot start a third round" is useless without a discoverable way to unblock it. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
+| RND-4 | The refusal and the comment on a parked card name both ways to lift the limit, with the form to fill in. A person's "RESCOPED" resets the counter and is recorded; an agent of the board can't use it. | "Cannot start a third round" is useless without a discoverable way to unblock it. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
 | RND-5 | The cap is never retroactive: `round` defaults to 0 for every pre-existing card (no migration backfill), so a card already past two rounds when this shipped is unaffected until its *next* no-deliverable settle. | Explicit "do not" in T-0344's own card — backfilling would mass-park the board. | ✅ Covered — `dbMigrate.test.js` (plain `DEFAULT 0` column add), `taskParser.test.js` (defaults to 0 when absent from frontmatter). |
+| RND-6 | A recorded answer from Codex gives exactly one further round: it sets `round` to `ROUND_CAP - 1`, it must name this card, the answer, the reason and what the next round does differently, and each reference counts once per card. A comment that is saved at the same time does not lose the record of it. Anything less is refused and changes nothing. | One answer must not open the card for good, and an answer that is incomplete or meant for another card must not look as if it counted. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
+| RND-7 | A request under the name of one of the board's own agents or its reviewer, a nameless request, and any request during the card's run can't lift the limit, by either way. No PATCH can set `round`, `rescoped_by`, `rescoped_at` or `comments`. | The one whose work was stopped must not wave itself through, and a counter that anyone can patch is no limit. | ✅ Covered — `httpApi.roundCap.test.js`. |
 
 ---
 
@@ -606,7 +647,7 @@ tests pass unchanged:
 | Character-generation quality reference (§9, DL-25) | CHR-2 | CHR-1 | — | CHR-1 (see §9) |
 | Human direction approval | AP-9 | — | AP-1..AP-8 (new mechanism) | — |
 | Unsatisfiable acceptance criteria (§11) | — | — | UAC-1..UAC-6 (new mechanism) | — |
-| Experiment-round cap (§12) | — | — | RND-1..RND-5 (new mechanism) | — |
+| Experiment-round cap (§12) | — | — | RND-1..RND-7 (new mechanism) | — |
 | Plain push only (§13) | PUSH-1..PUSH-7 | — | — | — |
 
 **Deferred, not silently dropped:** LC-7 (no guard against a manual card edit

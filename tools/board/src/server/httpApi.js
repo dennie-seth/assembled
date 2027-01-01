@@ -43,11 +43,19 @@ import { approvalProvenanceStaleNotice } from "../lib/approvalProvenanceNotice.j
 import { refreshApprovalProvenanceFile } from "../lib/approvalProvenanceSync.js";
 import {
   assertRoundCapClear,
+  codexAnswerFormat,
+  codexAnswerUsed,
+  codexLiftRecord,
+  codexLiftRecordedComment,
+  isCodexAnswer,
   isRescopeMarker,
+  parseCodexAnswer,
   rescopeRecord,
   rescopeRecordedComment,
+  RESCOPE_RECORD_FIELDS,
   roundCapReached,
-  RoundCapExceededError
+  RoundCapExceededError,
+  ROUND_FIELD
 } from "../lib/roundCap.js";
 import { readVerdictEntries } from "../lib/verdictArchive.js";
 import { StaleWriteError, DependencyNotSatisfiedError, DependencyLockSetUnstableError } from "../lib/taskStore.js";
@@ -805,6 +813,12 @@ async function applyPatchAndSideEffects({
   taskStoreKind,
   hub
 }) {
+  // T-0344: the counter, the record of a lift and the comments (which show the answers already
+  // used) are the board's own. A request can't set them; comments have a route of their own.
+  for (const field of [ROUND_FIELD, ...RESCOPE_RECORD_FIELDS, "comments"]) {
+    if (field in body) throw new HttpError(400, `Cannot set ${field} directly -- only the board writes it`);
+  }
+
   await applyApprovalGateToPatch({ store, id, body, actor });
 
   if (body.status === "in-progress") {
@@ -842,7 +856,14 @@ async function applyPatchAndSideEffects({
     try {
       const notice = await approvalProvenanceNoticeComment({ repoRoot, task: updated });
       if (notice) {
-        updated = await store.update(id, { comments: [...(updated.comments ?? []), notice] });
+        // The check above can take a while: append to the comments as they are now, and never over
+        // the record of a round limit that was lifted meanwhile (roundCap.js).
+        const current = (await store.get(id)) ?? updated;
+        updated = await store.update(
+          id,
+          { comments: [...(current.comments ?? []), notice] },
+          { expected: { [ROUND_FIELD]: current.round, rescoped_at: current.rescoped_at } }
+        );
       }
     } catch (err) {
       // Same posture as the commit try/catch below: a check against a *human-readable* prose
@@ -1113,11 +1134,50 @@ function approvalPatchForComment({ task, text, author, actor }) {
  * Unlike approval, this has no "must be parked in a specific status" condition: a card at the
  * round cap is `blocked`, and that is the only status the cap ever parks it in.
  */
-function rescopePatchForComment({ task, text, author, actor }) {
+function rescopePatchForComment({ task, text, author, actor, running }) {
   if (!roundCapReached(task)) return null;
   if (!isRescopeMarker(text)) return null;
   if (isAgentActor(actor) || isAgentActor(author)) return null;
+  if (isNamelessActor(actor)) return null; // as for an approval: nobody is named
+  if (running) return null;
   return rescopeRecord({ actor: author });
+}
+
+/**
+ * A comment that records an answer from Codex (src/lib/roundCap.js). Returns null for every other
+ * comment. One that starts with the marker either lifts the cap for one more round or is refused
+ * as a whole, so a card never carries an answer that looks as if it counted.
+ */
+function codexLiftForComment({ task, text, author, actor, recordedBy, running }) {
+  if (!isCodexAnswer(text)) return null;
+  if (isAgentActor(actor) || isAgentActor(author)) {
+    throw new HttpError(409, `An agent of the board can't lift the round limit of ${task.id}.`);
+  }
+  if (isNamelessActor(actor)) {
+    throw new HttpError(409, namelessActorMessage(task.id, "record an answer from Codex"));
+  }
+  if (running) {
+    throw new HttpError(409, `${task.id} has an active run. Its round limit can only be lifted after the run.`);
+  }
+  const parsed = parseCodexAnswer(text);
+  if (parsed.problem) {
+    throw new HttpError(400, `This answer from Codex can't be recorded: ${parsed.problem}. The form is:\n\n${codexAnswerFormat(task.id)}`);
+  }
+  if (parsed.card !== task.id) {
+    throw new HttpError(409, `This answer from Codex is for ${parsed.card}, not for ${task.id}.`);
+  }
+  // The limit parks a card in `blocked` and nowhere else. An approval needs `review` or ends the
+  // card, so this also keeps the two from writing the comments at the same time.
+  if (task.status !== "blocked") {
+    throw new HttpError(409, `${task.id} is "${task.status}". Its round limit can only be lifted while it is "blocked".`);
+  }
+  if (!roundCapReached(task)) {
+    throw new HttpError(409, `${task.id} has not reached its round limit, so there is nothing to lift.`);
+  }
+  if (codexAnswerUsed(task, parsed.answer)) {
+    throw new HttpError(409, `The answer "${parsed.answer}" has already lifted the limit of ${task.id} once. A new limit needs a new answer.`);
+  }
+  return { answer: parsed.answer, recordedBy, patch: codexLiftRecord({ recordedBy }) };
 }
 
 /**
@@ -1177,9 +1237,10 @@ async function handleAddComment(
   taskStoreKind,
   hub,
   orchestrator,
-  restartCoordinator
+  restartCoordinator,
+  { body: readBefore, attempt = 1, ordinary = false } = {}
 ) {
-  const body = requireJsonObject(await readJsonBody(req));
+  const body = readBefore ?? requireJsonObject(await readJsonBody(req));
   if (typeof body.text !== "string" || body.text.trim().length === 0) {
     throw new HttpError(400, "text is required and must be a non-empty string");
   }
@@ -1196,10 +1257,21 @@ async function handleAddComment(
   }
 
   const text = body.text.trim();
+  const running = Boolean(orchestrator?.isRunning?.(id) || orchestrator?.activeCardIds?.has(id));
+  // `ordinary`: a first try found this comment to be just a comment. It stays one on every retry,
+  // whatever the card has become since.
+  const codexLift = ordinary ? null : codexLiftForComment({
+    task,
+    text,
+    author,
+    actor: actorFromHeaders(req.headers),
+    recordedBy: recordedActorFromHeaders(req.headers),
+    running
+  });
   const comment = { author, text, timestamp: new Date().toISOString() };
   const comments = [...(task.comments ?? []), comment];
 
-  const approval = approvalPatchForComment({
+  const approval = ordinary ? null : approvalPatchForComment({
     task,
     text,
     author,
@@ -1227,11 +1299,12 @@ async function handleAddComment(
 
   // T-0344: the rescope-by-comment path. Independent of `approval` above -- a comment's first
   // line can match at most one of the two distinct marker sets, so the two never fire together.
-  const rescope = rescopePatchForComment({
+  const rescope = ordinary ? null : rescopePatchForComment({
     task,
     text,
     author,
-    actor: actorFromHeaders(req.headers)
+    actor: actorFromHeaders(req.headers),
+    running
   });
   if (rescope) {
     // Same reasoning as the approval confirmation above: written in the SAME update as the
@@ -1243,13 +1316,46 @@ async function handleAddComment(
     });
   }
 
-  const statePatch = { comments, ...(approval ? { status: "done", ...approval } : {}), ...(rescope ?? {}) };
+  if (codexLift) {
+    comments.push({
+      author: "assembled-board",
+      text: codexLiftRecordedComment({ ...codexLift, liftedAt: codexLift.patch.rescoped_at }),
+      timestamp: codexLift.patch.rescoped_at
+    });
+  }
+
+  const statePatch = {
+    comments,
+    ...(approval ? { status: "done", ...approval } : {}),
+    ...(rescope ?? {}),
+    ...(codexLift?.patch ?? {})
+  };
 
   let updated;
   try {
-    updated = await store.update(id, statePatch, eventActorOption(recordedActorFromHeaders(req.headers)));
+    updated = await store.update(id, statePatch, {
+      // This write carries the whole list of comments. If the limit was reached or lifted after the
+      // card was read, the list is old and would lose the record of that. Not for an approval: its
+      // card is in `review`, where no answer from Codex counts, and it must not run twice.
+      ...(approval
+        ? {}
+        : {
+            expected: {
+              [ROUND_FIELD]: task.round,
+              rescoped_at: task.rescoped_at,
+              ...(codexLift ? { status: task.status } : {})
+            }
+          }),
+      ...eventActorOption(recordedActorFromHeaders(req.headers))
+    });
   } catch (err) {
-    throw new HttpError(400, err.message);
+    if (err instanceof StaleWriteError && attempt < 3) {
+      return handleAddComment(
+        store, id, req, res, repoRoot, tasksDir, taskStoreKind, hub, orchestrator, restartCoordinator,
+        { body, attempt: attempt + 1, ordinary: !codexLift && !rescope }
+      );
+    }
+    throw new HttpError(err instanceof StaleWriteError ? err.statusCode : 400, err.message);
   }
 
   if (taskStoreKind !== "db" && repoRoot && tasksDir && autoCommitCardsOnCreateFromEnv()) {
