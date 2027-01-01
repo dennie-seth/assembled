@@ -141,7 +141,11 @@ command in a Scheduled Task or NSSM service as a follow-up.
      from check 1 (`172.18.192.0/20` is shown as `172.18.192.0/255.255.240.0`). `Profile` `Any` matters,
      because `Get-NetConnectionProfile` on this PC does not show which profile the network of WSL has.
 
-  **If checks 2 and 3 are good, change nothing in the firewall.**
+     This check does not cover every limit that a rule can have. A rule that is also limited to a local
+     address, a remote port, an interface or a service looks good here and can still let nothing through.
+
+  **If checks 2 and 3 are good, change nothing in the firewall.** They do not prove that the path works. Only the
+  connection test from WSL at the end of this section does.
 
   **The only change described here is to create the port rule,** and only if checks 1 and 2 are good
   and no rule with that name exists at all: check 3 and the next command each print no rule, and only the error
@@ -168,8 +172,9 @@ command in a Scheduled Task or NSSM service as a follow-up.
   ```powershell
   wsl.exe -d Ubuntu-24.04 --exec curl -q --noproxy "*" -fsS -m 15 http://172.18.192.1:8188/system_stats
   ```
-  It works if ComfyUI's JSON comes back and `$LASTEXITCODE` is `0`. If not, that alone does not prove
-  that the firewall is the cause.
+  It works if ComfyUI's JSON comes back and `$LASTEXITCODE` is `0`. Only this proves that WSL reaches ComfyUI.
+  If it fails, that alone does not prove that the firewall is the cause. If it fails although check 3 is good,
+  change nothing, and show the owner of this PC the output of all three checks and of this test.
   (Use the gateway IP: this PC uses NAT-mode WSL networking, so `localhost` inside WSL does not reach ComfyUI
   on Windows.)
 
