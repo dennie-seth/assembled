@@ -45,13 +45,14 @@ async function makeRepos() {
   const pusher = path.join(root, "pusher");
   await fs.mkdir(worktreesDir, { recursive: true });
   sh(root, "init", "-q", "--bare", "-b", "develop", origin);
-  sh(root, "clone", "-q", origin, pusher);
+  // No line-ending conversion, whatever the machine's git is set to: the tests compare whole files.
+  sh(root, "clone", "-q", "-c", "core.autocrlf=false", origin, pusher);
   configure(pusher);
   sh(pusher, "checkout", "-q", "-b", "develop");
   await commitFile(pusher, "README.md", "base\n");
   await commitFile(pusher, LEDGER, '{"cards":[]}\n');
   sh(pusher, "push", "-q", "origin", "develop");
-  sh(root, "clone", "-q", origin, worktreeDir);
+  sh(root, "clone", "-q", "-c", "core.autocrlf=false", origin, worktreeDir);
   configure(worktreeDir);
   sh(worktreeDir, "checkout", "-q", "-b", `feature/${TASK_ID}`);
   const developOnOrigin = async (rel, content) => {
@@ -916,6 +917,167 @@ describe("T-0508 fix round: cancel, abort check, base, comment texts, fetch limi
       expect(runner.calls[1].phase).toBe("reviewer");
       expect(developInHead).toBe(true);
       expect(git.abortMerge).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("T-0534: a real conflict from the review to the push, and the ledger on an ordinary branch", () => {
+  let repos;
+  let logEvents;
+  beforeEach(async () => {
+    repos = await makeRepos();
+    logEvents = [];
+  });
+  afterEach(async () => {
+    await rmTemp(repos.root);
+  });
+
+  const hasMergeHead = (cwd) => {
+    try {
+      sh(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const isAncestor = (cwd, commit, of = "HEAD") => {
+    try {
+      sh(cwd, "merge-base", "--is-ancestor", commit, of);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /** A git whose `push` records the head it was called with (the push itself stays a stand-in). */
+  function recordingGit() {
+    const pushedHeads = [];
+    const git = makeGit({
+      push: vi.fn(async ({ worktreeDir }) => {
+        pushedHeads.push(sh(worktreeDir, "rev-parse", "HEAD"));
+      })
+    });
+    return { git, pushedHeads };
+  }
+
+  /** develop and the branch both change shared.txt; develop moves again during the review. */
+  async function conflictRun({ resolve }) {
+    await commitFile(repos.pusher, "shared.txt", "develop side\n", "develop shared");
+    sh(repos.pusher, "push", "-q", "origin", "develop");
+    const seen = {};
+    const store = makeStore(baseTask());
+    const { git, pushedHeads } = recordingGit();
+    const runner = makeRunner(async (call) => {
+      if (call.phase === "implementer") {
+        await commitFile(call.worktreeDir, "shared.txt", "branch side\n", "implement");
+        seen.implementerHead = sh(call.worktreeDir, "rev-parse", "HEAD");
+        return undefined;
+      }
+      if (call.phase === "reviewer") {
+        seen.reviewerHead = sh(call.worktreeDir, "rev-parse", "HEAD");
+        seen.reviewerStatus = sh(call.worktreeDir, "status", "--porcelain");
+        seen.reviewerMerging = hasMergeHead(call.worktreeDir);
+        seen.reviewerFile = await fs.readFile(path.join(call.worktreeDir, "shared.txt"), "utf8");
+        seen.developCommit = await repos.developOnOrigin("late.txt", "late\n");
+        return { verdict: "PASS" };
+      }
+      seen.mergePrompt = call.prompt;
+      seen.mergeStatusBefore = sh(call.worktreeDir, "status", "--porcelain");
+      if (resolve) {
+        await fs.writeFile(path.join(call.worktreeDir, "shared.txt"), "resolved by the stand-in\n");
+        sh(call.worktreeDir, "add", "-A");
+        sh(call.worktreeDir, "commit", "-q", "--no-edit");
+      }
+      return undefined;
+    });
+    const orchestrator = makeOrchestrator({ store, git, runner, worktreesDir: repos.worktreesDir, logEvents });
+    await orchestrator.runCard(TASK_ID);
+    return { seen, store, git, pushedHeads, runner };
+  }
+
+  it("one run: the early merge is undone, the PASS merge is resolved by the agent and pushed with develop's newest commit", async () => {
+    const { seen, store, pushedHeads, runner } = await conflictRun({ resolve: true });
+
+    expect(runner.calls.map((c) => c.phase)).toEqual(["implementer", "reviewer", "merge-conflict"]);
+    // Before the review: develop was really merged, conflicted, and the merge was undone.
+    const earlyMerge = logEvents.filter((e) => /merge before review/.test(e.message ?? ""));
+    expect(earlyMerge).toHaveLength(1);
+    expect(earlyMerge[0].message).toMatch(/origin\/develop conflicts in shared\.txt; merge aborted/);
+    expect(seen.reviewerHead).toBe(seen.implementerHead);
+    expect(seen.reviewerStatus).toBe("");
+    expect(seen.reviewerMerging).toBe(false);
+    expect(seen.reviewerFile).toBe("branch side\n");
+    // After the PASS: the merge conflicts again and the stand-in agent got it mid-merge.
+    expect(seen.mergePrompt).toContain("shared.txt");
+    expect(seen.mergeStatusBefore).toMatch(/^(UU|AA) shared\.txt/m);
+
+    // Two pushes: the tested head, then the resolved merge.
+    expect(pushedHeads).toHaveLength(2);
+    expect(pushedHeads[0]).toBe(seen.implementerHead);
+    const pushedHead = pushedHeads[1];
+    expect(pushedHead).toBe(sh(repos.worktreeDir, "rev-parse", "HEAD"));
+    expect(isAncestor(repos.worktreeDir, seen.developCommit, pushedHead)).toBe(true);
+    expect(isAncestor(repos.worktreeDir, seen.implementerHead, pushedHead)).toBe(true);
+    expect(sh(repos.worktreeDir, "show", `${pushedHead}:shared.txt`)).toBe("resolved by the stand-in");
+    // git grep exits 1 when nothing matches, and with more than 1 when it fails.
+    let grepExit = 0;
+    try {
+      sh(repos.worktreeDir, "grep", "-l", "-E", "^(<<<<<<< |>>>>>>> )", pushedHead);
+    } catch (err) {
+      grepExit = err.status;
+    }
+    expect(grepExit).toBe(1);
+    expect(hasMergeHead(repos.worktreeDir)).toBe(false);
+    expect(sh(repos.worktreeDir, "status", "--porcelain")).toBe("");
+
+    const card = await store.get(TASK_ID);
+    expect(card.status).toBe("review");
+    expect(card.commit).toBe(pushedHead);
+    const comments = card.comments.filter((c) => /has not tested this combination/i.test(c.text));
+    expect(comments).toHaveLength(1);
+    expect(comments[0].text).toContain(seen.implementerHead);
+    expect(comments[0].text).toContain(pushedHead);
+    expect(comments[0].text).toContain(seen.developCommit);
+  });
+
+  it("a conflict the agent leaves unresolved is not pushed, and the card names the file", async () => {
+    const { seen, store, pushedHeads, runner } = await conflictRun({ resolve: false });
+    expect(runner.calls.map((c) => c.phase)).toEqual(["implementer", "reviewer", "merge-conflict"]);
+    // Only the tested head was pushed; the conflicted merge never was.
+    expect(pushedHeads).toEqual([seen.implementerHead]);
+    const card = await store.get(TASK_ID);
+    expect(card.status).not.toBe("review");
+    const text = [card.body, ...card.comments.map((c) => c.text)].join("\n");
+    expect(text).toMatch(/not fully resolved/i);
+    expect(text).toContain("shared.txt");
+  });
+
+  describe("the ledger on an ordinary branch", () => {
+    const developLedger = '{"cards":[{"id":"T-0001"}]}\n';
+
+    async function ledgerRun() {
+      const developHead = await repos.developOnOrigin(LEDGER, developLedger);
+      const store = makeStore(baseTask());
+      const { git, pushedHeads } = recordingGit();
+      const runner = makeRunner(async (call) => {
+        if (call.phase === "implementer") {
+          return commitFile(call.worktreeDir, "feature.txt", "feature\n", "implement");
+        }
+        return call.phase === "reviewer" ? { verdict: "PASS" } : undefined;
+      });
+      const orchestrator = makeOrchestrator({ store, git, runner, worktreesDir: repos.worktreesDir, logEvents });
+      await orchestrator.runCard(TASK_ID);
+      return { developHead, store, pushedHeads, runner };
+    }
+
+    it("leaves the ledger exactly as develop has it, and puts no card from the live store in it", async () => {
+      const { developHead, store, pushedHeads } = await ledgerRun();
+      expect((await store.get(TASK_ID)).status).toBe("review");
+      const pushedHead = pushedHeads.at(-1);
+      expect(sh(repos.worktreeDir, "show", `${pushedHead}:${LEDGER}`)).toBe(developLedger.trim());
+      expect(await fs.readFile(path.join(repos.worktreeDir, LEDGER), "utf8")).toBe(developLedger);
+      expect(sh(repos.worktreeDir, "diff", "--name-only", developHead, pushedHead)).not.toContain(LEDGER);
+      expect(sh(repos.worktreeDir, "show", `${pushedHead}:${LEDGER}`)).not.toContain(TASK_ID);
     });
   });
 });
