@@ -18,14 +18,14 @@ item_instance
   origin_palette SMALLINT      which universe it came from -> renders its chroma
   holder         UUID | NULL   current player, or NULL if in world/escrow
   anchor         (archetype_id, anchor_tag) | NULL
-  custody_depth  INT           how many universes it has passed through
+  custody_depth  INT           how many times it changed custody (INV-5)
   version        INT           optimistic-concurrency guard (INV-2)
   created_at     TIMESTAMPTZ
 ```
 
 - Some item **types** have multiple instances in existence.
 - Two instances of the same type are mechanically identical but historically distinct.
-- `custody_depth` is free lore for one integer: *"this passed through 14 universes before it reached you."* Surface it.
+- `custody_depth` is free lore for one integer: *"this passed through 14 universes before it reached you."* Surface it. It counts changes of custody, not different universes, so the lore line is figurative.
 - `origin_palette` drives the chroma rule from `01-vision.md` §8 — an item's travel history is visible in its colour.
 
 ---
@@ -209,4 +209,4 @@ Enemy layer is **local per universe** — see `01-vision.md` §7.
 | 2026-08-01 | v5: E-7 resolved — ambient Poisson spawn per (archetype, tag, tier); uniques seeded once at launch, never respawned | Claude, rev. @DennieSeth |
 | 2026-08-02 | v5: status line corrected (header said v2, changelog ran to v5) | Claude, rev. pending |
 | 2026-12-28 | **T-0493: held bleed is 60–75 min** (§5 timer table and the uniques note), per DL-20; it still said 60–90 | Claude, rev. pending |
-| 2027-01-01 | **T-0522, after the review of PR 526:** a chain-tear puzzle always delivers its key, as the one exception to the cap; extra keys leave when they bleed (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |
+| 2027-01-01 | **T-0522, after the review of PR 526:** a chain-tear puzzle always delivers its key, as the one exception to the cap; extra keys leave when they bleed; §1 says what `custody_depth` counts (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |

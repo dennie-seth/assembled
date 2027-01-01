@@ -32,7 +32,7 @@ Deterministic. Hold at every instant. Unit-testable at P=2.
 | **INV-2** | No duplication | Instance UUID appears exactly once across all custody tables. Every transfer is a compare-and-swap on `version`; the loser of a race fails, never merges. |
 | **INV-3** | Conservation | `Δ total = spawns − unlanded_bleeds − transmute_sink`. A chain-tear key from its puzzle counts as a spawn. Leave / use / death / **quit** / a bleed that lands / transfer are moves and change nothing. |
 | **INV-4** | Escrow atomicity | Payment and release are one transaction. No observable state where both parties hold, or neither. |
-| **INV-5** | Custody monotonic | `custody_depth` strictly increases on transfer. Never decreases, never resets. |
+| **INV-5** | Custody monotonic | `custody_depth` strictly increases on transfer. Never decreases, never resets. It counts changes of custody, so it also rises when a used key lands in the same universe (DL-38). |
 | **INV-10** | Bleed termination | No instance is held longer than `T_max` without transfer. There is no permanent resting state. |
 | **INV-11** | Session uniqueness | At most one live session per identity. Enforced server-side by lease, not by client honesty. |
 | **INV-12** | Tag completeness | Every variant implements every anchor tag its archetype declares. **Build-time check** — a missing tag fails the build, never ships. |
@@ -119,4 +119,4 @@ Deliberately small — a few hundred lines, no engine, no server.
 | 2026-08-02 | INV-9/O-2 updated for revised room budget — up to 18 rooms from 1–3 archetypes (was ~15 rooms from 5–7 archetypes) | Claude, rev. @DennieSeth |
 | 2026-08-02 | INV-9/O-2 narrowed to **exactly 3 archetypes** per run (was 1–3), 5–8 rooms each | Claude, rev. @DennieSeth |
 | 2026-08-08 | INV-9 wording clarified: invariant is distribution-stability across P, not per-player similarity; within-population variance explicitly acknowledged as compatible (T-0157) | Claude (Sonnet 4.6) |
-| 2027-01-01 | **T-0522, after the review of PR 526:** INV-6 names its one exception, the chain-tear key; INV-3, INV-7 and INV-8 fit it (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |
+| 2027-01-01 | **T-0522, after the review of PR 526:** INV-6 names its one exception, the chain-tear key; INV-3, INV-7 and INV-8 fit it; INV-5 says what it counts (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |
