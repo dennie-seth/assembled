@@ -23,7 +23,7 @@
  *
  * - **A recorded answer from Codex** (`parseCodexAnswer`), the usual way since Dennie's message of
  *   1 January 2027. It sets `round` to one below the cap, so it is good for exactly one further
- *   round, and each answer counts once.
+ *   round, and each answer counts once: for one card, one time.
  * - **A person's `RESCOPED`**, as before: it resets `round` to 0.
  *
  * Both stamp `rescoped_by`/`rescoped_at`. Like the approval gate, this guards against mistakes and
@@ -78,13 +78,20 @@ const CODEX_ANSWER_FIELDS = Object.freeze(["Card", "Answer", "Reason", "Next rou
 const CODEX_ANSWER_FIELD_RE = /^(Card|Answer|Reason|Next round):(.*)$/i;
 const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u;
 const ROUND_LIMIT_LIFTED_PREFIX = "ROUND LIMIT LIFTED";
+/** Longer than any real answer needs to be. */
+const MAX_CODEX_ANSWER_LENGTH = 10000;
+const MAX_REFERENCE_LENGTH = 300;
+/** A file or an id: letters, digits, `.`, `_`, `-` and slashes, with or without a drive. */
+const LOCAL_REFERENCE_RE = /^(?:file:\/\/)?\/?(?:[A-Za-z]:[/\\])?[A-Za-z0-9._/\\-]+$/i;
+/** A link: host and path, and for a comment on GitHub its anchor. No query and no other anchor. */
+const WEB_REFERENCE_RE = /^https?:\/\/([A-Za-z0-9.-]+)(?::\d+)?\/([A-Za-z0-9._/~+-]+)(?:#((?:issuecomment-|discussion_r|pullrequestreview-)\d+))?$/i;
 
 /** The format, as shown in every refusal and in the comment of a parked card. */
 export function codexAnswerFormat(taskId) {
   return (
     "CODEX ANSWER\n" +
     `Card: ${taskId}\n` +
-    "Answer: <where Codex's answer is kept: a file, a link or an id>\n" +
+    "Answer: <where Codex's answer is kept: a file with its folder, a link or an id, without spaces>\n" +
     "Reason: <why one more round is worth it>\n" +
     "Next round: <what it must do differently>"
   );
@@ -93,7 +100,7 @@ export function codexAnswerFormat(taskId) {
 /** Is this comment meant to record an answer from Codex? Only the first non-empty line counts. */
 export function isCodexAnswer(text) {
   if (typeof text !== "string") return false;
-  return text.trim().split(/\r?\n/)[0].trim().toLowerCase() === CODEX_ANSWER_MARKER;
+  return text.trim().split(/\r?\n/, 1)[0].trim().toLowerCase() === CODEX_ANSWER_MARKER;
 }
 
 /** A guard against "ok", no judgement of the text. */
@@ -108,6 +115,7 @@ function hasThreeWords(value) {
  */
 export function parseCodexAnswer(text) {
   if (!isCodexAnswer(text)) return { problem: 'the first line is not "CODEX ANSWER"' };
+  if (text.length > MAX_CODEX_ANSWER_LENGTH) return { problem: `it is longer than ${MAX_CODEX_ANSWER_LENGTH} characters` };
   const values = new Map();
   let current = null;
   for (const line of text.trim().split(/\r?\n/).slice(1)) {
@@ -127,6 +135,14 @@ export function parseCodexAnswer(text) {
     const value = values.get(field) ?? "";
     if (!LETTER_OR_DIGIT_RE.test(value) || /^<[^>]*>$/.test(value)) return { problem: `"${field}:" is missing or empty` };
   }
+  const reference = values.get("Answer");
+  if (reference.length > MAX_REFERENCE_LENGTH || referenceParts(reference) === null) {
+    return {
+      problem:
+        '"Answer:" must be one file (its folder and name, with plain letters, digits, ".", "_" and "-"), one link ' +
+        `without "?", or one id, without spaces, "." or ".." parts and at most ${MAX_REFERENCE_LENGTH} characters long`
+    };
+  }
   for (const field of ["Reason", "Next round"]) {
     if (!hasThreeWords(values.get(field))) return { problem: `"${field}:" needs at least three words` };
   }
@@ -138,18 +154,55 @@ export function parseCodexAnswer(text) {
   };
 }
 
-/** The same reference is the same text, apart from spaces and the way Unicode writes it. Case counts. */
-function normalizeReference(reference) {
-  return reference.normalize("NFC").trim().replace(/\s+/g, " ");
+/** One name in a path. So "", "." and ".." are none, nor is a name with a sign at its end. */
+const PATH_NAME_RE = /^[._]?[a-z0-9](?:[a-z0-9._~+-]*[a-z0-9])?$/;
+/** What can follow the name of a file: ".md", also more than one. ".2" in "v1.2" is no ending. */
+const FILE_ENDING_RE = /(?<=[a-z0-9])[._~+-]*\.[0-9]*[a-z][a-z0-9._~+-]*$/;
+
+/** The names in a path, the last one without the ending of a file, or null if one is no name. */
+function pathParts(path) {
+  const parts = path.split(/[/\\]/);
+  if (!parts.every((part) => PATH_NAME_RE.test(part))) return null;
+  return [...parts.slice(0, -1), parts.at(-1).replace(FILE_ENDING_RE, "")];
 }
 
-/** Did this answer already lift the cap of `task` once? Read from the board's own confirmations. */
-export function codexAnswerUsed(task, reference) {
-  return (task.comments ?? []).some((comment) => {
-    if (comment.author !== "assembled-board" || !comment.text?.startsWith(ROUND_LIMIT_LIFTED_PREFIX)) return false;
-    const line = comment.text.split("\n").find((one) => one.startsWith("Answer: "));
-    return line !== undefined && normalizeReference(line.slice("Answer: ".length)) === normalizeReference(reference);
-  });
+/**
+ * A reference as a list of names, so that one file has one form, or null if it is none.
+ */
+function referenceParts(reference) {
+  const text = reference.slice(0, MAX_REFERENCE_LENGTH).toLowerCase();
+  const web = WEB_REFERENCE_RE.exec(text);
+  if (!web && !LOCAL_REFERENCE_RE.test(text)) return null;
+  if (!web) return pathParts(text.replace(/^(?:file:\/\/)?\/?(?:[a-z]:[/\\])?/, ""));
+  const [, host, path, anchor] = web;
+  const parts = pathParts(path);
+  if (parts === null || !PATH_NAME_RE.test(host)) return null;
+  return [host, ...parts, ...(anchor ? [`#${anchor}`] : [])];
+}
+
+/**
+ * Do two references name the same answer? Also if one is the end of the other: the same file with
+ * a longer or a shorter path. In doubt this says yes, and the answer has to be kept under a new name.
+ */
+export function isSameReference(one, other) {
+  const [short, long] = [referenceParts(one) ?? [], referenceParts(other) ?? []].sort((a, b) => a.length - b.length);
+  return short.length > 0 && short.every((part, i) => part === long[long.length - short.length + i]);
+}
+
+/**
+ * The id of the card whose limit this answer has lifted already, or null. `tasks` is every card of
+ * the board: an answer counts for one card only. Read from the board's own confirmations; no
+ * request can write one (see `isReservedName` in approvalGate.js).
+ */
+export function codexAnswerUsedOn(tasks, reference) {
+  const used = tasks.find((task) =>
+    (task.comments ?? []).some((comment) => {
+      if (comment.author !== "assembled-board" || !comment.text?.startsWith(ROUND_LIMIT_LIFTED_PREFIX)) return false;
+      const line = comment.text.split("\n").find((one) => one.startsWith("Answer: "));
+      return line !== undefined && isSameReference(line.slice("Answer: ".length), reference);
+    })
+  );
+  return used?.id ?? null;
 }
 
 /** The patch for a recorded answer: one further round, and who recorded it. */
@@ -161,11 +214,11 @@ export function codexLiftRecord({ recordedBy, now = new Date() }) {
   };
 }
 
-/** The board's confirmation. Its `Answer:` line is what `codexAnswerUsed` reads later. */
+/** The board's confirmation. Its `Answer:` line is what `codexAnswerUsedOn` reads later. */
 export function codexLiftRecordedComment({ answer, recordedBy, liftedAt }) {
   return (
     `${ROUND_LIMIT_LIFTED_PREFIX} -- for one more round, by an answer from Codex that ${recordedBy} ` +
-    `recorded at ${liftedAt}. This answer can't be used again on this card.\n\nAnswer: ${answer}`
+    `recorded at ${liftedAt}. This answer can't be used again, on this card or another.\n\nAnswer: ${answer}`
   );
 }
 
