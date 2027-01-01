@@ -1,4 +1,5 @@
 import { parseAcceptanceCriteriaWithContinuations } from "../lib/acceptanceCriteria.js";
+import { detectUnseenEvidence } from "./unseenEvidenceWarning.js";
 import { classifyAcceptanceItem, hasUnnegatedEditCue, hasUnnegatedMatch } from "./structuralUnsatisfiability.js";
 
 /**
@@ -226,6 +227,9 @@ export function checkAcceptanceAuthoringPreflight(task, ctx = {}) {
     if (bReasons) reasons.push(...bReasons);
 
     reasons.push(...detectHardcodedCounts(item.text));
+
+    // T-0514: warn-only, same shared detector the run-start check reads.
+    reasons.push(...detectUnseenEvidence(item.text).map((r) => `Unseen evidence -- ${r}.`));
 
     if (reasons.length > 0) {
       flags.push({ text: item.text, reasons });
