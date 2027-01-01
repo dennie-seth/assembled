@@ -36,6 +36,13 @@ const section = (text, re) => {
   return all.slice(start, end).join("\n");
 };
 
+/** The text of DL-38: up to the next "## DL-" heading, or the end of the file. */
+const dl38 = (log) => {
+  const start = log.indexOf("## DL-38 ");
+  const next = log.slice(start + 1).search(/^## DL-/m);
+  return next < 0 ? log.slice(start) : log.slice(start, start + 1 + next);
+};
+
 const DOCS = {
   "01": "01-vision.md",
   "03": "03-net-protocol.md",
@@ -274,9 +281,9 @@ describe("03 — the protocol carries the rules", () => {
 describe("decision log — DL-38 holds the four rules", () => {
   const log = readDoc("decision-log.md");
   const heads = [...log.matchAll(/^## (DL-\d+) /gm)].map((m) => m[1]);
-  const entry = log.slice(log.indexOf("## DL-38 "));
-  it("is the last entry, with the next free number", () => {
-    expect(heads.at(-1)).toBe("DL-38");
+  const entry = dl38(log);
+  it("comes directly after DL-37, with the next free number", () => {
+    expect(heads.indexOf("DL-38")).toBe(heads.indexOf("DL-37") + 1);
     expect(heads.filter((h) => h === "DL-38")).toHaveLength(1);
   });
   it("names Claude and Codex, the date and the basis", () => {
@@ -301,6 +308,106 @@ describe("decision log — DL-38 holds the four rules", () => {
   it("holds rule 4: an unlock that spends an item carries a transfer_id", () => {
     expect(entry).toMatch(/spends an item is a transfer/);
     expect(entry).toMatch(/`transfer_id`/);
+  });
+});
+
+describe("decision log — DL-38 rules 5 to 9 (1 January 2027)", () => {
+  const entry = dl38(readDoc("decision-log.md"));
+  it("has rules 5 to 9, each by Claude and Codex on 1 January 2027, reversible by Dennie", () => {
+    for (const n of [5, 6, 7, 8, 9]) {
+      expect(entry, "rule " + n).toMatch(new RegExp("^" + n + "\\. ", "m"));
+    }
+    const marks = entry.match(/Claude and Codex, 1 January 2027\. Dennie can reverse it\./g) ?? [];
+    expect(marks, "each of rules 5 to 9 carries the mark").toHaveLength(5);
+  });
+  it("has the paragraphs on farming and on what is not built", () => {
+    expect(entry).toMatch(/What limits farming, and what does not\./);
+    expect(entry).toMatch(/Not built yet\./);
+  });
+  it("rule 5 makes the puzzle always deliver, as the only exception to INV-6", () => {
+    expect(entry).toMatch(/always delivers its chain-tear key/);
+    expect(entry).toMatch(/only exception\s+to INV-6/);
+  });
+  it("rule 4 ties use, unlock and receipt into one transaction through /v1/unlocks only", () => {
+    expect(entry).toMatch(/one\s+transaction/);
+    expect(entry).toMatch(/`POST \/v1\/unlocks` only/);
+  });
+});
+
+describe("03 — use, unlock and receipt (1 January 2027)", () => {
+  const text = design(DOCS["03"]);
+  const b = body(text);
+  it("POST /v1/unlocks answers 201 for a new unlock and 200 for an item use", () => {
+    expect(b).toMatch(/-> 201 \{ expires_at \}\s+\(no item\)/);
+    expect(b).toMatch(/-> 200 <receipt>\s+\(via_item_id\)/);
+  });
+  it("expires_at is in the receipt's code block", () => {
+    const m = b.match(/### Receipt[\s\S]*?```[\s\S]*?```/);
+    expect(m?.[0] ?? "").toMatch(/"expires_at"/);
+  });
+  it("the kinds of POST /v1/transfers do not contain use", () => {
+    const kindLine = b.split("\n").find((l) => /"kind": "leave"/.test(l)) ?? "";
+    expect(kindLine).not.toMatch(/"use"/);
+  });
+  it("2005 INVALID_TRANSFER_KIND is in the error table", () => {
+    expect(line(text, /^\| 2005 \|/)).toMatch(/INVALID_TRANSFER_KIND/);
+  });
+  it("§5 returns a stored receipt first and makes use, unlock and receipt one transaction", () => {
+    const s5 = section(text, /^## 5\./);
+    expect(s5).toMatch(/only way to use an item on a lock/);
+    expect(s5).toMatch(/one transaction/);
+    expect(s5).toMatch(/stored receipt[^\n]*is returned first, before the server asks whether the lock is open/);
+  });
+});
+
+describe("04 — data model (1 January 2027)", () => {
+  const text = design("04-data-model.md");
+  it("transfer_receipt has expires_at", () => {
+    const m = body(text).match(/transfer_receipt\s*\([\s\S]*?\n\);/);
+    expect(m?.[0] ?? "").toMatch(/expires_at\s+TIMESTAMPTZ NULL/);
+  });
+  it("§6 says a successful unlock that spends an item is one transaction", () => {
+    expect(section(text, /^## 6\./)).toMatch(/successful unlock that spends an item is one transaction/);
+  });
+});
+
+describe("the puzzle always delivers its key (DL-38)", () => {
+  it("07 §4 names the exception", () => {
+    const s = section(design("07-items-economy.md"), /^## 4\./);
+    expect(s).toMatch(/chain-tear key/);
+    expect(s).toMatch(/DL-38/);
+    expect(s).toMatch(/exception/i);
+  });
+  it("08 INV-6 names the exception", () => {
+    const row = line(design("08-invariants.md"), /^\| \*\*INV-6\*\*/);
+    expect(row).toMatch(/chain-tear key/);
+    expect(row).toMatch(/DL-38/);
+  });
+  it("11 §6 names the exception and when a solve grants none", () => {
+    const s = section(design("11-moment-to-moment.md"), /^## 6\./);
+    expect(s).toMatch(/chain-tear key is always delivered \(DL-38\)/);
+    expect(s).toMatch(/grants none while the tear is open/);
+  });
+  it("11 §7 says the exception never applies to the Climax slot", () => {
+    const s = section(design("11-moment-to-moment.md"), /^## 7\./);
+    expect(s).toMatch(/exception for chain-tear keys in §6 never applies to this slot/);
+  });
+  it("14 §5 and 19 §5 name the exception and DL-38", () => {
+    for (const k of [14, 19]) {
+      const s = section(design(DOCS[k]), /^## 5\./);
+      expect(s, String(k)).toMatch(/delivers it anyway/);
+      expect(s, String(k)).toMatch(/DL-38/);
+    }
+  });
+  it("14 §11 is true again when P is 1", () => {
+    expect(section(design(DOCS[14]), /^## 11\./)).toMatch(/even when P is 1 \(DL-38\)/);
+  });
+  it("19 §5 and both vial rows say the vials belong to the puzzle", () => {
+    const text = design(DOCS[19]);
+    expect(section(text, /^## 5\./)).toMatch(/They belong to the puzzle/);
+    for (const re of [/^\| \*\*Sedative Vial\*\* \|/, /^\| \*\*Antiseptic Vial\*\* \|/]) {
+      expect(line(text, re)).toMatch(/puzzle part/);
+    }
   });
 });
 
