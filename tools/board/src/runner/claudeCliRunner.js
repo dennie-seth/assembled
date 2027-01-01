@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { stopRunScope, isScopeActive, scopeUnitName } from "./runScope.js";
 import { AgentRunner } from "./agentRunner.js";
 import { DEFAULT_KILL_ESCALATION_MS } from "./runState.js";
 
@@ -81,8 +82,17 @@ function isValidMemoryMax(value) {
   return Boolean(size) && Number(size[1]) > 0;
 }
 
+/**
+ * Whether `pgid` may be used as a group number: a whole number above 1. kill(-0) is the board's
+ * own group and kill(-1) is every process of the user, so neither is ever a run's group.
+ */
+function isGroupNumber(pgid) {
+  return Number.isInteger(pgid) && pgid > 1;
+}
+
 /** Whether any process of group `pgid` is still alive (EPERM still means it exists). */
 function groupAlive(pgid) {
+  if (!isGroupNumber(pgid)) return false;
   try {
     process.kill(-pgid, 0);
     return true;
@@ -162,6 +172,8 @@ export class ClaudeCliRunner extends AgentRunner {
     systemdRunCommand = "systemd-run",
     scopeAvailable,
     groupGraceMs = DEFAULT_KILL_ESCALATION_MS,
+    stopScope = stopRunScope,
+    scopeActive = isScopeActive,
     logger = console
   } = {}) {
     super();
@@ -175,15 +187,38 @@ export class ClaudeCliRunner extends AgentRunner {
     this.scopeAvailable = scopeAvailable ?? (() => defaultScopeAvailable(this.hostEnv, this.systemdRunCommand));
     this.logger = logger;
     this.groupGraceMs = groupGraceMs;
+    // A call that throws counts as a failed one, so no cleanup and no stop is cut short by it.
+    this.stopScope = async (...args) => {
+      try {
+        return await stopScope(...args);
+      } catch (error) {
+        return { state: "failed", error };
+      }
+    };
+    this.scopeActive = async (...args) => {
+      try {
+        return await scopeActive(...args);
+      } catch {
+        return null;
+      }
+    };
     this.activeChildren = new Set();
-    // pgid -> promise, for groups whose leader exited while members lived on (own scope: nothing
-    // else ends them). An entry exists only while that group is being ended and is dropped once gone.
+    // child -> its target { runId, pgid, unit, gone }: the one place that remembers "this run's
+    // processes are gone". kill(), _endGroup() and _haltAtLimit() all read and set `gone`.
+    this.targets = new WeakMap();
+    // key (scope unit, else pgid) -> promise, for runs whose leader exited while members lived on.
+    // An entry exists only while that run is being ended and is dropped once gone.
     this.endingGroups = new Map();
+    this.endingTargets = new Map();
     // Pending waits of _endGroup and SIGKILL timers of kill(): stopAll() cancels them at its limit.
     this.sleepers = new Set();
-    this.escalationTimers = new Set();
-    // Set when stopAll() hit its time limit: nothing checks or signals after that.
+    this.escalationTimers = new Map(); // timer -> the target it is for
+    // How stopAll() ended: `halted` at its time limit, `finished` with nothing left or all ended in
+    // time. Everything that waits or signals asks `stopped`, which is either of the two.
     this.halted = false;
+    this.finished = false;
+    // The stopAll() under way, if any: a second call joins it.
+    this.stopping = null;
     this.closing = false;
     this._memoryPlan = null;
   }
@@ -297,15 +332,18 @@ export class ClaudeCliRunner extends AgentRunner {
     if (limit) {
       // T-0486: own memory-limited scope per child, so one run's OOM kill cannot take the board's
       // unit down (OOMPolicy=stop). `systemd-run --scope` execs the command in place: same pid,
-      // so detached/process-group handling and the recorded pid are unchanged. No --unit: systemd
-      // picks a unique scope name per run.
+      // so detached/process-group handling and the recorded pid are unchanged. T-0527: a unique
+      // --unit per run, known before `claude` starts, so the run can be stopped through its scope.
+      const scopeUnit = scopeUnitName(task.id);
       return {
         command: this.systemdRunCommand,
+        scopeUnit,
         args: [
           "--user",
           "--scope",
           "--quiet",
           "--collect",
+          `--unit=${scopeUnit}`,
           `--property=MemoryMax=${limit}`,
           "--property=OOMPolicy=continue",
           // Only systemd-run needs the user session; `env` replaces itself (same pid) and the
@@ -367,13 +405,38 @@ export class ClaudeCliRunner extends AgentRunner {
       return { runId: task.id, child: null, invocation, spawnError: err };
     }
     const run = { runId: task.id, child, invocation, spawnError: null };
+    const target = {
+      runId: task.id,
+      pgid: child && isGroupNumber(child.pid) ? child.pid : null,
+      unit: invocation.scopeUnit ?? null,
+      child: child && typeof child === "object" ? child : null,
+      gone: false,
+      killed: false, // a SIGKILL has reached its scope
+      logged: false
+    };
+    if (target.pgid !== null) {
+      // The new child got this number, so an older run's group that had it is gone: its cleanup
+      // must not signal the new run's group.
+      const older = this.endingTargets.get(target.pgid);
+      if (older) {
+        older.gone = true;
+        this.endingGroups.delete(target.pgid);
+        this.endingTargets.delete(target.pgid);
+      }
+    }
+    if (child && typeof child === "object") this.targets.set(child, target);
+    // All a run records about itself for stopRunScope(): its scope unit.
+    if (target.unit) run.scope = { unit: target.unit };
     if (child && typeof child.once === "function") {
       this.activeChildren.add(child);
       child.once("exit", () => {
         this.activeChildren.delete(child);
-        // The leader just exited: while members of its group live, the number cannot have been
-        // reused, so a live group here is ours. End it right away.
-        if (!this.halted && typeof child.pid === "number" && groupAlive(child.pid)) this._endGroup(child.pid);
+        if (this.stopped || target.gone) return;
+        // The leader just exited. In a scope, whatever is left in it is ours: end it. Without a
+        // scope, while members of its group live the number cannot have been reused, so a live
+        // group here is ours.
+        if (target.unit || (target.pgid !== null && groupAlive(target.pgid))) this._endGroup(target);
+        else target.gone = true; // no leftovers: no later timer of this run may signal this number
       });
       // A child that failed to start emits 'error' and 'close' but never 'exit'.
       child.once("close", () => this.activeChildren.delete(child));
@@ -456,11 +519,15 @@ export class ClaudeCliRunner extends AgentRunner {
    * Ends a group that outlived its leader: SIGTERM, the grace period, a fresh check that the group
    * still exists, then SIGKILL; the entry is dropped once the group is gone. Started once per group.
    */
-  _endGroup(pgid) {
-    if (this.halted) return Promise.resolve();
-    if (this.endingGroups.has(pgid)) return this.endingGroups.get(pgid);
+  _endGroup(target) {
+    if (this.stopped || target.gone) return Promise.resolve();
+    const key = target.unit ?? target.pgid;
+    if (this.endingGroups.has(key)) return this.endingGroups.get(key);
+    // Every step first asks the shared mark: once anything saw the run gone, nothing signals it.
+    const over = () => this.stopped || target.gone;
+    // No new wait once it is over: an answer that comes after the halt must not start a timer.
     const sleep = (ms) =>
-      new Promise((resolve) => {
+      over() ? Promise.resolve() : new Promise((resolve) => {
         const entry = {
           timer: setTimeout(() => {
             this.sleepers.delete(entry);
@@ -471,45 +538,166 @@ export class ClaudeCliRunner extends AgentRunner {
         if (typeof entry.timer.unref === "function") entry.timer.unref();
         this.sleepers.add(entry);
       });
-    const send = (signal) => {
-      try {
-        process.kill(-pgid, signal);
-      } catch {
-        // gone already
+    // A scope is looked at every 250 ms (each look is a systemctl call), a group every 50 ms.
+    const step = target.unit ? 250 : 50;
+    const stillThere = async () => {
+      if (over()) return false;
+      if (target.unit) {
+        const active = await this.scopeActive({ unit: target.unit }, { env: this.hostEnv });
+        if (active === false) target.gone = true;
+        else if (active === null) this._logSignalFailure(target, "is-active", new Error("state unreadable"));
+        return !over();
       }
+      if (!groupAlive(target.pgid)) {
+        target.gone = true;
+        return false;
+      }
+      return true;
     };
     const done = (async () => {
       try {
-        send("SIGTERM");
-        // Look every 50 ms during the grace period: as soon as the group is gone, stop (no SIGKILL).
+        // The group path signals synchronously, before the first await.
+        if ((await this._signalTarget(target, "SIGTERM")) === "gone") return;
+        // Look during the grace period: as soon as the run is gone, stop (no SIGKILL).
         const deadline = Date.now() + this.groupGraceMs;
         for (;;) {
           const left = deadline - Date.now();
           if (left <= 0) break;
-          await sleep(Math.min(50, left));
-          if (this.halted || !groupAlive(pgid)) return;
+          await sleep(Math.min(step, left));
+          // A look is cut off at the grace deadline: a hung systemd call never delays SIGKILL.
+          const left2 = deadline - Date.now();
+          if (left2 <= 0) break;
+          const look = await Promise.race([stillThere(), sleep(left2).then(() => "timeout")]);
+          if (look === "timeout") break;
+          if (look === false) return;
         }
-        if (this.halted || !groupAlive(pgid)) return;
-        send("SIGKILL");
-        // SIGKILL cannot be ignored; wait briefly for the group to disappear, never indefinitely.
-        for (let i = 0; i < 20 && !this.halted && groupAlive(pgid); i += 1) await sleep(50);
+        // A scope was looked at within the last step; a group is checked afresh (synchronously).
+        if (target.unit ? over() : !(await stillThere())) return;
+        await this._signalTarget(target, "SIGKILL");
+        // SIGKILL cannot be ignored; wait briefly for it to disappear, never indefinitely.
+        // One second by the clock from the moment the SIGKILL call returned; a look still under
+        // way (a scope look can take seconds) is cut off at that point, not waited for.
+        const until = Date.now() + 1000;
+        while (!over()) {
+          const left = until - Date.now();
+          if (left <= 0) break;
+          await sleep(Math.min(step, left));
+          const left2 = until - Date.now();
+          if (left2 <= 0) break;
+          const look = await Promise.race([stillThere(), sleep(left2).then(() => "timeout")]);
+          if (look === "timeout" || look === false) return;
+        }
       } finally {
-        this.endingGroups.delete(pgid);
+        // The entry may belong to a newer run with the same number by now.
+        if (this.endingTargets.get(key) === target) {
+          this.endingGroups.delete(key);
+          this.endingTargets.delete(key);
+        }
       }
     })();
-    this.endingGroups.set(pgid, done);
+    this.endingGroups.set(key, done);
+    this.endingTargets.set(key, target);
     return done;
+  }
+
+  /** One line per run naming it, for the first signal that failed for a reason other than "gone". */
+  _logSignalFailure(target, signal, error, { force = false } = {}) {
+    if (target.logged && !force) return;
+    target.logged = true;
+    const what = target.unit ? `scope ${target.unit}` : `process group ${target.pgid}`;
+    // Only a failed SIGTERM is followed by a SIGKILL after the grace period.
+    const tail = signal === "SIGTERM" ? "; will still try SIGKILL after the grace period" : "";
+    this.logger.warn(
+      `ClaudeCliRunner: ${signal} to the ${what} of run ${target.runId} failed (${error?.code ?? error?.message ?? error})${tail}`
+    );
+  }
+
+  /**
+   * Signals a process group. For a run without a scope "gone" (ESRCH) sets the shared mark; for a
+   * run with a scope it never does (the scope decides). Any other error is logged once.
+   */
+  _signalGroup(target, signal) {
+    if (target.gone) return "gone";
+    // After the limit nothing signals. A child that never started has no group.
+    if (this.stopped || !isGroupNumber(target.pgid)) return "failed";
+    try {
+      process.kill(-target.pgid, signal);
+      return "sent";
+    } catch (err) {
+      if (err && err.code === "ESRCH") {
+        if (target.unit) return "absent";
+        target.gone = true;
+        return "gone";
+      }
+      this._logSignalFailure(target, signal, err);
+      return "failed";
+    }
+  }
+
+  /**
+   * Signals a run: through its scope when it has one (any member, also one in a group of its own),
+   * else through its process group. Returns "sent", "gone" or "failed". Only when the scope call
+   * failed and `child` (the leader) is still alive AFTER the call does it fall back to the group
+   * number; callers with no live leader pass no child, so they never use the number.
+   */
+  async _signalTarget(target, signal, { child = null } = {}) {
+    if (target.gone) return "gone";
+    if (!target.unit) return this._signalGroup(target, signal);
+    const leaderAlive = () => Boolean(child) && child.exitCode == null && child.signalCode == null;
+    // A "not loaded" answer means "gone" only if the question was asked after the leader ended
+    // (the leader is a member of its own scope). Asked earlier, the scope may just not exist yet.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (this.stopped) return "failed"; // after the end of stopAll() nothing starts a new call
+      const askedWhileAlive = leaderAlive();
+      const res = await this.stopScope({ unit: target.unit }, { signal, env: this.hostEnv });
+      if (res.state === "sent" && signal === "SIGKILL") target.killed = true;
+      if (target.gone) return "gone";
+      if (this.stopped) return res.state === "sent" ? "sent" : "failed";
+      if (res.state === "sent") return "sent";
+      if (res.state === "gone") {
+        if (!askedWhileAlive) {
+          target.gone = true;
+          return "gone";
+        }
+        if (!leaderAlive()) continue; // the leader ended meanwhile: the answer says nothing, ask again
+        // The live leader's own group is surely ours; the escalation goes on.
+        if (!this.stopped && target.pgid !== null) this._signalGroup(target, signal);
+        return "sent";
+      }
+      this._logSignalFailure(target, signal, res.error);
+      // The call can have lasted seconds: look again now. Only a leader that is still alive after
+      // the call proves the number is ours; a reaped one (or a halted runner) never gets it.
+      if (leaderAlive() && !this.stopped && target.pgid !== null && !target.gone) this._signalGroup(target, signal);
+      return "failed";
+    }
+    return "failed";
   }
 
   /**
    * T-0486: a child in its own scope no longer dies with the board's unit, so board shutdown
    * stops every active child itself. Resolves once all have exited or after `timeoutMs`.
    */
-  async stopAll({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
+  stopAll(options = {}) {
     // From this moment no new child can start (see start()).
     this.closing = true;
+    // A call while another one is under way joins it: one set of signals, one deadline (the first
+    // call's, also when the second asks for a shorter one), and both return together. No child
+    // can have been added in between.
+    if (!this.stopping) {
+      this.stopping = this._stopAllOnce(options).finally(() => {
+        this.stopping = null;
+      });
+    }
+    return this.stopping;
+  }
+
+  async _stopAllOnce({ timeoutMs = 10000, escalationMs = 3000 } = {}) {
+    if (this.stopped) return; // an earlier stop has ended: nothing signals any more
     const children = [...this.activeChildren];
-    if (children.length === 0 && this.endingGroups.size === 0) return;
+    if (children.length === 0 && this.endingGroups.size === 0) {
+      this._finish(); // a kill() from before the stop may still have its escalation ahead
+      return;
+    }
     // A child that failed to start emits 'error' and 'close' but never 'exit': either ends the wait.
     const exits = children.map(
       (child) =>
@@ -539,7 +727,21 @@ export class ClaudeCliRunner extends AgentRunner {
       })
     ]);
     clearTimeout(timer);
+    // In the same step as the limit: nothing may run between the last signal and the halt.
     if (limitHit) this._haltAtLimit(children);
+    else this._finish(); // all ended in time: no escalation of kill() may follow
+  }
+
+  /** True once a stop has ended, in whatever way: nothing starts a wait or a signal any more. */
+  get stopped() {
+    return this.halted || this.finished;
+  }
+
+  /** The end of a stop before its limit. An older scope call may still answer; nothing follows it. */
+  _finish() {
+    for (const target of this._owedScopeKill()) this._lastScopeKill(target);
+    this.finished = true;
+    this._cancelTimers();
   }
 
   /**
@@ -548,29 +750,61 @@ export class ClaudeCliRunner extends AgentRunner {
    * checks or signals after this.
    */
   _haltAtLimit(children) {
+    if (this.halted) return;
     // Own groups: a leader that has not exited yet, or an entry of endingGroups that was never dropped.
-    const pgids = new Set(this.endingGroups.keys());
+    const targets = new Set([...this.endingTargets.values(), ...this._owedScopeKill()]);
     for (const child of children) {
+      const target = this.targets.get(child);
+      if (!target) continue;
       const leaderEnded = child.exitCode != null || child.signalCode != null;
-      if (!leaderEnded && typeof child.pid === "number") pgids.add(child.pid);
+      if (!leaderEnded || target.unit) targets.add(target);
     }
-    for (const pgid of pgids) {
-      if (!groupAlive(pgid)) continue;
-      try {
-        process.kill(-pgid, "SIGKILL");
-      } catch {
-        // gone in between
+    for (const target of targets) {
+      if (target.gone) continue;
+      if (target.unit) {
+        this._lastScopeKill(target);
+        // A live leader's own group is surely ours, also while its scope does not exist yet.
+        const leader = target.child;
+        if (leader && leader.exitCode == null && leader.signalCode == null && target.pgid !== null) {
+          this._signalGroup(target, "SIGKILL");
+        }
+        continue;
       }
+      if (!groupAlive(target.pgid)) continue; // also false for a child that never started
+      this._signalGroup(target, "SIGKILL");
     }
     this.halted = true;
+    this._cancelTimers();
+    this.endingGroups.clear();
+    this.endingTargets.clear();
+  }
+
+  /**
+   * Runs with an escalation still ahead whose scope no SIGKILL has reached yet, for example because
+   * the call of the cleanup failed. The end of a stop cancels the timer, so it sends the signal.
+   */
+  _owedScopeKill() {
+    return new Set([...this.escalationTimers.values()].filter((t) => t.unit && !t.gone && !t.killed));
+  }
+
+  /** The last SIGKILL to a scope when a stop ends. Not awaited: the call has its own time limit. */
+  _lastScopeKill(target) {
+    void Promise.resolve(this.stopScope({ unit: target.unit }, { signal: "SIGKILL", env: this.hostEnv }))
+      .then((res) => {
+        if (res && res.state === "failed") this._logSignalFailure(target, "SIGKILL", res.error, { force: true });
+      })
+      .catch(() => {});
+  }
+
+  /** Cancels every pending wait of _endGroup() and every SIGKILL timer of kill(). */
+  _cancelTimers() {
     for (const entry of this.sleepers) {
       clearTimeout(entry.timer);
       entry.resolve();
     }
     this.sleepers.clear();
-    for (const t of this.escalationTimers) clearTimeout(t);
+    for (const t of this.escalationTimers.keys()) clearTimeout(t);
     this.escalationTimers.clear();
-    this.endingGroups.clear();
   }
 
   observe(run) {
@@ -578,48 +812,54 @@ export class ClaudeCliRunner extends AgentRunner {
   }
 
   /**
-   * Sends SIGTERM to the child's whole process group (so a grandchild it spawned via its own
-   * Bash tool -- e.g. a hung `godot --headless` test -- dies too, not just the `claude` process
-   * itself), then escalates to SIGKILL after `escalationMs` if the child is still alive by then.
-   * The escalation matters: a subprocess that traps/ignores SIGTERM (or is stuck in an
-   * uninterruptible read) would otherwise wedge forever even after a "kill". Not cancelled
-   * when `claude` exits first: a grandchild may outlive it, so the group still gets SIGKILL
-   * after the grace period unless it is gone by then or its number is no longer ours.
+   * Sends SIGTERM to the run's whole scope when it has one (a member in a process group of its
+   * own is reached too), else to the child's whole process group (so a grandchild it spawned via
+   * its own Bash tool -- e.g. a hung `godot --headless` test -- dies too), then escalates to
+   * SIGKILL after `escalationMs`. The escalation matters: a subprocess that traps/ignores SIGTERM
+   * (or is stuck in an uninterruptible read) would otherwise wedge forever even after a "kill".
+   * Not cancelled when `claude` exits first: a grandchild may outlive it, so it still gets SIGKILL
+   * after the grace period unless the run is marked gone by then (shared with _endGroup() and
+   * _haltAtLimit()).
    */
   kill(run, { escalationMs = DEFAULT_KILL_ESCALATION_MS, setTimeoutFn = setTimeout } = {}) {
     const child = run && run.child ? run.child : run;
     if (!child || typeof child.kill !== "function") {
       return;
     }
+    if (this.stopped) return; // after the end of stopAll() nothing starts a new signal
 
-    const pid = typeof child.pid === "number" ? child.pid : null;
-    // Once the group turned out to be gone or foreign, no later signal of this kill() goes to it.
-    let dropped = false;
+    const pid = isGroupNumber(child.pid) ? child.pid : null;
+    // The run's shared mark: once any part of the runner saw it gone, no signal goes to it.
+    let target = this.targets.get(child);
+    if (!target) {
+      target = { runId: "unknown", pgid: pid, unit: null, gone: false, logged: false };
+      this.targets.set(child, target);
+    }
     const sendSignal = (signal) => {
-      if (dropped) return;
+      if (target.gone) return;
+      const leaderEnded = child.exitCode != null || child.signalCode != null;
+      if (target.unit) {
+        // Through the scope, not a number. Not awaited: the call has its own time limit.
+        void this._signalTarget(target, signal, { child }).catch(() => {});
+        return;
+      }
       if (pid !== null) {
-        const leaderEnded = child.exitCode != null || child.signalCode != null;
         if (leaderEnded) {
           // Only grandchildren can be left, and only a group we are ending is known to be ours.
-          // Anything else (never had members, or already gone) is never signalled: its number may
-          // belong to another program by now.
-          if (!this.endingGroups.has(pid) || !groupAlive(pid)) {
-            dropped = true;
+          // Anything else (never had members, already gone, or an entry that is another run's under
+          // the same number) is never signalled: its number may belong to another program by now.
+          // A group that _endGroup() already tried SIGKILL on and gave up on loses nothing here:
+          // that attempt was the last one, and nothing proves any more that the number is ours.
+          if (this.endingTargets.get(pid) !== target || !groupAlive(pid)) {
+            target.gone = true;
             return;
           }
-          try {
-            process.kill(-pid, signal);
-          } catch {
-            dropped = true;
-          }
+          this._signalGroup(target, signal);
           return;
         }
-        try {
-          process.kill(-pid, signal);
-          return;
-        } catch {
-          // Not a process group leader (or already dead) -- fall back below.
-        }
+        // The leader is alive, so its number is ours. ESRCH marks the run gone; another error
+        // falls back to signalling the child itself below.
+        if (this._signalGroup(target, signal) !== "failed") return;
       }
       try {
         child.kill(signal);
@@ -633,12 +873,12 @@ export class ClaudeCliRunner extends AgentRunner {
     // Not cancelled when the leader exits: `claude` may exit on SIGTERM while a grandchild that
     // ignores it lives on, and in its own scope nothing else would end it. A group that no longer
     // exists is no error (sendSignal swallows ESRCH).
-    if (this.halted) return;
+    if (this.stopped || target.gone) return;
     const escalationTimer = setTimeoutFn(() => {
       this.escalationTimers.delete(escalationTimer);
-      if (!this.halted) sendSignal("SIGKILL");
+      if (!this.stopped) sendSignal("SIGKILL");
     }, escalationMs);
-    this.escalationTimers.add(escalationTimer);
+    this.escalationTimers.set(escalationTimer, target);
     if (typeof escalationTimer.unref === "function") {
       escalationTimer.unref();
     }

@@ -639,13 +639,46 @@ no hard barrier: a process of the same Linux user can still find the session
   the unit's cgroup). From the first moment of shutdown no new child starts,
   then the board waits (up to 10 s) until every child and its process group
   are gone, with SIGKILL to the group after the grace period.
+- **Stopping a run (T-0527):** each scope has a unique name,
+  `assembled-run-<card>-<random>.scope` (`--unit=`), known before `claude`
+  starts. A cancel, a timeout, a shutdown and the leftovers of a finished run
+  send SIGTERM, then SIGKILL after the grace period, with
+  `systemctl --user kill --signal=… --kill-whom=all <unit>` (`runScope.js`,
+  `stopRunScope`). Only that run's processes are in the scope, so no other
+  program can be hit, and a child that started a process group of its own is
+  reached too. A scope that no longer exists is "gone" and nothing is done. A
+  `systemctl` call that fails or hangs is logged once, with the run's name, and
+  is cut off after 3 s. Whatever part of the runner first sees a run is gone
+  marks it, and none of `kill()`, the end-of-run cleanup or the limit of
+  `stopAll()` signals it afterwards.
+- **A stop while the scope is still being made.** Right after the spawn systemd
+  does not know the unit yet. While the leader lives, "not loaded" therefore
+  means "not yet", never "gone": the live leader's own group gets the signal
+  and the escalation goes on. "Gone" counts only for a question asked after
+  the leader ended; an answer that was still on its way is asked again.
+  `ESRCH` from the group never marks a run with a scope as gone.
+- **When a scope is gone:** `systemctl --user show` of `LoadState`,
+  `ActiveState` and `ControlGroup` says so only for `not-found`, or `inactive`
+  / `failed` with an empty `ControlGroup`. `deactivating`, `failed` with a
+  control group and an unreadable answer all go on. A kill answer means "gone"
+  only if it says of exactly this unit that it is not loaded or not found
+  (`systemctl` runs with `LC_ALL=C`); exit code 5 alone does not.
+- **What is left, without a scope:** a run started without `systemd-run`
+  (CI, no user session) is still stopped by process group number, with the
+  shared "gone" mark. Such a run is not fully safe: if its group ends and Linux
+  gives the number to another group before the board looks again, the board can
+  take that group for the run's and signal it. It normally looks every 50 ms, but a
+  busy board can take longer. A run in a scope does not have this gap.
+- **Two stops at once:** a second `stopAll()` joins the one under way. There is
+  one set of signals and one time limit, the first call's. After it the board
+  starts no further signal; one already handed to systemd may still arrive.
 - **Recognise a run that hit the limit:** the reliable sign is the scope's
   out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
-  `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
+  `assembled-run-<card>-<random>.scope: A process of this unit has been killed by the OOM killer`.
   Usually a tool process is killed and `claude` goes on, so the run may not end
   at all. When `claude` itself is killed, the board reports the run as ended by
   `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
-  scopes as `run-u<N>.scope`.
+  scopes as `assembled-run-<card>-<random>.scope`.
 
 ## Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)
 
