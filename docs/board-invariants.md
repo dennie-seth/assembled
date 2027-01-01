@@ -297,7 +297,7 @@ not check the two decisions, the head or the PR before a direct move to `done`.
 | AP-2b | No automated write can move a gated, unapproved card to `done`. `assertRunnerMayApply` is called from `RunOrchestrator._updateAndBroadcast`, the single chokepoint every orchestrator write passes through. | Today no run path writes `done` at all, so this never fires — which is exactly why it belongs at the chokepoint rather than at a call site. A future run path, a reviewer shortcut, or an auto-complete added in good faith inherits the guard instead of having to remember it. | ✅ Covered — `runOrchestrator.approval.test.js` §AP-2b (refuses on a gated card; allows once approved; allows on an ungated card), `approvalGate.test.js` (`assertRunnerMayApply` unit cases). |
 | AP-3 | A **human** `PATCH {status: "done"}` on a gated card is the approval: it succeeds and stamps `approved_by`/`approved_at` in the same write as the status. A non-gated card's `review → done` flip is untouched and records nothing. | The drag-to-Done gesture already exists and is already a human act; forcing a separate "approve" step first would be ceremony. Stamping it in the same write means a card can never be `done` with no recorded approver. | ✅ Covered — `httpApi.approval.test.js` §AP-3. |
 | AP-4 | A **human** comment whose first non-empty line is exactly `APPROVED` or `/approve` (case-insensitive) on a **parked** gated card flips it to `done`, stamps the record, and logs an `APPROVAL RECORDED` confirmation. The marker does nothing on an ungated card, a card that is not parked, or an already-approved card. | Dennie's own framing: "some way to record my approval on review, like a comment". A comment is explicit, attributed and logged, and it carries the reasoning next to the verdict. The "first line, exactly" rule is what keeps *discussion* of approval ("not approved yet", "the sheet says APPROVED in the corner") from acting as one. The not-parked exclusion stops an `APPROVED` from silently completing a card out from under its own live run. | ✅ Covered — `httpApi.approval.test.js` §AP-4 (9 cases incl. every negative), `approvalGate.test.js` §isApprovalMarker. |
-| AP-5 | **A working agent can never approve.** An agent-stamped request (`X-Board-Actor: agent`, which `agentCurl.js` sets on everything it forwards) is refused with 409 on `PATCH →done` and on any attempt to clear `requires_approval`, and its `APPROVED` comment is stored as an ordinary comment with no effect. A comment authored under a reserved agent identity (`assembled-board`, `reviewer`, an agent name…) never approves either, whatever the request header says. Nobody — human or agent — may write `approved_by`/`approved_at` directly; that is a 400. **Nameless callers (T-0495).** A request with no usable `X-Board-Actor` — header missing, blank, or the literal `unknown` — is treated as nobody, not as the owner. On a gated, unapproved card it is refused with 409 moving the card to `done` or `retired`, and its `APPROVED`/`/approve` comment (even one stating an author) is stored as an ordinary comment. On a gated card it is also refused with 409 clearing `requires_approval`. A known agent is refused with 409 moving a gated, unapproved card to `retired` as well (`retired` satisfies dependents exactly as `done` does). One request that clears the flag *and* moves the card to `done`/`retired` is refused whole with 409 for every caller, `board-ui` included. The refusal names the missing header and how to send it. The owner's page (`board-ui`) is unchanged: `done` and `APPROVED` approve and record the configured owner; `retired` and clearing the flag, each in its own request, work and record no approval. A gated card that is already approved can still be retired. **This guards against mistakes; it does not prove who sent a request** — anyone can type any name into a header. | This is the whole point: an agent marking its own work approved is exactly the failure the gate exists to prevent, and removing the gate is the same act as approving through it. The author check is independent of the actor check because the board writes its own comments in-process (the parked notice itself contains the word "APPROVE"). | ✅ Covered — `httpApi.approval.test.js` §AP-5 (6 cases), `agentCurlGrant.test.js` ("stamps `X-Board-Actor: agent`", asserted against a real listening server), `approvalGate.test.js` §actor identity, `httpApi.namelessApproval.test.js` (nameless, retired and both-at-once cases). |
+| AP-5 | **A working agent can never approve.** An agent-stamped request (`X-Board-Actor: agent`, which `agentCurl.js` sets on everything it forwards) is refused with 409 on `PATCH →done` and on any attempt to clear `requires_approval`, and its `APPROVED` comment is stored as an ordinary comment with no effect. A comment authored under a reserved agent identity (`assembled-board`, `reviewer`, an agent name…) never approves either, whatever the request header says: since T-0563 a posted comment that states such an author is refused with 409. Nobody — human or agent — may write `approved_by`/`approved_at` directly; that is a 400. **Nameless callers (T-0495).** A request with no usable `X-Board-Actor` — header missing, blank, or the literal `unknown` — is treated as nobody, not as the owner. On a gated, unapproved card it is refused with 409 moving the card to `done` or `retired`, and its `APPROVED`/`/approve` comment (even one stating an author) is stored as an ordinary comment. On a gated card it is also refused with 409 clearing `requires_approval`. A known agent is refused with 409 moving a gated, unapproved card to `retired` as well (`retired` satisfies dependents exactly as `done` does). One request that clears the flag *and* moves the card to `done`/`retired` is refused whole with 409 for every caller, `board-ui` included. The refusal names the missing header and how to send it. The owner's page (`board-ui`) is unchanged: `done` and `APPROVED` approve and record the configured owner; `retired` and clearing the flag, each in its own request, work and record no approval. A gated card that is already approved can still be retired. **This guards against mistakes; it does not prove who sent a request** — anyone can type any name into a header. | This is the whole point: an agent marking its own work approved is exactly the failure the gate exists to prevent, and removing the gate is the same act as approving through it. The author check is independent of the actor check because the board writes its own comments in-process (the parked notice itself contains the word "APPROVE"). | ✅ Covered — `httpApi.approval.test.js` §AP-5 (6 cases), `agentCurlGrant.test.js` ("stamps `X-Board-Actor: agent`", asserted against a real listening server), `approvalGate.test.js` §actor identity, `httpApi.namelessApproval.test.js` (nameless, retired and both-at-once cases). |
 | AP-6 | While a gated card is parked, its dependents stay blocked; the approval — by either route — unblocks them. Nothing in `dependencyGuard` changed. | This is the invariant the whole mechanism exists to produce, and the one T-0239/T-0243 violated. Asserting it end-to-end (rather than trusting that `done` implies unblocked) is what makes the two halves provably connected. | ✅ Covered — `httpApi.approval.test.js` §AP-6 (dependent blocked while parked and unblocked after, for both approval routes; still blocked after an agent tries both). |
 | AP-7 | A planner run may **add** `requires_approval` to a card — flagging a direction card is spec work — but may never write, alter or erase an approval record, and may never **remove** the gate from an existing card (`requires_approval` going true → false, or the field deleted from a card that had it — T-0495; removing the gate is the same act as approving through it). Adding it to a new or existing card stays allowed, and so do edits to a gated card's other fields. Like AP-5 this guards against mistakes and does not prove who made the change. Enforced twice: `checkPlannerDiffGuard` fails the run in fs mode, and `plannerFileView`'s `MUTABLE_FIELDS` allowlist (whose `diffPlannerFileView` runs that same guard) fails it in db mode. | The planner is the one agent that legitimately rewrites card frontmatter wholesale, so it is the one agent that could forge an approval as a side effect of ordinary work. Treated exactly like the existing "planner never touches status" rule. | ✅ Covered — `plannerDiffGuard.test.js` (forge, erase, and the legitimate add), `plannerFileView.test.js` (db-mode add applied, db-mode forge rejected, db-mode gate removal rejected with nothing written). |
 | AP-8 | An approval-by-comment fires the same terminal-status side effects a drag to Done does — artifact-cache purge and the `origin/develop` deploy pull. | Two routes to `done` that do *different* amounts of follow-through is precisely the shape of divergence that produced PULL-1, where one mode silently stopped deploying. Both routes now go through one `applyTerminalStatusEffects`. | ✅ Covered — `httpApi.approval.test.js` ("triggers the same deploy pull…", and not for an ordinary comment). |
@@ -423,35 +423,96 @@ and `docs/card-authoring-agent-satisfiability.md` are the durable record in the 
 
 ## 12. Experiment-round cap (T-0344)
 
-A **round** is one full re-launch of a card after a settled verdict — a fresh `runCard()`
-invocation, started by a human clicking Run (or the auto-launch poller), that ends either in
+A **round** is one full launch of a card that reaches a settled verdict, the first one included — a
+fresh `runCard()` invocation, started by a human clicking Run (or the auto-launch poller), that ends either in
 `review` (a PASS, a promoted deliverable) or `blocked` (exhausted retries or a
 NEEDS_HUMAN_DECISION verdict, no deliverable). This is a **different unit than an attempt**: the
 bounded implementer/reviewer retry loop *inside* one round (`attempts`/`max_attempts`, T-0343,
 §RUN-4's own gate is unrelated to this). A round can burn many attempts before it settles; what
-this section caps is how many times a card may settle with nothing to show for it before a human
-has to look.
+this section caps is how many times a card may settle with nothing to show for it before somebody
+outside the run has to look.
 
 Motivated by T-0272/T-0317 (twelve rounds, 84 attempts against a mechanism wrong from round one)
 and T-0259 (thirteen sessions) — nothing in the loop forced a human to look up until the cost was
 already spent.
 
-The mechanism (`src/lib/roundCap.js`) mirrors §10's approval gate almost exactly: a `round`
-counter (frontmatter field, defaults to 0 — never retroactive against a card's existing history)
-increments by exactly 1 each time `runOrchestrator.js` settles a run `blocked` with no
-deliverable, and resets to 0 on a PASS. Once `round` reaches `ROUND_CAP` (2), `cardLaunch.js`'s
-Run path and `httpApi.js`'s manual PATCH-to-`in-progress` path both refuse the next launch with a
-409 until a human comments a rescope marker ("RESCOPED" / "/rescope") on the card — the same
-comment-marker idiom §10 uses for "APPROVED" — which resets `round` to 0 and stamps
-`rescoped_by`/`rescoped_at`.
+The mechanism (`src/lib/roundCap.js`) is a `round` counter (frontmatter field, defaults to 0 —
+never retroactive against a card's existing history). It increments by exactly 1 each time
+`runOrchestrator.js` settles a run `blocked` with no deliverable, and resets to 0 on a PASS. Once
+`round` reaches `ROUND_CAP` (2), `cardLaunch.js`'s Run path and `httpApi.js`'s manual
+PATCH-to-`in-progress` path both refuse the next launch with a 409.
+
+**What lifts the limit.** Dennie decided on 1 January 2027 that an answer from Codex lifts the
+limit, so that no person is needed for it: "Please, remove this rule about a person's input from the board's
+ruleset. Replace it with Codex's answer rule." (project message
+`cmsg_01Wx96Cg8x3mQW7Qe2bbyWvBRwcc4pe8k36NQXgQz7DfzV`). This is about the round limit only. The
+approval gate of §10, merges to `main`, permissions and everything else that waits for Dennie are
+unchanged.
+
+1. **A recorded answer from Codex**, as a comment whose first non-empty line is `CODEX ANSWER`. It sets `round` to 1, so it
+   is good for one further round:
+
+   ```
+   CODEX ANSWER
+   Card: T-0123
+   Answer: <where Codex's answer is kept: a file with its folder, a link or an id, without spaces>
+   Reason: <why one more round is worth it>
+   Next round: <what it must do differently>
+   ```
+
+   The marker and the names of the fields may be in any case, and the fields in any order. Every field
+   has at least one letter or digit, and a value that is nothing but a `<…>` text is refused. Card and
+   Answer are one line each. Reason and Next round each have at least three words with a letter or
+   digit in them; a line that starts with no field name continues them. A session outside the board's runs asks Codex, keeps the answer and records
+   it. By convention it is Claude, under the name `claude`. The session that does the card's work and
+   the one that reviews it never record an answer for it.
+
+   The request is refused and changes nothing if a field is missing, empty or twice there, if it
+   names another card, if the card has an active run, is not `blocked` or is not at its limit, or if it
+   comes from nobody or from one of the board's own agents.
+
+   **One answer, one card, one round.** The same reference is refused on every card once it has lifted
+   a limit. Answers are taken one at a time, so two requests at the same moment can't both use it. The
+   reference is a file with its folder, an id, or a link without `?`, in plain letters, digits and the
+   signs `.`, `_`, `-` and slashes, at most 300 characters long; a link may also have `~` and `+`, and
+   the anchor of a comment on a pull request or an issue on `github.com` (`#issuecomment-1`). Any other anchor,
+   the same anchor on any other page, and a line in a file are refused. So is an empty, `.` or `..` part. A name starts with a letter or a digit, or with one `.` or `_`
+   before it, and ends with a letter or a digit. Two references are the same whatever the case, the kind
+   of slash, `http` or `https`, the port and the ending of the file, if that has a letter in it. They are also the same if one is the end of the other: `review/ANSWER-1.md` and
+   `F:\work\review\ANSWER-1.md`. So give the folder too. In doubt the board refuses, and the new
+   answer is kept under a name of its own. The whole comment has at most 10,000 characters.
+2. **A person's comment "RESCOPED"** (or "/rescope") on a card at its limit, as before. It resets
+   `round` to 0. From nobody, from an agent, or during a run it is an ordinary comment.
+
+"Nobody" includes every request that `card_events` would record as `unknown`, for example one that
+calls itself `system` or `importer`. A name that `card_events` would cut to an agent's counts as that
+agent. No posted comment can state a name of the board or of one of its
+agents as its author, so nobody can write a record of a used answer by hand.
+
+Both are recorded in `rescoped_by`/`rescoped_at` and in a comment by the board. In
+database mode `card_events.actor` has the name of the request, written by the same rules as for every
+other change.
+
+**What is safe from a comment at the same moment.** Only three things: the record of a used answer,
+the record of a person's "RESCOPED" and the record of an approval. An ordinary comment can still be lost when another comment, an approval or the board's note
+about `ASSET_PROVENANCE.md` is written at the same moment. That was so before, and T-0564 is the card for it.
+
+**This guards against mistakes; it is no proof of identity.** The board runs on `127.0.0.1` without a
+login, and names are self-reported. The board can't check that an answer really came from Codex, nor
+that a session which calls itself `claude` is not the one that did the work. It can't see that two
+different names or links lead to the same answer. The record of a used answer is on its card, so the
+board refuses to delete that card (409); it can be retired. Whoever doubts an answer
+reads the file or link that it names.
 
 | ID | Invariant | Why it matters | Status |
 |----|-----------|-----------------|--------|
 | RND-1 | `round` increments by exactly 1 when a run settles `blocked` without a promoted deliverable (exhausted-attempts FAIL or NEEDS_HUMAN_DECISION), and does NOT increment for a retrying FAIL mid-loop. | The whole point is counting *rounds*, not attempts — an intra-run retry loop must never inflate the cap. | ✅ Covered — `runOrchestrator.roundCap.test.js`. |
 | RND-2 | `round` resets to 0 on a PASS. | A promoted deliverable is exactly what the cap exists to force a look-up *before*; reaching one clears the count, the same as `attempts`. | ✅ Covered — `runOrchestrator.roundCap.test.js`. |
 | RND-3 | A card at or above `ROUND_CAP` cannot start another round via the Run button, the auto-launch poller, or a manual PATCH to `in-progress` — all three route through `assertRoundCapClear`. | Mirrors RUN-4: one guard, not two agreeing implementations that can drift. | ✅ Covered — `cardLaunch.test.js`, `httpApi.roundCap.test.js`. |
-| RND-4 | The refusal names the exact human action required (comment "RESCOPED" or "/rescope"), and that comment resets the counter and is recorded (`rescoped_by`/`rescoped_at`) — human actor only, never an agent. | "Cannot start a third round" is useless without a discoverable way to unblock it. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
+| RND-4 | The refusal and the comment on a parked card name both ways to lift the limit, with the form to fill in. A person's "RESCOPED" resets the counter and is recorded; an agent of the board can't use it. | "Cannot start a third round" is useless without a discoverable way to unblock it. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
 | RND-5 | The cap is never retroactive: `round` defaults to 0 for every pre-existing card (no migration backfill), so a card already past two rounds when this shipped is unaffected until its *next* no-deliverable settle. | Explicit "do not" in T-0344's own card — backfilling would mass-park the board. | ✅ Covered — `dbMigrate.test.js` (plain `DEFAULT 0` column add), `taskParser.test.js` (defaults to 0 when absent from frontmatter). |
+| RND-6 | A recorded answer from Codex gives exactly one further round: it sets `round` to `ROUND_CAP - 1`, it must name this card, the answer, the reason and what the next round does differently, and each reference counts once, over all cards. A comment that is saved at the same time does not lose the record of it, and a card with such a record cannot be deleted. Anything less is refused and changes nothing. | One answer must not open the card for good, and an answer that is incomplete or meant for another card must not look as if it counted. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`, `httpApi.dbMode.test.js`. |
+| RND-7 | A request under the name of one of the board's own agents or its reviewer, a nameless request, and any request during the card's run can't lift the limit, by either way. No posted comment can state a name of the board or its agents as its author. No PATCH can set `round`, `rescoped_by`, `rescoped_at` or `comments`. | The one whose work was stopped must not wave itself through, and a counter that anyone can patch is no limit. | ✅ Covered — `httpApi.roundCap.test.js`. |
 
 ---
 
@@ -606,7 +667,7 @@ tests pass unchanged:
 | Character-generation quality reference (§9, DL-25) | CHR-2 | CHR-1 | — | CHR-1 (see §9) |
 | Human direction approval | AP-9 | — | AP-1..AP-8 (new mechanism) | — |
 | Unsatisfiable acceptance criteria (§11) | — | — | UAC-1..UAC-6 (new mechanism) | — |
-| Experiment-round cap (§12) | — | — | RND-1..RND-5 (new mechanism) | — |
+| Experiment-round cap (§12) | — | — | RND-1..RND-7 (new mechanism) | — |
 | Plain push only (§13) | PUSH-1..PUSH-7 | — | — | — |
 
 **Deferred, not silently dropped:** LC-7 (no guard against a manual card edit

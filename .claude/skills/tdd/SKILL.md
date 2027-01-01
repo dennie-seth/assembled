@@ -9,7 +9,8 @@ The loop every implementer agent (`infra`, `server`, `client`, `assets`,
 `audio`) runs for every card, in order. Do not skip or reorder steps — the
 `reviewer` agent checks for TDD evidence specifically (see the `review`
 skill), and "tests added after the fact" fails that check even if the tests
-themselves are correct.
+themselves are correct. The one exception is a test that a review found
+missing: see "A test that a review found missing" below.
 
 ## Steps
 
@@ -46,9 +47,28 @@ themselves are correct.
    acceptance criteria alone: the reviewer only ever sees committed history,
    and uncommitted work is invisible to it.
 
+## A test that a review found missing
+
+Only when a FAIL verdict or a review of the pull request names a test that
+is missing for code that is already committed (`conduct.md`, TDD):
+
+1. Write the test, if it is not committed yet, and see it pass with the code.
+2. See it fail without the code: run it on an earlier commit or with that
+   code taken out, in a scratch copy, never by changing the branch. An
+   assertion has to fail for the expected reason, not an import.
+3. Commit the test, if it is not committed yet. That commit's message, or a
+   later one on the branch, says for each such test which it is, that it
+   came after the code, which review asked for it, that it passes with the
+   code, on which version without the code it failed and which assertion
+   failed for the expected reason. One message may cover several tests.
+
+If the review also asks for a change to the code, the test for that change
+comes first, as always.
+
 ## Definition of Done (from `docs/PLAN.md`)
 
-- [ ] Tests written first, passing.
+- [ ] Tests written first, passing. A test that a review found missing: shown
+      to fail without the code, in a commit message.
 - [ ] Implementation committed (not just written — `git status --porcelain`
       is empty).
 - [ ] `docs/` updated if behavior or interface changed.

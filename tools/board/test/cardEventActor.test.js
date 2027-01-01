@@ -332,3 +332,34 @@ describe("a trailing mark is stripped again after the cut", () => {
     expect(out.slice(0, -mark.length).includes(mark)).toBe(false);
   });
 });
+
+it("records who recorded an answer from Codex that lifts a round limit", async () => {
+  const task = await create("claude", { status: "blocked" });
+  await store.update(task.id, { round: 2 });
+  const text =
+    `CODEX ANSWER\nCard: ${task.id}\nAnswer: review/ANSWER-1.md\n` +
+    "Reason: One test was missing.\nNext round: Add that test first.";
+  const res = await fetch(`${baseUrl}/api/tasks/${task.id}/comments`, {
+    method: "POST",
+    headers: hdr("claude"),
+    body: JSON.stringify({ author: "claude", text })
+  });
+  expect(res.status).toBe(201);
+  const event = store.db.prepare("SELECT actor, changed FROM card_events WHERE task_id = ? ORDER BY id DESC").get(task.id);
+  expect(event.actor).toBe("claude");
+  expect(JSON.parse(event.changed)).toEqual(expect.arrayContaining(["comments", "round", "rescoped_by", "rescoped_at"]));
+});
+
+it("RESCOPED typed on the board's own page lifts a round limit, under the operator's name", async () => {
+  const task = await create("claude", { status: "blocked" });
+  await store.update(task.id, { round: 2 });
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (url, init) => realFetch(typeof url === "string" && url.startsWith("/") ? baseUrl + url : url, init));
+  try {
+    const updated = await addComment(task.id, "RESCOPED"); // what the page calls; it sends its own header
+    expect(updated.round).toBe(0);
+    expect(updated.rescoped_by).toBe("@DennieSeth");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
