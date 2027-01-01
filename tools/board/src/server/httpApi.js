@@ -49,6 +49,7 @@ import {
   codexAnswerUsedOn,
   codexLiftRecord,
   codexLiftRecordedComment,
+  hasUsedCodexAnswer,
   isCodexAnswer,
   isRescopeMarker,
   parseCodexAnswer,
@@ -1195,7 +1196,8 @@ let lastCodexAnswer = Promise.resolve();
 
 /**
  * One answer from Codex at a time, over all cards: whether it was used before is read from every
- * card, and nothing may be recorded between that and the write. The board is one process.
+ * card, and nothing may be recorded between that and the write. Deleting a card waits in the same
+ * line, so that no card goes while an answer is being recorded on it. The board is one process.
  */
 function oneCodexAnswerAtATime(work) {
   const result = lastCodexAnswer.then(work);
@@ -1751,6 +1753,13 @@ async function handleDeleteTask(store, id, req, res, taskStoreKind, hub, tasksDi
   if (LIVE_RUN_STATUSES.has(task.status)) {
     throw new HttpError(409, `Cannot delete ${id}: status is "${task.status}" (active run)`);
   }
+  if (hasUsedCodexAnswer(task)) {
+    throw new HttpError(
+      409,
+      `Cannot delete ${id}: an answer from Codex lifted its round limit, and the card keeps the record that the ` +
+        "answer was used. Retire the card instead."
+    );
+  }
   await store.remove(id, eventActorOption(recordedActorFromHeaders(req.headers)));
   await removeCardAttachments({ taskStoreKind, tasksDir, dataDir, id });
   if (taskStoreKind === "db" && hub) {
@@ -1850,7 +1859,9 @@ export function createRequestListener({
         );
       }
       if (idMatch && req.method === "DELETE") {
-        return await handleDeleteTask(store, idMatch[1], req, res, taskStoreKind, hub, tasksDir, dataDir);
+        return await oneCodexAnswerAtATime(() =>
+          handleDeleteTask(store, idMatch[1], req, res, taskStoreKind, hub, tasksDir, dataDir)
+        );
       }
       if (runMatch && req.method === "POST") {
         return await handleRunTask(orchestrator, runMatch[1], res);

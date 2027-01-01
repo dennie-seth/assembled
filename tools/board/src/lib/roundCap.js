@@ -85,6 +85,8 @@ const MAX_REFERENCE_LENGTH = 300;
 const LOCAL_REFERENCE_RE = /^(?:file:\/\/)?\/?(?:[A-Za-z]:[/\\])?[A-Za-z0-9._/\\-]+$/i;
 /** A link: host and path, and for a comment on GitHub its anchor. No query and no other anchor. */
 const WEB_REFERENCE_RE = /^https?:\/\/([A-Za-z0-9.-]+)(?::\d+)?\/([A-Za-z0-9._/~+-]+)(?:#((?:issuecomment-|discussion_r|pullrequestreview-)\d+))?$/i;
+/** The pages whose comments have such an anchor. Anywhere else it would give one file many names. */
+const GITHUB_COMMENT_PAGE_RE = /^github\.com\/[^/]+\/[^/]+\/(?:pull|issues)\/\d+$/;
 
 /** The format, as shown in every refusal and in the comment of a parked card. */
 export function codexAnswerFormat(taskId) {
@@ -177,7 +179,9 @@ function referenceParts(reference) {
   const [, host, path, anchor] = web;
   const parts = pathParts(path);
   if (parts === null || !PATH_NAME_RE.test(host)) return null;
-  return [host, ...parts, ...(anchor ? [`#${anchor}`] : [])];
+  if (!anchor) return [host, ...parts];
+  // The number in the anchor is the comment's own, also under /issues/ instead of /pull/.
+  return GITHUB_COMMENT_PAGE_RE.test(`${host}/${path}`) ? [host, `#${anchor}`] : null;
 }
 
 /**
@@ -189,19 +193,27 @@ export function isSameReference(one, other) {
   return short.length > 0 && short.every((part, i) => part === long[long.length - short.length + i]);
 }
 
+/** The references on this card that have lifted its limit, from the board's own confirmations. */
+function usedCodexAnswers(task) {
+  return (task.comments ?? [])
+    .filter((comment) => comment.author === "assembled-board" && comment.text?.startsWith(ROUND_LIMIT_LIFTED_PREFIX))
+    .map((comment) => comment.text.split("\n").find((line) => line.startsWith("Answer: ")))
+    .filter((line) => line !== undefined)
+    .map((line) => line.slice("Answer: ".length));
+}
+
+/** Has an answer from Codex lifted this card's limit? Then the card keeps the only record of it. */
+export function hasUsedCodexAnswer(task) {
+  return usedCodexAnswers(task).length > 0;
+}
+
 /**
  * The id of the card whose limit this answer has lifted already, or null. `tasks` is every card of
  * the board: an answer counts for one card only. Read from the board's own confirmations; no
  * request can write one (see `isReservedName` in approvalGate.js).
  */
 export function codexAnswerUsedOn(tasks, reference) {
-  const used = tasks.find((task) =>
-    (task.comments ?? []).some((comment) => {
-      if (comment.author !== "assembled-board" || !comment.text?.startsWith(ROUND_LIMIT_LIFTED_PREFIX)) return false;
-      const line = comment.text.split("\n").find((one) => one.startsWith("Answer: "));
-      return line !== undefined && isSameReference(line.slice("Answer: ".length), reference);
-    })
-  );
+  const used = tasks.find((task) => usedCodexAnswers(task).some((one) => isSameReference(one, reference)));
   return used?.id ?? null;
 }
 

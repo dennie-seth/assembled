@@ -475,8 +475,8 @@ unchanged.
    a limit. Answers are taken one at a time, so two requests at the same moment can't both use it. The
    reference is a file with its folder, an id, or a link without `?`, in plain letters, digits and the
    signs `.`, `_`, `-` and slashes, at most 300 characters long; a link may also have `~` and `+`, and
-   the anchor of a comment on GitHub (`#issuecomment-1`). Any other anchor, and a line in a file, is
-   refused. So is an empty, `.` or `..` part. A name starts with a letter or a digit, or with one `.` or `_`
+   the anchor of a comment on a pull request or an issue on `github.com` (`#issuecomment-1`). Any other anchor,
+   the same anchor on any other page, and a line in a file are refused. So is an empty, `.` or `..` part. A name starts with a letter or a digit, or with one `.` or `_`
    before it, and ends with a letter or a digit. Two references are the same whatever the case, the kind
    of slash, `http` or `https`, the port and the ending of the file, if that has a letter in it. They are also the same if one is the end of the other: `review/ANSWER-1.md` and
    `F:\work\review\ANSWER-1.md`. So give the folder too. In doubt the board refuses, and the new
@@ -493,11 +493,15 @@ Both are recorded in `rescoped_by`/`rescoped_at` and in a comment by the board. 
 database mode `card_events.actor` has the name of the request, written by the same rules as for every
 other change.
 
+**What is safe from a comment at the same moment.** Only three things: the record of a used answer,
+the record of a person's "RESCOPED" and the record of an approval. An ordinary comment can still be lost when another comment, an approval or the board's note
+about `ASSET_PROVENANCE.md` is written at the same moment. That was so before, and T-0564 is the card for it.
+
 **This guards against mistakes; it is no proof of identity.** The board runs on `127.0.0.1` without a
 login, and names are self-reported. The board can't check that an answer really came from Codex, nor
 that a session which calls itself `claude` is not the one that did the work. It can't see that two
-different names or links lead to the same answer, and the record of a used answer goes when its card is
-deleted. Whoever doubts an answer
+different names or links lead to the same answer. The record of a used answer is on its card, so the
+board refuses to delete that card (409); it can be retired. Whoever doubts an answer
 reads the file or link that it names.
 
 | ID | Invariant | Why it matters | Status |
@@ -507,7 +511,7 @@ reads the file or link that it names.
 | RND-3 | A card at or above `ROUND_CAP` cannot start another round via the Run button, the auto-launch poller, or a manual PATCH to `in-progress` — all three route through `assertRoundCapClear`. | Mirrors RUN-4: one guard, not two agreeing implementations that can drift. | ✅ Covered — `cardLaunch.test.js`, `httpApi.roundCap.test.js`. |
 | RND-4 | The refusal and the comment on a parked card name both ways to lift the limit, with the form to fill in. A person's "RESCOPED" resets the counter and is recorded; an agent of the board can't use it. | "Cannot start a third round" is useless without a discoverable way to unblock it. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
 | RND-5 | The cap is never retroactive: `round` defaults to 0 for every pre-existing card (no migration backfill), so a card already past two rounds when this shipped is unaffected until its *next* no-deliverable settle. | Explicit "do not" in T-0344's own card — backfilling would mass-park the board. | ✅ Covered — `dbMigrate.test.js` (plain `DEFAULT 0` column add), `taskParser.test.js` (defaults to 0 when absent from frontmatter). |
-| RND-6 | A recorded answer from Codex gives exactly one further round: it sets `round` to `ROUND_CAP - 1`, it must name this card, the answer, the reason and what the next round does differently, and each reference counts once, over all cards. A comment that is saved at the same time does not lose the record of it. Anything less is refused and changes nothing. | One answer must not open the card for good, and an answer that is incomplete or meant for another card must not look as if it counted. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`. |
+| RND-6 | A recorded answer from Codex gives exactly one further round: it sets `round` to `ROUND_CAP - 1`, it must name this card, the answer, the reason and what the next round does differently, and each reference counts once, over all cards. A comment that is saved at the same time does not lose the record of it, and a card with such a record cannot be deleted. Anything less is refused and changes nothing. | One answer must not open the card for good, and an answer that is incomplete or meant for another card must not look as if it counted. | ✅ Covered — `roundCap.test.js`, `httpApi.roundCap.test.js`, `httpApi.dbMode.test.js`. |
 | RND-7 | A request under the name of one of the board's own agents or its reviewer, a nameless request, and any request during the card's run can't lift the limit, by either way. No posted comment can state a name of the board or its agents as its author. No PATCH can set `round`, `rescoped_by`, `rescoped_at` or `comments`. | The one whose work was stopped must not wave itself through, and a counter that anyone can patch is no limit. | ✅ Covered — `httpApi.roundCap.test.js`. |
 
 ---
