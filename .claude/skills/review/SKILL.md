@@ -25,8 +25,12 @@ with notes, in the format your prompt gives.
    prompt names) against those rules:
    - TDD evidence: was the test file committed before/alongside the
      implementation, and does it actually exercise the acceptance criteria
-     — not just a happy-path smoke test? (Not applicable to a `planner`
-     diff — its "tests" are the backlog validator, covered above.)
+     — not just a happy-path smoke test? A test committed later is
+     accepted only under the exception in `conduct.md` (a review found it
+     missing, and a commit message on the branch shows that it fails without
+     the code).
+     (Not applicable to a `planner` diff — its "tests" are the backlog
+     validator, covered above.)
    - `conduct.md`: no free-text UGC surface added; commit carries the
      `Co-authored-by: Claude` trailer; branch is `feature/T-NNNN-*` off
      `develop`; any generated asset has an `ASSET_PROVENANCE.md` entry.
