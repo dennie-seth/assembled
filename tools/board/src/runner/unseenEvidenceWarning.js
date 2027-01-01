@@ -1,4 +1,3 @@
-
 /**
  * T-0514: the single detector for acceptance items that ask for evidence in a place the reviewer
  * cannot see. The reviewer sees code, commits and committed files -- not the implementer's closing
