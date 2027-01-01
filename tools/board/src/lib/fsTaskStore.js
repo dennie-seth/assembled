@@ -7,7 +7,8 @@ import {
   DependencyNotSatisfiedError,
   DependencyLockSetUnstableError,
   findMismatchedExpectedFields,
-  findUnsatisfiedDependencies
+  findUnsatisfiedDependencies,
+  scalarPatch
 } from "./taskStore.js";
 import { parseTask, serializeTask } from "./taskParser.js";
 import { atomicWriteFile } from "./atomicWrite.js";
@@ -248,7 +249,7 @@ export class FsTaskStore extends TaskStore {
         throw new Error(`Task ${id} not found`);
       }
       assertExpectedMatches(id, expected, existing);
-      const { comments: _c, attachments: _a, depends_on: _d, id: _i, ...scalars } = patch;
+      const scalars = scalarPatch(patch);
       const merged = { ...existing, ...scalars, id, comments: [...(existing.comments ?? []), ...added] };
       await atomicWriteFile(taskPath(this.dir, id), serializeTask(merged));
       return merged;

@@ -493,9 +493,25 @@ Both are recorded in `rescoped_by`/`rescoped_at` and in a comment by the board. 
 database mode `card_events.actor` has the name of the request, written by the same rules as for every
 other change.
 
-**What is safe from a comment at the same moment.** Only three things: the record of a used answer,
-the record of a person's "RESCOPED" and the record of an approval. An ordinary comment can still be lost when another comment, an approval or the board's note
-about `ASSET_PROVENANCE.md` is written at the same moment. That was so before, and T-0564 is the card for it.
+**What is safe from a comment at the same moment (T-0564).** Every comment. All three writers of
+comments (`handleAddComment` and `addApprovalProvenanceNotice` in `httpApi.js`, `_appendComment` in
+`runOrchestrator.js`) use one operation, `store.addComment`, in both stores. It adds the comment to
+the list the card has *when it writes*, in one atomic step: the file store under the card's lock, the
+database store in one transaction. So an ordinary comment, the runner's comment, the note about
+`ASSET_PROVENANCE.md`, the record of an approval, of a person's "RESCOPED" and of a used answer are
+all kept when two of them are saved at the same moment, in either order. A comment that counts, the
+board's confirmation and the change of the card (`status`, `approved_by`, `round`, ...) are saved in
+that one step, and only if the card is still as it was read: otherwise everything is looked at again,
+at most three times, and a comment that would have counted is then an ordinary one. An ordinary
+comment has no condition, so it never overwrites another write; a card that was deleted meanwhile
+stays deleted (an error), and a status that changed meanwhile stays.
+The database store reads and merges a card inside its transaction, so no write brings back an older
+value of a field it was not asked to change.
+Every PATCH to `done` or `retired` also checks, in the same write, the `status`, `requires_approval`,
+`approved_by` and `approved_at` it read when it decided whether the move was allowed. If one differs
+(a gate added meanwhile, a second drag that approved first) the request gets 409 and changes nothing.
+Conditions a caller supplies stay; a field named by both with different values is a 409, and neither
+overwrites the other. The refusal to delete a card with a used answer is T-0565.
 
 **This guards against mistakes; it is no proof of identity.** The board runs on `127.0.0.1` without a
 login, and names are self-reported. The board can't check that an answer really came from Codex, nor

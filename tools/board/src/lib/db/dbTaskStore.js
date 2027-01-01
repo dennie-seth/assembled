@@ -3,7 +3,8 @@ import {
   StaleWriteError,
   DependencyNotSatisfiedError,
   findMismatchedExpectedFields,
-  findUnsatisfiedDependencies
+  findUnsatisfiedDependencies,
+  scalarPatch
 } from "../taskStore.js";
 import { validateTask } from "../taskParser.js";
 import { openDb, DEFAULT_DB_PATH } from "./connection.js";
@@ -230,7 +231,7 @@ export class DbTaskStore extends TaskStore {
   /** See TaskStore.addComment. One transaction: read, check, merge, write the scalars, add the comment rows. */
   async addComment(id, comments, { actor = DEFAULT_ACTOR, expected, patch = {} } = {}) {
     const added = Array.isArray(comments) ? comments : [comments];
-    const { comments: _c, attachments: _a, depends_on: _d, id: _i, ...scalars } = patch;
+    const scalars = scalarPatch(patch);
     const db = this.db;
     const run = db.transaction(() => {
       const freshRow = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);

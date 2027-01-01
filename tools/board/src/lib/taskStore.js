@@ -153,6 +153,13 @@ export class DependencyLockSetUnstableError extends Error {
   }
 }
 
+/** The scalar fields of an `addComment` patch: lists (comments, attachments, depends_on) and the id are never patched through it. */
+export function scalarPatch(patch) {
+  const scalars = { ...(patch ?? {}) };
+  for (const key of ["comments", "attachments", "depends_on", "id"]) delete scalars[key];
+  return scalars;
+}
+
 export class TaskStore {
   async list() {
     throw new Error("TaskStore.list is not implemented");
