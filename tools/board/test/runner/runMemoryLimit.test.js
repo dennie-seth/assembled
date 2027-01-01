@@ -473,9 +473,11 @@ function stubbornStandIn() {
   // claude exits at once on SIGTERM; its grandchild ignores SIGTERM.
   fs.writeFileSync(
     s.fake,
-    "#!/bin/bash\n(trap '' TERM; exec sleep 300) &\necho $! > " +
+    // The grandchild writes its number only once it ignores SIGTERM: a test that has the number can
+    // signal at once.
+    "#!/bin/bash\n(trap '' TERM; echo $BASHPID > " +
       JSON.stringify(path.join(s.dir, "grandchild.pid")) +
-      "\nwait\n",
+      "; exec sleep 300) &\nwait\n",
     { mode: 0o755 }
   );
   return s;
