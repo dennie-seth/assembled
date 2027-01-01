@@ -5,6 +5,8 @@
  * needed from this code) and written to a file the operator can read later.
  */
 
+import { ELIGIBLE_AGENTS } from "./vetAndReady.js";
+
 const READY_LABEL = "READIED";
 const SKIP_LABEL = "skipped";
 
@@ -37,7 +39,7 @@ export function formatAcceptanceFlagLines(entry) {
 /** The full per-card decision table, readied cards listed before skipped ones. */
 export function formatDecisionTable(result) {
   const lines = [
-    `Eligible-at-all: ${result.eligibleCount} card(s) (status=backlog, agent=infra, deliverable_type=code, requires_approval=false)`,
+    `Eligible-at-all: ${result.eligibleCount} card(s) (status=backlog, agent=${ELIGIBLE_AGENTS.join("|")}, deliverable_type=code, requires_approval=false)`,
     `Readied: ${result.readied.length} (cap ${result.cap})`,
     `Skipped: ${result.skipped.length}`
   ];

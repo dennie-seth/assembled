@@ -10,7 +10,14 @@ import { ACCEPTANCE_HEADING_TEXT_SRC } from "./acceptanceCriteria.js";
 
 /** "Eligible at all": the card types this job is ever allowed to touch. See isEligibleAtAll. */
 export const ELIGIBLE_STATUS = "backlog";
-export const ELIGIBLE_AGENT = "infra";
+/**
+ * The agents whose cards this job may ready (T-0433). Both write code and need no graphics card.
+ * `assets` and `audio` stay out: they drive the image and sound generators, and quiet hours do
+ * not protect against that -- a card readied at night could start at 10:00 with nobody watching.
+ * `server`, `generic`, `planner` and `dispatch` are out too; adding one later is a one-line
+ * change here with its own review. A fixed list on purpose: not read from a setting or env var.
+ */
+export const ELIGIBLE_AGENTS = Object.freeze(["infra", "client"]);
 export const ELIGIBLE_DELIVERABLE_TYPE = "code";
 
 /** Per-run cap on how many cards this job will ready in one invocation (spec rule 5). */
@@ -172,14 +179,15 @@ function byIdAscending(a, b) {
 }
 
 /**
- * "Eligible at all" (spec scope): a card this job is even allowed to consider readying. Never an
- * assets/GPU card, a `dispatch` card, or anything approval-gated -- those stay in backlog
+ * "Eligible at all" (spec scope): a card this job is even allowed to consider readying -- a
+ * backlog `code` card of one of ELIGIBLE_AGENTS (`infra`, `client`), no approval gate. Never an
+ * assets/audio (GPU) card, a `dispatch` card, or anything approval-gated -- those stay in backlog
  * whatever else is true, and are never even entered into the decision table.
  */
 export function isEligibleAtAll(task) {
   return (
     task.status === ELIGIBLE_STATUS &&
-    task.agent === ELIGIBLE_AGENT &&
+    ELIGIBLE_AGENTS.includes(task.agent) &&
     (task.deliverable_type ?? "code") === ELIGIBLE_DELIVERABLE_TYPE &&
     task.requires_approval !== true
   );
@@ -303,17 +311,27 @@ export function classifyCommitForCard(commit, id) {
   const subjectHit = idRe.test(subject);
   if (isRevert && (subjectHit || idRe.test(body))) return "revert";
   if (subjectHit) return "own";
-  // The verb stands directly before the id (only "card" and/or "#" between) and is not negated.
-  const closing = new RegExp(`\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\s+(?:card\\s+)?#?${idRe.source}`, "gi");
-  const negated = /(?:\bnot|\bnever|n't)\s+(?:yet\s+)?$/i;
+  // T-0512: the verb is followed by a list of ids (", " / " and " / " & " between, only "card(s)"
+  // and "#" decoration) and is not negated. The list ends at the first other word or line break.
   const own = body.split(/\r?\n/).some((line) => {
-    for (const m of line.matchAll(closing)) {
-      if (!negated.test(line.slice(0, m.index))) return true;
+    for (const m of line.matchAll(CLOSING_LIST_RE)) {
+      if (NEGATED_RE.test(line.slice(0, m.index))) continue;
+      const listed = m[1].match(/[A-Za-z]+-\d+/g) ?? [];
+      if (listed.some((listedId) => listedId.toUpperCase() === id.toUpperCase())) return true;
     }
     return false;
   });
   return own ? "own" : "mention";
 }
+
+const CLOSING_ITEM = "(?:cards?\\s+)?#?[A-Za-z]+-\\d+";
+const CLOSING_SEP = "(?:\\s*,\\s*(?:and\\s+|&\\s*)?|\\s+and\\s+|\\s*&\\s*)";
+const CLOSING_LIST_RE = new RegExp(
+  `\\b(?:close[sd]?|implement(?:s|ed)?|complete[sd]?)\\s+(${CLOSING_ITEM}(?:${CLOSING_SEP}${CLOSING_ITEM})*)(?![\\w-])`,
+  "gi"
+);
+/** A negation right before the verb, with only softeners ("yet", "fully", ...) between. */
+const NEGATED_RE = /(?:\bnot|\bnever|\bcannot|n't)\s+(?:(?:yet|fully|really|actually|currently)\s+)*$/i;
 
 /** Every name the card's text puts in backticks (gitBranchState matches it against origin's whole branch list), plus the card's own `feature/<id>`. */
 export function extractNamedBranches(body, id) {

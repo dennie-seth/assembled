@@ -2,12 +2,12 @@
 /**
  * Exports the board's approval record to a committed ledger the CI drift gate can read.
  *
- *   node tools/board/scripts/exportApprovalLedger.js [outPath]
+ *   node tools/board/scripts/exportApprovalLedger.js <outPath>
  *
- * Run this on the board host, where the live task store is reachable, and commit the result.
- * `checkApprovalProvenanceDrift.js` consults the live store first and falls back to this file
- * only for ids the live store cannot resolve -- so on the board the ledger is inert, and in CI
- * (where `tasks/*.md` stops at T-0222 and the db is unreachable) it is the data source.
+ * Run on the board host, where the live task store is reachable. T-0521: the path is required and
+ * nothing is written to the repository by default -- the snapshot lives on the data branch
+ * `board/approval-data`, published by `ops/publishApprovalSnapshot.js`, which calls this script
+ * with a temporary path. CI reads that branch (`src/lib/approvalSnapshotSource.js`).
  *
  * This does not create or alter approvals. It is a read-only projection of what the board
  * already records; the board stays the single source of truth (T-0286, DL-27).
@@ -22,7 +22,6 @@ import { buildApprovalLedger } from "../src/lib/approvalLedger.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const TASKS_DIR = process.env.BOARD_TASKS_DIR || path.join(REPO_ROOT, "tasks");
-const DEFAULT_OUT = path.join(REPO_ROOT, "tools", "board", "approval-ledger.json");
 
 async function loadTasks() {
   if ((process.env.BOARD_TASK_STORE || "fs") === "db") {
@@ -37,7 +36,12 @@ async function loadTasks() {
 }
 
 async function main() {
-  const outPath = process.argv[2] || DEFAULT_OUT;
+  const outPath = process.argv[2];
+  if (!outPath) {
+    console.error("exportApprovalLedger: an output path is required (usage: exportApprovalLedger.js <outPath>); nothing is written to the repository by default.");
+    process.exitCode = 1;
+    return;
+  }
   const tasks = await loadTasks();
   if (!tasks.length) {
     console.error("exportApprovalLedger: the task store returned no cards -- refusing to write an empty ledger.");

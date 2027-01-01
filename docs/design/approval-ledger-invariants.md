@@ -1,83 +1,85 @@
-# Approval ledger invariants (T-0452)
+# Approval snapshot invariants (T-0452, rewritten by T-0521)
 
-`tools/board/approval-ledger.json` is a committed snapshot of who approved which card. The board stays
-the only approval authority (DL-27). The snapshot exists because CI cannot reach the board's database.
+The approval snapshot is a record of who approved which card. The board stays the only approval
+authority (DL-27). The snapshot exists because CI cannot reach the board's database.
+
+Since T-0521 it lives in exactly one place: the file `approval-ledger.json` on the data branch
+`board/approval-data` of this repository. The old copy on `develop` is unused since T-0521, is no longer
+refreshed, and is deleted by T-0547. Nothing reads it and nothing writes it.
 
 ## Who writes it
 
 | Writer | When |
 |---|---|
-| `src/runner/approvalLedgerRegen.js` | On a card PASS, **only for a provenance branch** (T-0504, below), before the branch is committed, if any card entry changed |
-| `ops/exportApprovalLedgerScheduled.js` | Every 4 hours on `develop`, if an entry changed or the file is over 12 hours old |
-| `scripts/exportApprovalLedger.js` | By hand on the board host |
+| `ops/publishApprovalSnapshot.js`, run by `ops/exportApprovalLedgerScheduled.js` | Every 4 hours on the board host, also when no card changed, so the date stays fresh. One new commit on top of the branch's head, pushed plainly (T-0520) |
+| `npm run publish:approval-snapshot` | By hand on the board host. The first publication is made this way, with `--first-publication` |
 
-All three build the file with `buildApprovalLedger` and refuse to write an empty one. Nobody edits it by
-hand. After a merge conflict, regenerate it.
+Both build the snapshot with `buildApprovalLedger` (through `scripts/exportApprovalLedger.js`, which needs
+an output path and writes nowhere else) and refuse to publish an empty one. Nobody edits the file by hand.
+The branch's history is never rewritten.
 
-### Which branch gets a refresh (T-0504)
-
-On a PASS the board works out the kind of branch from `ASSET_PROVENANCE.md`: it is a **provenance branch**
-when that file differs between the merge base with `origin/develop` and the work about to be committed,
-uncommitted changes included. Every other branch is **ordinary**.
-
-- **Ordinary:** no refresh. The ledger is put back to its merge-base version, so the branch carries no change
-  to it and git takes develop's copy on merge. If the ledger is absent at the merge base, an ordinary branch
-  does not add it. It makes no commit when the ledger was never changed, and it never rewrites history.
-  Two open PRs that each carried a refresh conflicted in this file whatever they were about (2026-12-27).
-- **Provenance:** refreshed as before. If the refresh fails, or the store returns no cards, the PASS is not
-  pushed and no PR is opened: the card is blocked with the reason.
-- **Exempt:** the branch named exactly `board/ledger-refresh` (`LEDGER_REFRESH_BRANCH`) is never restored.
-- **Refusal:** if the kind cannot be worked out, or the restore fails, the same happens as for a failed refresh.
-  When the card already has a PR, its committed work is pushed to `recovery/<card id>-<short head>` and the
-  PR's branch on origin does not move. If that push fails, the reason says the work is only on this machine.
-
-Because ordinary PRs no longer refresh it, develop's copy is kept current only by the export timer and by
-merged provenance PRs, so it can be some hours old. That is why a provenance PR must never go out with a failed
-refresh.
+No card PASS writes it: a PASS neither restores nor refreshes a ledger on any branch. The scheduled job runs
+no git command in the board's checkout and never commits or pushes to `develop`.
 
 ## Who reads it
 
+All readers use `src/lib/approvalSnapshotSource.js`, and none of them reads a file of the working tree.
+
 | Reader | What it relies on |
 |---|---|
-| `scripts/checkApprovalProvenanceDrift.js` (CI) | Entries for cards that `tasks/*.md` lacks are true. It fails if the file is over 24 hours old and was needed |
-| `src/lib/approvalCheck.js` | Asks the board first. Only when the board is unreachable: a file under 5 minutes old stands in for it, and "approval not required" is trusted at any age |
-| Both automatic writers above | `cards` can be compared with a fresh export to see whether anything changed |
+| `scripts/checkApprovalProvenanceDrift.js` (CI) | Fetches `board/approval-data` from this repository, works out the commit SHA once (the head, or exactly the commit named by `BOARD_APPROVAL_SNAPSHOT_SHA`, which the data branch's workflow sets to the triggering commit; a value that is empty, short, not a commit id, not on the branch or not itself a commit fails and never falls back to the head), and reads the snapshot and its parent only by those two SHAs. The age limit `BOARD_APPROVAL_LEDGER_STALE_HOURS` is a finite number above 0 (unset or empty: 24), else the job fails before any git command. Entries for cards that `tasks/*.md` lacks are true. Fails, with the reason, when the snapshot is missing, not valid JSON or refused by `approvalLedgerProblems`, dated in the future, older than 24 hours (also when no claim needed it), or incomplete. Logs the commit SHA, the parent, the date, the age and the number of cards, or `unavailable` for what it could not read. A failed fetch fails the job; there is no other copy to fall back to |
+| `src/lib/approvalCheck.js` (`scripts/checkApproval.js`) | Asks the board first. Only when the board is unreachable: the snapshot a plain `git fetch` last left in `origin/board/approval-data`, if `approvalLedgerProblems` finds nothing wrong and it is under `BOARD_APPROVAL_FRESHNESS_BUDGET_MS` (finite and above 0, else 5 minutes, with a note on stderr) old, stands in for it, and "approval not required" is trusted at any age. With no fetched snapshot the answer is "could not be verified", never approved |
+| `src/runner/approvalLedgerWatch.js` (T-0505) | Reads `origin/board/approval-data` after a fetch of that branch, through the same `checkSnapshotCommit` as CI (a refused list, or a branch gone from origin, raises the alert with its reason). Alerts above 18 hours (every run publishes, so a healthy snapshot is a little over 4 hours old at most while the PC is on); CI refuses at 24. After any other failed fetch the last copy is judged but an open alert is not retired |
+
+### What "incomplete" means
+
+The publisher records `card_count` and `removed_ids` (the cards that were in the previous snapshot and are
+confirmed deleted from the task store). A snapshot is incomplete when `card_count` is not the number of
+cards it lists, when a card of its parent commit's snapshot is in neither `cards` nor `removed_ids`, or when
+`removed_ids` holds an id that is not text, an id twice, an id still in `cards`, an id that was not in the
+parent, or anything at all on a first commit. The parent's id is taken from the raw commit (`git cat-file
+commit`), never from `rev-list`, which hides it in a shallow clone; a failed read is a failure, not a first
+commit. A parent that exists must have a readable list whose `cards` is a non-empty list of objects with a
+text `id`; anything else is incomplete. Only a data branch commit without a parent has nothing to compare
+with, and that is not an error.
+
+### Open branches
+
+After T-0547 deletes the old ledger file, a branch that never changed it merges cleanly with develop. A
+branch that did change it gets a modify/delete conflict: accept the deletion. See
+`tools/board/ops/README.md`.
 
 ## Invariants
 
 | # | Invariant | Checked by |
 |---|---|---|
-| 1 | `version` is `LEDGER_VERSION`, `generated_at` is a date, `cards` is a non-empty list | `test/committedApprovalLedger.test.js` |
+| 1 | `version` is `LEDGER_VERSION`, `generated_at` is a date, `cards` is a non-empty list | `approvalLedgerProblems`, run by the publisher before every publication and by CI on every read; `test/committedApprovalLedger.test.js` |
 | 2 | Each entry has exactly the four `LEDGER_FIELDS`, with the right types | same |
 | 3 | Ids are unique and sorted | same |
 | 4 | `approved_by` and `approved_at` are both set or both null | same |
 | 5 | `approved_by` is never one of the board's agent names | same |
-| 6 | A date in the future counts as stale, never as fresh | `test/approvalCheck.test.js` and the tests of the other two age checks |
-| 7 | **Every entry matches the board** | **Nothing that runs on a diff.** The writers make it true when they run |
+| 6 | A date in the future counts as invalid, never as fresh | `test/approvalSnapshotSource.test.js`, `test/approvalCheck.test.js` |
+| 7 | CI reads one snapshot per job, by commit SHA, never a file of the pull request | `test/approvalSnapshotSource.test.js` |
+| 8 | The snapshot is complete against its parent | `test/approvalSnapshotSource.test.js`, and the workflow on the data branch |
+| 9 | **Every entry matches the board** | **Nothing that runs on a diff.** The publisher makes it true when it runs |
 
-A schema change must bump `LEDGER_VERSION`, which fails check 1 until the file is regenerated. A new
-reader must add its row above, in the same pull request.
+A schema change must bump `LEDGER_VERSION`, which makes the publisher and CI refuse the old version until a
+new snapshot is published. A new reader must add its row above, in the same pull request.
 
 ## Decision: no narrow route
 
-A change to the ledger alone keeps running the full board suite.
+A change to the snapshot code alone keeps running the full board suite.
 
-- **Invariant 7 cannot be checked from the diff.** A forged but well-formed approval looks like a real one.
-  Only a comparison with the live board can tell them apart, so a narrow route would leave out the
-  invariant that matters most.
+- **Invariant 9 cannot be checked from the diff.** A forged but well-formed approval looks like a real one.
+  Only a comparison with the live board can tell them apart.
 - **There is little to save.** On the board host the suite took 16 seconds and eslint 3 (2026-12-25).
 
-The suite did have a gap. Until this change no test read the committed file: with agent-approved cards,
-duplicate ids and broken entries in it, the results were the same as with the real one. The new test closes
-that for invariants 1 to 5, and because it is part of the suite it needs no new route or permission.
-
-`ci-board` still runs the full suite for every change under `tools/board/`, and
-`ci-approval-provenance-drift` still runs for every ledger change.
+`ci-board` runs the full suite for every change under `tools/board/`, and `ci-approval-provenance-drift`
+runs for every change to the drift check or to `ASSET_PROVENANCE.md`.
 
 ## Known gap
 
 A person can add the approval requirement to a card later. `checkApproval` asks the board first, so it sees
-that at once. While the board is unreachable it trusts the ledger's "approval not required", and would miss a
-requirement added since the last export. This is deliberate: the alternative is to stop every card that needs
-no approval whenever the board is down. Such an answer carries `verified: false`. No entry's flag changed in
-the 171 committed versions up to 2026-12-25.
+that at once. While the board is unreachable it trusts the snapshot's "approval not required", and would miss a
+requirement added since the last publication. This is deliberate: the alternative is to stop every card that
+needs no approval whenever the board is down. Such an answer carries `verified: false`.

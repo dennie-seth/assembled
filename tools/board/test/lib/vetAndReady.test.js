@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   ELIGIBLE_STATUS,
-  ELIGIBLE_AGENT,
+  ELIGIBLE_AGENTS,
   ELIGIBLE_DELIVERABLE_TYPE,
   READY_CAP,
   SUPERSEDED_MARKERS,
@@ -46,7 +46,7 @@ const NO_GIT_HITS = async () => [];
 describe("constants", () => {
   it("names the eligible-at-all shape and the per-run cap", () => {
     expect(ELIGIBLE_STATUS).toBe("backlog");
-    expect(ELIGIBLE_AGENT).toBe("infra");
+    expect([...ELIGIBLE_AGENTS]).toEqual(["infra", "client"]);
     expect(ELIGIBLE_DELIVERABLE_TYPE).toBe("code");
     expect(READY_CAP).toBe(4);
   });

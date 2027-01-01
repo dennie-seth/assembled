@@ -1,14 +1,10 @@
 import { describe, it, expect } from "vitest";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { approvalLedgerProblems, buildApprovalLedger, readApprovalLedger } from "../src/lib/approvalLedger.js";
+import { approvalLedgerProblems, buildApprovalLedger } from "../src/lib/approvalLedger.js";
 
-/** Checks the committed ledger itself. See docs/design/approval-ledger-invariants.md. */
-const LEDGER_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../approval-ledger.json");
-
-it("the committed approval ledger is well formed", async () => {
-  expect(approvalLedgerProblems(await readApprovalLedger(LEDGER_PATH))).toEqual([]);
-});
+/**
+ * The shape rules a snapshot must satisfy. See docs/design/approval-ledger-invariants.md. T-0521: there
+ * is no committed ledger any more; the publisher and CI run these same rules on every snapshot.
+ */
 
 describe("approvalLedgerProblems", () => {
   const card = (overrides) => ({ id: "T-0001", requires_approval: true, approved_by: null, approved_at: null, ...overrides });

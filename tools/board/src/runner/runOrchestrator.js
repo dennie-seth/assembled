@@ -13,12 +13,6 @@ import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesy
 import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
-import {
-  APPROVAL_LEDGER_RELATIVE_PATH,
-  regenerateApprovalLedgerIfChanged,
-  classifyBranchForLedger,
-  restoreLedgerToMergeBase
-} from "./approvalLedgerRegen.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
 import { buildPrTitle, buildPrBody, replaceBoardPart } from "./prBuilder.js";
@@ -467,8 +461,6 @@ export class RunOrchestrator {
     this._lastRunMarker = new Map();
     /** taskIds whose branch a successful PASS already pushed, so the finally block does not re-push. */
     this._branchPushed = new Set();
-    /** taskIds whose PR branch must not be pushed by the finally block: a refused ledger step sent the work to a recovery branch (T-0504). */
-    this._recoveryHeld = new Set();
     /** T-0508: taskId -> { head, developCommit } the reviewer last tested (memory only). */
     this._reviewedStates = new Map();
     this.clearRunStateFn = clearRunStateFn;
@@ -586,12 +578,6 @@ export class RunOrchestrator {
    * them here.
    */
   async _preserveBranch(taskId, worktreeDir, branch) {
-    // T-0504: a card with a PR whose PASS was refused already put its work on a recovery branch.
-    // The PR's own branch on origin must not move, so nothing is pushed here.
-    if (this._recoveryHeld?.delete(taskId)) {
-      console.log(`assembled-board: not pushing ${branch} for ${taskId} -- its work went to a recovery branch`);
-      return;
-    }
     try {
       const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch });
       if (changedPaths.length === 0) {
@@ -1118,9 +1104,8 @@ export class RunOrchestrator {
   /**
    * T-0508: after a PASS pushed a newer develop (clean or resolved), the text of the one comment
    * saying the reviewer has not tested that combination -- or null when there is nothing to say (the
-   * review state is unknown, or only the approval ledger came in, which T-0504 ended as a source of
-   * surprise). Two texts: develop moved during the review, or the reviewer tested without develop
-   * because the merge before the review was skipped. `developCommit` is the commit that was merged.
+   * review state is unknown, or nothing came in). Two texts: develop moved during the review, or the
+   * reviewer tested without develop because the merge before the review was skipped. `developCommit` is the commit that was merged.
    */
   async _untestedMergeComment(worktreeDir, reviewed, headBeforeSync, developCommit) {
     if (!reviewed || typeof this.git.diffNamesBetween !== "function") return null;
@@ -1128,8 +1113,7 @@ export class RunOrchestrator {
       const pushedHead = await this.git.getHeadCommit({ worktreeDir });
       if (!pushedHead || pushedHead === headBeforeSync) return null;
       const brought = await this.git.diffNamesBetween({ worktreeDir, from: headBeforeSync, to: pushedHead });
-      const ledger = APPROVAL_LEDGER_RELATIVE_PATH.split(path.sep).join("/");
-      if (brought.every((file) => file === ledger)) return null;
+      if (brought.length === 0) return null;
       const merged = developCommit ?? (await this.git.resolveRef({ worktreeDir, ref: `origin/${this.baseBranch}` }));
       const base = this.baseBranch;
       const tail = "The reviewer has not tested this combination; CI on the pull request must be green for it.";
@@ -2397,11 +2381,6 @@ export class RunOrchestrator {
   }
 
   async _handlePass(taskId, task, worktreeDir, branch, verdict, runLog, _reused = false, effectiveAgent = task.agent ?? "generic") {
-    const ledgerStep = await this._scopeApprovalLedger(taskId, worktreeDir, branch);
-    if (!ledgerStep.ok) {
-      await this._refuseLedgerStep(taskId, task, worktreeDir, branch, ledgerStep.reason);
-      return;
-    }
     await this._promoteEvidence(taskId, worktreeDir);
 
     let commit;
@@ -2569,108 +2548,6 @@ export class RunOrchestrator {
       `could not record the head of the branch after the develop merge (${lastError.message}); ` +
       `the card still shows commit ${commit}, but origin has moved on.`
     );
-  }
-
-  /**
-   * The approval-ledger step of a PASS (T-0313, narrowed by T-0504). See approvalLedgerRegen.js.
-   *
-   * - exempt branch (`LEDGER_REFRESH_BRANCH`): nothing is done.
-   * - provenance branch (`ASSET_PROVENANCE.md` differs from its merge base with origin/develop,
-   *   uncommitted work included): the ledger is refreshed from the live store, as before.
-   *   A failed refresh or a store with no cards is a refusal -- develop's copy can be hours old,
-   *   so a provenance PR must never go out without a good refresh.
-   * - every other branch: the ledger is put back to its merge-base version, so the branch carries
-   *   no change to it. Whether the store has cards is irrelevant here.
-   *
-   * Nothing here commits or pushes; `_handlePass` commits afterwards (a restore equal to HEAD
-   * makes no commit). Returns `{ ok: true }` or `{ ok: false, reason }` -- a refusal.
-   */
-  async _scopeApprovalLedger(taskId, worktreeDir, branch) {
-    let classified;
-    try {
-      // A short network problem must not cost a PASS: three tries, a short wait in between.
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await this.git.fetch({ worktreeDir });
-          break;
-        } catch (err) {
-          if (attempt >= 3) throw err;
-          await this.sleepFn(1000 * attempt);
-        }
-      }
-      classified = await classifyBranchForLedger({
-        git: this.git,
-        worktreeDir,
-        branch,
-        baseRef: `origin/${this.baseBranch}`
-      });
-    } catch (err) {
-      return { ok: false, reason: `approval ledger step: could not work out whether ${branch} is a provenance branch: ${err.message}` };
-    }
-
-    if (classified.kind === "exempt") return { ok: true };
-
-    if (classified.kind === "ordinary") {
-      try {
-        await restoreLedgerToMergeBase({ git: this.git, worktreeDir, mergeBase: classified.mergeBase });
-      } catch (err) {
-        return { ok: false, reason: `approval ledger step: restoring the ledger to its merge-base version failed: ${err.message}` };
-      }
-      return { ok: true };
-    }
-
-    try {
-      const tasks = await this.store.list();
-      const result = await regenerateApprovalLedgerIfChanged({ worktreeDir, tasks });
-      if (result.skipped) {
-        return { ok: false, reason: "approval ledger step: the refresh failed -- the live store returned no cards" };
-      }
-      if (result.changed) console.log(`Board: regenerated approval ledger for ${taskId} (${result.path})`);
-    } catch (err) {
-      return { ok: false, reason: `approval ledger step: the refresh failed: ${err.message}` };
-    }
-    return { ok: true };
-  }
-
-  /**
-   * A refused ledger step blocks the card and pushes nothing from this PASS: no push of the card
-   * branch, no PR. When the card already has a PR, its committed work goes to a new branch
-   * `recovery/<card id>-<short head>` instead, so the PR's branch on origin does not move; the
-   * local card branch is kept and the next run continues from it. Without a PR, preserving work
-   * stays as it is (`_preserveBranch` in the run's finally block).
-   */
-  async _refuseLedgerStep(taskId, task, worktreeDir, branch, reason) {
-    // The hold comes first: nothing below may let `_preserveBranch` push the PR's branch. A card
-    // that cannot be read is treated as one with a PR -- a recovery branch too many does no harm.
-    this._recoveryHeld.add(taskId);
-    let hasPr = true;
-    try {
-      const live = await this.store.get(taskId);
-      hasPr = Boolean(live?.pr ?? task.pr);
-    } catch (err) {
-      console.error(`assembled-board: could not read ${taskId} to see whether it has a PR (${err.message}); treating it as having one`);
-    }
-    if (!hasPr) this._recoveryHeld.delete(taskId);
-    let message = `PASS not pushed: ${reason}.`;
-    if (hasPr) {
-      let recovery = null;
-      try {
-        const head = await this.git.getHeadCommit({ worktreeDir });
-        recovery = `recovery/${taskId}-${head.slice(0, 7)}`;
-        await this.git.pushRef({ worktreeDir, localRef: "HEAD", remoteBranch: recovery });
-        message += ` The committed work is on origin as ${recovery}; ${branch} on origin was not moved, and the local ${branch} is kept.`;
-      } catch (err) {
-        message +=
-          ` Pushing the recovery branch${recovery ? ` ${recovery}` : ""} failed (${err.message}), so the work is only on this machine, in the local ${branch}.` +
-          ` ${branch} on origin was not moved.`;
-      }
-    }
-    try {
-      await this._blocked(taskId, message);
-    } catch (err) {
-      // The hold and the recovery push stand; the reason at least goes to the board's log.
-      console.error(`assembled-board: could not block ${taskId} (${err.message}). Reason: ${message}`);
-    }
   }
 
   /**

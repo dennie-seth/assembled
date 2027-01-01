@@ -132,9 +132,8 @@ describe("parseLastRun", () => {
 });
 
 describe("tick over a fake clock", () => {
-  it("a healthy quiet cycle up to 16h makes no card", async () => {
+  it("a 16-hour-old list with recent runs makes no card", async () => {
     const h = makeHarness();
-    // Ledger refreshed at T0 and not again for 16h (job runs every 4h but only refreshes past 12h).
     for (let i = 1; i <= 16; i++) await h.advance(1);
     expect(h.createCardFn).not.toHaveBeenCalled();
   });
