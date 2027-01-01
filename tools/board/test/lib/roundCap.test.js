@@ -6,9 +6,10 @@ import {
   RESCOPE_RECORD_FIELDS,
   roundsSinceDeliverable,
   roundCapReached,
-  codexAnswerUsed,
+  codexAnswerUsedOn,
   codexLiftRecordedComment,
   isCodexAnswer,
+  isSameReference,
   isRescopeMarker,
   parseCodexAnswer,
   rescopeRecord,
@@ -152,19 +153,75 @@ describe("an answer from Codex", () => {
   it("counts words over several lines and in any script, and is quick on long texts", () => {
     expect(parseCodexAnswer(text(CARD, ANSWER, "Reason: Один", "тест", "забыт", NEXT)).problem).toBeUndefined();
     const started = Date.now();
-    const long = `${"a".repeat(50000)}${" ".repeat(50000)}b`;
+    const long = `${"a".repeat(4000)}${" ".repeat(4000)}b`;
     expect(parseCodexAnswer(text(CARD, ANSWER, `Reason: ${long}`, NEXT)).problem).toMatch(/three words/);
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it("compares references as text: spaces and Unicode form don't matter, case does", () => {
-    const answer = "review/caf\u00e9 ANSWER-1.md";
-    const lifted = codexLiftRecordedComment({ answer, recordedBy: "claude", liftedAt: "2027-01-01T12:00:00.000Z" });
-    const task = { comments: [{ author: "assembled-board", text: lifted }] };
-    expect(codexAnswerUsed(task, answer)).toBe(true);
-    expect(codexAnswerUsed(task, " review/cafe\u0301   ANSWER-1.md ")).toBe(true);
-    expect(codexAnswerUsed(task, answer.toLowerCase())).toBe(false);
-    expect(codexAnswerUsed({ comments: [{ author: "someone", text: lifted }] }, answer)).toBe(false);
+  const F = "review/day-1/ANSWER-1.md";
+  it.each([
+    "review/day-1/answer-1.MD",
+    "review\\day-1\\ANSWER-1.md",
+    "F:\\work\\review\\day-1\\ANSWER-1.md",
+    "/mnt/f/work/review/day-1/ANSWER-1.md",
+    "file:///F:/work/review/day-1/ANSWER-1.md",
+    "https://example.com/blob/main/review/day-1/ANSWER-1.md",
+    "day-1/ANSWER-1.md",
+    "ANSWER-1.md",
+    "review/day-1/ANSWER-1",
+    "review/day-1/ANSWER-1.txt",
+    "review/day-1/ANSWER-1.markdown",
+    "review/day-1/ANSWER-1.review-response",
+    "review/day-1/ANSWER-1.7z",
+    "review/day-1/ANSWER-1.final.md",
+    "review/day-1/ANSWER-1-.md"
+  ])("takes %s for the same file, whichever of the two comes first", (other) => {
+    expect(isSameReference(F, other)).toBe(true);
+    expect(isSameReference(other, F)).toBe(true);
+  });
+
+  it.each([
+    [F, "review/day-1/ANSWER-2.md"],
+    [F, "review/day-2/ANSWER-1.md"],
+    [F, "review/day-1/ANSWER-11.md"],
+    [F, "review/day-1/XANSWER-1.md"],
+    ["https://github.com/o/r/pull/5#issuecomment-1", "https://github.com/o/r/pull/5#issuecomment-2"],
+    ["https://example.md:443/first.md", "https://example.md:443/second.md"],
+    ["PR-535", "PR-536"],
+    ["v1.2", "v1.3"],
+    ["review/_a.md", "review/b_a.md"]
+  ])("tells %s from %s", (one, other) => {
+    expect(isSameReference(one, other)).toBe(false);
+  });
+
+  it.each([
+    ["https://example.org/a.md", "http://EXAMPLE.org:443/a.md"],
+    ["https://example.org/ANSWER-1", "https://example.org/ANSWER-1.md"]
+  ])("takes %s and %s for the same page", (one, other) => {
+    expect(isSameReference(one, other)).toBe(true);
+  });
+
+  it("is quick on a long answer and on a long reference", () => {
+    const started = Date.now();
+    expect(parseCodexAnswer(text(CARD, ANSWER, REASON, NEXT + "\nx".repeat(180000))).problem).toMatch(/longer than 10000/);
+    expect(isSameReference(`a${"-".repeat(80000)}b`, F)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it.each(["review/a.rst#L5", "https://example.org/a.md#L5", "https://example.org/ANSWER-1#reason", "review/a.md:12", "thread:abc", "https://example.org", "https://example.org/a?b=1", "https://me@example.org/a", "review/my answer.md", '"review/a.md"', "`a.md`", "[a](b.md)", "review/\u0430.md", "a/..", "./review/a.md", "review//a.md", "review/b/../a.md", "review/a.md.", "review/a.md/", "review/---/a.md", "https://example.org/review//../a.md", "a%20b.md", "a".repeat(301)])(
+    "refuses the reference %j",
+    (reference) => {
+      expect(parseCodexAnswer(text(CARD, `Answer: ${reference}`, REASON, NEXT)).problem).toMatch(/"Answer:" must be one file/);
+    }
+  );
+
+  it("finds the card on which an answer was used, and trusts only the board's own record", () => {
+    const lifted = codexLiftRecordedComment({ answer: F, recordedBy: "claude", liftedAt: "2027-01-01T12:00:00.000Z" });
+    const cards = (author) => [{ id: "T-0001" }, { id: "T-0002", comments: [{ author, text: lifted }] }];
+    expect(codexAnswerUsedOn(cards("assembled-board"), F)).toBe("T-0002");
+    expect(codexAnswerUsedOn(cards("assembled-board"), "review/day-1/ANSWER-2.md")).toBe(null);
+    expect(codexAnswerUsedOn(cards("someone"), F)).toBe(null);
+    expect(codexAnswerUsedOn([], F)).toBe(null);
   });
 });
 

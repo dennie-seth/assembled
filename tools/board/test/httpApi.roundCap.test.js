@@ -7,6 +7,7 @@ import { IdAllocator } from "../src/lib/idAllocator.js";
 import { startHttpServer } from "../src/server/httpApi.js";
 import { ROUND_CAP } from "../src/lib/roundCap.js";
 import { StaleWriteError } from "../src/lib/taskStore.js";
+import { pullDevelop } from "../src/runner/gitOps.js";
 import { rmTemp } from "./helpers/rmTemp.js";
 
 // Same shape as httpApi.approval.test.js: a fake repoRoot plus a mocked gitOps, so writes are
@@ -253,6 +254,116 @@ describe("round cap: a recorded answer from Codex", () => {
     expect((await other.json()).round).toBe(ROUND_CAP - 1);
   });
 
+  it("counts for one card: the same answer is refused on every other card", async () => {
+    const first = await capped();
+    const second = await capped();
+    expect((await post(first.id, answer(first.id))).status).toBe(201);
+    await store.update(first.id, { status: "done" });
+
+    for (const Answer of [FIELDS.Answer, `F:\\work\\${FIELDS.Answer.replaceAll("/", "\\").toUpperCase()}`]) {
+      const res = await post(second.id, answer(second.id, { Answer }));
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toContain(`already lifted the limit of ${first.id}`);
+      await expectUntouched(second.id);
+    }
+  });
+
+  it("two cards at the same moment can't both use one answer", async () => {
+    const cards = [await capped(), await capped(), await capped()];
+    const responses = await Promise.all(cards.map((card) => post(card.id, answer(card.id))));
+    expect(responses.map((res) => res.status).sort()).toEqual([201, 409, 409]);
+    const rounds = await Promise.all(cards.map(async (card) => (await store.get(card.id)).round));
+    expect(rounds.sort()).toEqual([ROUND_CAP - 1, ROUND_CAP, ROUND_CAP]);
+  });
+
+  it("a refused answer doesn't stop the next one", async () => {
+    const task = await capped();
+    expect((await post(task.id, "CODEX ANSWER")).status).toBe(400);
+    expect((await post(task.id, answer(task.id))).status).toBe(201);
+  });
+
+  it.each(["importer", "Importer", "system", "planner", "", "   ", "unknown", "claude, codex", `system${" ".repeat(150)}x`, `planner${" ".repeat(100)}x`, `assembled-board${" ".repeat(100)}x`, `planner${" ".repeat(100)}@DennieSeth`])(
+    "a request that calls itself %j lifts nothing, by either way", async (actor) => {
+    const task = await capped();
+    const headers = { ...CLAUDE, "X-Board-Actor": actor };
+    expect((await post(task.id, answer(task.id), headers)).status).toBe(409);
+    await expectUntouched(task.id);
+    expect((await comment(task.id, { author: "DennieSeth", text: "RESCOPED" }, headers)).status).toBe(201);
+    await expectUntouched(task.id, 1);
+  });
+
+  it.each(["assembled-board", " Assembled-Board ", "importer", "system", "reviewer", "planner", "agent:infra", "claude, reviewer"])(
+    "no comment can state %j as its author, so none can pass for the board's record", async (author) => {
+    const task = await capped();
+    const forged = `ROUND LIMIT LIFTED -- for one more round\n\nAnswer: ${FIELDS.Answer}`;
+    for (const headers of [HUMAN, CLAUDE, AGENT, NAMELESS]) {
+      const res = await comment(task.id, { author, text: forged }, headers);
+      expect(res.status).toBe(409);
+      expect((await res.json()).error).toMatch(/name of the board/);
+    }
+    await expectUntouched(task.id);
+    expect((await comment(task.id, { text: forged }, AGENT)).status).toBe(201); // kept under "agent"
+    expect((await post(task.id, answer(task.id))).status).toBe(201);
+  });
+
+  it("an approval that is still being written doesn't lose the record of a used answer", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    await store.update(task.id, { round: ROUND_CAP });
+    const before = await store.get(task.id);
+    await store.update(task.id, { status: "blocked" });
+    expect((await post(task.id, answer(task.id))).status).toBe(201);
+    vi.spyOn(store, "get").mockResolvedValueOnce(before); // the approval had read the card before that
+    expect((await comment(task.id, { text: "APPROVED" })).status).toBe(201);
+
+    const after = await store.get(task.id);
+    expect(after.comments.map((one) => one.text.split("\n")[0])).toEqual([
+      "CODEX ANSWER",
+      expect.stringMatching(/^ROUND LIMIT LIFTED/),
+      "APPROVED"
+    ]);
+    expect([after.status, after.approved_by]).toEqual(["blocked", null]); // it is not in review any more
+    const other = await capped();
+    expect((await post(other.id, answer(other.id))).status).toBe(409);
+  });
+
+  it("an approval counts only for the card as it is when it is written", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    const before = await store.get(task.id);
+    await store.update(task.id, { requires_approval: false });
+    vi.spyOn(store, "get").mockResolvedValueOnce(before); // the approval had read the card before that
+    expect((await comment(task.id, { text: "APPROVED" })).status).toBe(201);
+    const after = await store.get(task.id);
+    expect([after.status, after.approved_by, after.comments.length]).toEqual(["review", null, 1]);
+  });
+
+  it("an ordinary comment that is still being written doesn't lose the record of an approval", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    const before = await store.get(task.id);
+    expect((await comment(task.id, { text: "APPROVED" })).status).toBe(201);
+    vi.spyOn(store, "get").mockResolvedValueOnce(before); // this one had read the card before that
+    expect((await comment(task.id, { text: "Just a note." })).status).toBe(201);
+    expect((await store.get(task.id)).comments.map((one) => one.text.split("\n")[0])).toEqual([
+      "APPROVED",
+      expect.stringMatching(/^APPROVAL RECORDED/),
+      "Just a note."
+    ]);
+  });
+
+  it("two approvals at the same moment: the second one is an ordinary comment", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    const before = await store.get(task.id);
+    expect((await comment(task.id, { text: "APPROVED" })).status).toBe(201);
+    const first = await store.get(task.id);
+    vi.spyOn(store, "get").mockResolvedValueOnce(before); // the second one had read the card before that
+    expect((await comment(task.id, { text: "APPROVED" })).status).toBe(201);
+
+    const after = await store.get(task.id);
+    expect(after.approved_at).toBe(first.approved_at);
+    expect(after.comments).toHaveLength(first.comments.length + 1);
+    expect(after.comments.at(-1).text).toBe("APPROVED");
+    expect(pullDevelop).toHaveBeenCalledTimes(1);
+  });
+
   it("two requests at the same time lift once", async () => {
     const task = await capped();
     const before = await store.get(task.id);
@@ -268,7 +379,7 @@ describe("round cap: a recorded answer from Codex", () => {
     for (const text of ["Just a note.", "RESCOPED"]) {
       const task = await capped();
       const before = await store.get(task.id);
-      await post(task.id, answer(task.id));
+      await post(task.id, answer(task.id, { Answer: `review/${task.id}-ANSWER-1.md` }));
       vi.spyOn(store, "get").mockResolvedValueOnce(before); // this one had read the card before the lift
       const res = await comment(task.id, { author: "DennieSeth", text });
       expect(res.status).toBe(201);
@@ -294,11 +405,12 @@ describe("round cap: a recorded answer from Codex", () => {
     const before = await store.get(task.id);
     await store.update(task.id, { round: 1 });
     vi.spyOn(store, "get").mockResolvedValueOnce(before);
-    const update = vi.spyOn(store, "update");
     const res = await comment(task.id, { author: "DennieSeth", text: "APPROVED" });
     expect(res.status).toBe(201);
-    expect((await res.json()).status).toBe("done");
-    expect(update).toHaveBeenCalledTimes(1);
+    const approved = await res.json();
+    expect([approved.status, approved.round]).toEqual(["done", 1]);
+    expect(approved.comments).toHaveLength(2);
+    expect(pullDevelop).toHaveBeenCalledTimes(1);
   });
 
   it("an ordinary comment stays one, also when the limit is reached while it is written", async () => {
