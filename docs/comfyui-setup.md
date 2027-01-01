@@ -7,8 +7,9 @@ Laptop GPU, 8 GB VRAM, driver 581.57 / CUDA 13.0.
 
 Installed and launched ComfyUI so the art pipeline's AssetAgent can drive it
 over HTTP. See `docs/env-inventory.md` for the original probe that flagged
-"no GPU passthrough in WSL" and "tight VRAM headroom" — both still apply;
-ComfyUI runs on the Windows host directly for that reason.
+"no GPU passthrough in WSL" and "tight VRAM headroom". The tight VRAM still
+applies. GPU access in WSL was not confirmed when ComfyUI was installed; since
+12 August 2026 it is (see the update below). ComfyUI stays on the Windows host.
 
 **Update 2026-08-12 — WSL GPU passthrough now confirmed working.** The
 "no GPU passthrough in WSL" premise above was re-checked for T-0072's LoRA
@@ -57,42 +58,134 @@ was registered, since that would be a standing-configuration change outside
 this task's scope. If persistence across reboots is wanted, wrap the above
 command in a Scheduled Task or NSSM service as a follow-up.
 
-## Reachability — BLOCKED for WSL, works locally
+## Reachability — from WSL, and the firewall fix it needed
 
-- From Windows itself: `curl http://127.0.0.1:8188/system_stats` → 200 JSON,
+- From Windows itself: `curl.exe http://127.0.0.1:8188/system_stats` → 200 JSON,
   confirms ComfyUI up, reports device `cuda:0 NVIDIA GeForce RTX 3070 Ti
   Laptop GPU`, `vram_total` 8589410304 bytes.
-- From WSL (`Ubuntu-24.04`): **both** `http://localhost:8188` and the WSL
+- When T-0070 was written (2 August 2026), before the firewall was changed: from WSL
+  (`Ubuntu-24.04`) **both** `http://localhost:8188` and the WSL
   gateway IP (`http://172.18.192.1:8188`, from `ip route show default`)
-  **time out** — not "connection refused," a silent drop consistent with a
+  **timed out** — not "connection refused," a silent drop consistent with a
   firewall block rather than nothing listening.
-- Root cause found: Windows Firewall has two pre-existing **Block** rules
+- The root cause then was that Windows Firewall had two pre-existing **Block** rules
   (`Get-NetFirewallRule -DisplayName python.exe`) — inbound TCP and UDP,
   Public profile, program
-  `C:\users\denni\appdata\local\programs\python\python312\python.exe`, any
-  remote address. The primary Ethernet adapter's network category is
-  `Public`, so this blocks traffic arriving over the WSL vEthernet adapter
-  even though Windows-local loopback (127.0.0.1) bypasses the firewall
-  entirely and works fine.
-- **This needs a firewall change, which I did not make** (modifying
-  system/security settings is outside what I'll do unattended). To fix,
-  run as admin on the Windows host:
+  `$env:LOCALAPPDATA\Programs\Python\Python312\python.exe`, any
+  remote address. The primary Ethernet adapter was on the Public profile.
+  The TCP Block rule applies to the connection from WSL if the receiving
+  interface uses that profile and the program matches. Windows-local loopback
+  (127.0.0.1) worked.
+- **The fix was two changes, made by hand as admin on the Windows host (never by an agent):** the TCP Block
+  rule for `python.exe` no longer blocks, and a port rule lets WSL's network reach port 8188. The port rule
+  alone was not enough: a matching Block rule wins over an ordinary Allow rule, in whatever order they were
+  made.
+
+  **If WSL cannot reach ComfyUI, check these first.** The commands in checks 1 to 3 change no setting. Run them
+  in Windows PowerShell as admin while ComfyUI and Ubuntu-24.04 are running. If one of them fails in a way that
+  is not described here, solve that first; do not act on part of a result.
+
+  1. **ComfyUI listens for WSL.**
+     ```powershell
+     netstat -ano -p tcp | Select-String ':8188\s+\S+\s+LISTENING' |
+       ForEach-Object {
+         $fields = -split $_.Line
+         [pscustomobject]@{
+           LocalAddress = $fields[1]
+           CommandLine  = (Get-CimInstance Win32_Process -Filter "ProcessId = $($fields[-1])").CommandLine
+         }
+       } | Format-List
+     wsl.exe -d Ubuntu-24.04 -- ip -4 route show dev eth0
+     ```
+     Good: `CommandLine` is the start command of ComfyUI, and its `LocalAddress` is `0.0.0.0:8188` or the
+     gateway address of WSL with that port. If the first command prints nothing, this check has not
+     passed. If ComfyUI listens only on `127.0.0.1`, a firewall change cannot help.
+     The second command must also show one clear gateway address after `default via`, and one network of WSL on
+     a line with `scope link`: `172.18.192.1` and `172.18.192.0/20` on this PC. Both can change when WSL
+     restarts.
+  2. **No inbound Block rule covers TCP.**
+     ```powershell
+     Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block -Enabled True |
+       ForEach-Object {
+         $port = $_ | Get-NetFirewallPortFilter
+         [pscustomobject]@{
+           DisplayName = $_.DisplayName
+           Profile     = $_.Profile
+           Protocol    = $port.Protocol
+           LocalPort   = $port.LocalPort
+           Program     = ($_ | Get-NetFirewallApplicationFilter).Program
+           Source      = $_.PolicyStoreSourceType
+         }
+       } | Where-Object Protocol -in "TCP", "Any" | Format-List
+     ```
+     Good: it prints nothing, or only the error that `Get-NetFirewallRule` itself found no matching objects.
+  3. **The port rule is there, with the expected settings.**
+     ```powershell
+     Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName "ComfyUI 8188 (WSL)" |
+       ForEach-Object {
+         $port = $_ | Get-NetFirewallPortFilter
+         [pscustomobject]@{
+           Enabled       = $_.Enabled
+           Direction     = $_.Direction
+           Action        = $_.Action
+           Profile       = $_.Profile
+           Protocol      = $port.Protocol
+           LocalPort     = $port.LocalPort
+           RemoteAddress = ($_ | Get-NetFirewallAddressFilter).RemoteAddress
+           Program       = ($_ | Get-NetFirewallApplicationFilter).Program
+         }
+       } | Format-List
+     ```
+     Good: it prints one rule with `Enabled` `True`, `Direction` `Inbound`, `Action` `Allow`, `Profile`
+     `Any`, `Protocol` `TCP`, `LocalPort` `8188`, `Program` `Any`, and as `RemoteAddress` the network of WSL
+     from check 1 (`172.18.192.0/20` is shown as `172.18.192.0/255.255.240.0`). `Profile` `Any` matters,
+     because `Get-NetConnectionProfile` on this PC does not show which profile the network of WSL has.
+
+     This check does not cover every limit that a rule can have. A rule that is also limited to a local
+     address, a remote port, an interface or a service looks good here and can still let nothing through.
+
+  **If checks 2 and 3 are good, change nothing in the firewall.** They do not prove that the path works. Only the
+  connection test from WSL at the end of this section does.
+
+  **The only change described here is to create the port rule,** and only if checks 1 and 2 are good
+  and no rule with that name exists at all: check 3 and the next command each print no rule, and only the error
+  that `Get-NetFirewallRule` itself found no matching objects.
   ```powershell
-  # either allow the existing rule pair, or scope a new one to the WSL subnet:
-  Set-NetFirewallRule -DisplayName "python.exe" -Action Allow
-  # more targeted alternative (recommended): allow just the ComfyUI port from WSL's subnet
-  New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
+  Get-NetFirewallRule -PolicyStore PersistentStore -DisplayName "ComfyUI 8188 (WSL)"
   ```
-  After that, re-verify with:
-  `wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8188/system_stats"`
-  (the gateway IP, not `localhost` — this host is NAT-mode WSL networking,
-  not mirrored, so `localhost` doesn't cross the boundary. Re-check the IP
-  with `ip route show default` inside WSL if the network is ever
-  reconfigured, since NAT-mode gateway IPs can change across WSL restarts.)
-- **AssetAgent base URL:** until the firewall is fixed, use
-  `http://127.0.0.1:8188` only from processes running on the Windows host.
-  From WSL it will need `http://172.18.192.1:8188` (or whatever the current
-  gateway IP is) once the rule above is applied.
+  The rule allows TCP to port 8188, for any program, on all profiles and interfaces, from addresses in that
+  network. It is not limited to the interface of WSL, it does not narrow other Allow rules, and a policy on
+  the PC can still stop it. It also stays when WSL gets another network, and then still allows the old one. If
+  all of that is acceptable, create it
+  as admin, with the network that check 1 shows in place of `172.18.192.0/20`, and run check 3 again.
+  ```powershell
+  New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Profile Any -Action Allow
+  ```
+
+  **For every other result, change nothing with this guide.** That means a Block rule in check 2, several rules
+  with the name, or one that differs from check 3. What is right then depends on what else the rule protects,
+  and on who manages it. Show the output of checks 2 and 3 to whoever looks after this PC's firewall, and let
+  them decide. A Block rule with `Protocol` `Any` also covers UDP, so turning it off can allow more than
+  ComfyUI needs.
+
+  **Test the connection** with the gateway address from check 1:
+  ```powershell
+  wsl.exe -d Ubuntu-24.04 --exec curl -q --noproxy "*" -fsS -m 15 http://172.18.192.1:8188/system_stats
+  ```
+  It works if ComfyUI's JSON comes back and `$LASTEXITCODE` is `0`. Only this proves that WSL reaches ComfyUI.
+  If it fails, that alone does not prove that the firewall is the cause. If it fails although check 3 is good,
+  change nothing, and show the owner of this PC the output of all three checks and of this test.
+  (Use the gateway IP: this PC uses NAT-mode WSL networking, so `localhost` inside WSL does not reach ComfyUI
+  on Windows.)
+
+  **How this PC was set up on 31 December 2026** (read on the live machine): the two old `python.exe` rules,
+  TCP and UDP, both stood on Allow, with the port rule beside them. That is wider than the port rule alone: on
+  a Public network they allow TCP and UDP from any address to every port of that `python.exe`. Whether
+  something answers also depends on the address the program listens on.
+- **AssetAgent base URL:** `http://127.0.0.1:8188` only from processes running on the Windows host.
+  From WSL use `http://172.18.192.1:8188` (or whatever the current gateway IP is). This worked in
+  T-0322, while ComfyUI was running: see "Determinism" below and
+  `tools/comfy-client/src/comfy_client/base_url.py`.
 
 ## VRAM baseline
 
@@ -113,11 +206,11 @@ command in a Scheduled Task or NSSM service as a follow-up.
 
 ## Bottom line for AssetAgent (T-0070 acceptance)
 
-ComfyUI is installed, running, and generation-verified on the Windows host.
-It is **not yet reachable from WSL** — the AssetAgent (which the task says
-"lives in WSL") cannot drive it over HTTP until the firewall rule above is
-applied by hand. Everything else (install, checkpoint, launch, local
-generation) is done and verified.
+ComfyUI is installed and generation-verified on the Windows host.
+When T-0070 was written it was not reachable from WSL: the firewall blocked it, and the section
+above records the diagnosis (history). With both changes made, WSL reached it in T-0322. The
+AssetAgent, which lives in WSL, drives it over HTTP. Install, checkpoint, launch and local
+generation were verified in T-0070.
 
 ## Determinism
 
@@ -203,7 +296,7 @@ when it appears... rather than something to reproduce on demand."
   | `Run` / `RunOnce` registry keys (HKLM + HKCU) | none |
 
   The task's action is `F:\ComfyUI\start-comfyui.bat`, working directory
-  `F:\ComfyUI`, on a **logon** trigger as user `denni` (LogonType
+  `F:\ComfyUI`, on a **logon** trigger as user `<user>` (LogonType
   Interactive, RunLevel Limited). There is exactly one launch path, which
   is what makes the single mirrored file above a sufficient record — this
   is no longer an open gap. If a second launch path is ever added, this
@@ -248,11 +341,13 @@ An hourly standing check also now exists as version-controlled ops config:
 `~/.local/state/check-comfyui-regime/check.log`) plus
 `tools/board/ops/systemd/check-comfyui-regime.{service,timer}`, mirroring
 `board-integrity-check.{py,timer}`'s existing pattern (see
-`tools/board/ops/README.md`). **Not yet deployed** — like the reconstructed
-launcher above, wiring the unit files into the live WSL box's
+`tools/board/ops/README.md`). The timer is **installed and enabled** (seen on the live machine on 31 December
+2026, when it had run that day): the unit files are
+`tools/board/ops/systemd/check-comfyui-regime.service` and
+`tools/board/ops/systemd/check-comfyui-regime.timer`. Wiring unit files into
 `~/.local/bin` / `~/.config/systemd/user` and `systemctl --user enable --now`
-needs shell access this card's agents have not had; until that step happens
-the only live check is running `npm run check:comfyui-regime` by hand.
+needs shell access that this repo's agents do not have; you can still run
+`npm run check:comfyui-regime` by hand at any time.
 
 ### Cross-restart reproducibility — measured 2026-09-08, and it passes
 

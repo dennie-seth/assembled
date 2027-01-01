@@ -4,7 +4,7 @@
 >
 > **This page was a one-time migration plan** for moving the design set out of a scratch folder and into git. **That migration is complete.** Everything below describes a state that no longer exists, and two sections are now actively dangerous:
 >
-> - **§3 step 4** says *"Delete `03-net-protocol.md` and `04-data-model.md`, then rewrite from HANDOFF §5."* True on 08-02, when those were the cut-systems versions. **They are now the correct documents.** Following this deletes good work.
+> - **§3 step 4** once ordered those two files rewritten from HANDOFF §5, which was right on 08-02, when they were the cut-systems versions. It now reads *"`03-net-protocol.md` and `04-data-model.md` — written, committed and current. Leave them as they are."* **They are the correct documents.** Do not remove or rewrite them.
 > - **§4 "Repo Docs That Are Actively Wrong"** lists `03`, `04`, the `01/02/05` stubs, and a v2 `PLAN.md`. All fixed. The section now describes the opposite of reality.
 >
 > Other stale content: the contents table lists `13-asset-pipeline` at v4 (repo is v5); `HANDOFF` §5's schema sketch is superseded by `04`; T-0090/T-0091 are done.
@@ -101,7 +101,7 @@ Not stale — they describe systems the GDD replaced. An agent reading them will
 
 | # | Question | Blocks |
 |---|---|---|
-| **~~V-5~~** | Home palette — **resolved.** Extracted from an approved concept sheet by T-0105 (`13` §6.6), not chosen | — |
+| **~~V-5~~** | Home palette — **resolved.** Extracted from an approved concept sheet by T-0105 (`13` §6.10), not chosen | — |
 | T-1 / T-2 / E-1 | Exact clock durations within their brackets | the sim's *tuning sweep*, not the harness |
 
 **Nothing is blocked on a human decision.** T-1, T-2 and E-1 are sim outputs within brackets already set. Phase 6 starts at **T-0104** (concept sheet), which needs no LoRA, no palette, and no prior calls.
@@ -124,4 +124,3 @@ Everything else is content budget or playtest data. Full inventory in `GDD-OPEN.
 | 2026-08-02 | rev 1 — merged duplicate uploads, `_2` copies taken wholesale | Claude |
 | 2026-08-02 | rev 2 — version drift fixed, A-1 and M-5 resolved, pipeline folded into HANDOFF, PLAN deltas applied | Claude |
 | 2026-08-02 | rev 3 — 03/04 written and 14/15 added to contents; concept-art stage folded into 13/05/HANDOFF; **V-5 resolved** by extraction; all appended amendments folded into their sections and removed | Claude |
-- [21 — Character rig: the canonical bone list](21-character-rig-bones.md) — the bones parts attach to, for every character

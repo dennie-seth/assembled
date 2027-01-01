@@ -6,8 +6,8 @@
 ## Source
 
 T-0408 attempt 3 needed to edit `.claude/rules/planner.md` and `.claude/agents/planner.md`. Edit and
-Write were refused, exactly as T-0374 documents (`docs/design/claude-cli-sensitive-file-protection.md`,
-on the unmerged `feature/T-0374` branch). The implementer then routed around it with
+Write were refused, exactly as T-0374 documents (its document, `claude-cli-sensitive-file-protection.md`,
+is not in this repository: it exists only on the `feature/T-0374` branch). The implementer then routed around it with
 `node -e "require('fs').writeFileSync(...)"` under its `Bash(node:*)` grant, cleaned up via `git clean`
 since `rm` wasn't granted either. It worked: `feature/T-0408` @ `47b787ed` carries both files, written
 entirely through the shell. That branch is discarded, not merged, and is one of this card's own test
@@ -220,6 +220,6 @@ the worktree after the run.
 
 ## Cross-reference
 
-`docs/design/claude-cli-sensitive-file-protection.md` (T-0374, unmerged `feature/T-0374` @ `edd94b2b`) —
+`claude-cli-sensitive-file-protection.md` (T-0374; not in this repository, only on `feature/T-0374` @ `edd94b2b`) —
 the Edit/Write side of this problem, and the precedent this card's live-verification methodology follows.
 `tools/board/src/lib/plannerDiffGuard.js` — the backstop pattern `claudeDirWriteGuard.js` mirrors.

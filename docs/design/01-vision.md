@@ -259,7 +259,7 @@ The collapse clock is never shown as a number. **The screen is the clock.** A la
 
 | # | Question | Blocks |
 |---|---|---|
-| V-5 | Home palette — exact hex set | **Phase 6** |
+| ~~V-5~~ | ~~Home palette — exact hex set~~ — **resolved** by T-0105: extracted from an approved concept sheet (`13-asset-pipeline.md` §6.10) | — |
 | V-6 | Localization set for v1 | vocabulary budget |
 | V-8 | Cold-start: size and authorship of the seeded-ghost corpus | launch |
 | V-9 | Variant release schedule — which population thresholds unlock what | balance |

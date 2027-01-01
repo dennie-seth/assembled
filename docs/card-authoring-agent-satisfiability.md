@@ -85,17 +85,9 @@ human's acceptance criterion would be worse than the original bug.
 
 ## Where the planner's guidance for this should live
 
-The natural home for this convention in prose is `.claude/rules/planner.md`, immediately after its
-existing "Every acceptance criterion must be independently checkable by the reviewer" bullet —
-right next to the related, narrower guidance already there about `requires_approval` cards and the
-T-0233 approval-circularity lesson. **That edit could not be made in this session**: every attempt
-to write to any file under `.claude/**` was refused by the harness itself
-(`"...which is a sensitive file"` / `"...but you haven't granted it yet"`), independent of the
-`infra` agent's own documented scope, which explicitly includes `.claude/**`. This is the identical
-block T-0286 hit and documented in
-`docs/T-0286-claude-instruction-edit-blocked-attempt-log.md` — see
-`docs/T-0300-planner-rule-edit-blocked-attempt-log.md` for this session's own confirmation (three
-attempts against `planner.md` itself, plus a fourth against the unrelated `js.md`, all refused
-identically). Until a session with `.claude/**` write access is available, this document and
-`docs/board-invariants.md` §11 are the durable, session-independent record of the convention; the
-exact bullet to paste into `planner.md` is included verbatim in the attempt log linked above.
+The convention is in `.claude/rules/planner.md`, in the bullet "Never write a criterion the in-run
+agent structurally cannot satisfy". **History:** when this card was written the edit could not be
+made, because every attempt to write under `.claude/**` was refused by the harness (the block T-0286
+hit, in `docs/T-0286-claude-instruction-edit-blocked-attempt-log.md`; this session's own attempts are in
+`docs/T-0300-planner-rule-edit-blocked-attempt-log.md`). The edit has since landed, so the attempt
+log is a record, not an open step.
