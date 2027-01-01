@@ -508,8 +508,9 @@ def monotonicity_verdict(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     Only considers rows where median_ttc is not None (i.e. at least one agent
     completed within the run window). Populations with zero completions are
-    reported in median_ttc_by_population as None and treated as evidence that
-    TTC has grown beyond the measurement window (consistent with increasing TTC).
+    reported in median_ttc_by_population as None. That says only that no completion
+    was seen in the window; it is no evidence for or against a trend. With the rare
+    key, none is possible at P = 2, because the rare cap int(k_r * P) is 0.
 
     @param rows  Output of run_inv14_ttc_sweep.
     @return      Dict with "monotonic" bool, "direction" str
@@ -611,7 +612,7 @@ def _write_inv14_report(
         "",
         f"**Monotonicity verdict:** {mono['verdict']}",
         "",
-        "> *Populations where `fraction_completed ≈ 0%` indicate that TTC exceeds the "
+        "> *For populations with `fraction_completed` 0%, no completion was seen in the "
         f"{TICKS_PER_RUN}-tick measurement window.*",
         "",
         "---",
@@ -645,7 +646,7 @@ def _write_inv14_report(
         "- `inv14_chain_key_sweep.json` / `.csv` — chain crossings + rooms sweep",
         "- `inv14_p_invariance.json` — P-invariance verdict for rooms-per-run",
     ]
-    path.write_text("\n".join(lines) + "\n")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main() -> None:  # pragma: no cover
