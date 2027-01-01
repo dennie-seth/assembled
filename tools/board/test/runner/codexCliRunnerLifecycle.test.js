@@ -105,13 +105,24 @@ describe("CodexCliRunner -- output and failures are not lost", () => {
       c.unref();
       process.stdout.write(String(c.pid) + "\\n");
     `;
-    const runner = newRunner(script, { closeGraceMs: 200 });
-    const run = await runner.start({ task: TASK, prompt: "x", worktreeDir: process.cwd(), timeoutMs: 0 });
+    // At the grace limit the runner itself signals the group and then settles the run, so afterwards
+    // the grandchild may already be gone. Whether it still held the pipe is recorded right before
+    // the first SIGTERM.
+    let run = null;
+    let aliveAtFirstSignal = null;
+    const grandchild = () => Number(run.stdout.trim().split("\n")[0]);
+    const killFn = (pid, signal) => {
+      if (signal === "SIGTERM" && aliveAtFirstSignal === null) aliveAtFirstSignal = alive(grandchild());
+      return process.kill(pid, signal);
+    };
+    const runner = newRunner(script, { closeGraceMs: 200, killFn });
+    run = await runner.start({ task: TASK, prompt: "x", worktreeDir: process.cwd(), timeoutMs: 0 });
     const closed = await run.closed;
     expect(run.closeTimedOut).toBe(true);
     expect(closed.closeTimedOut).toBe(true);
-    const grandchildPid = Number(run.stdout.trim().split("\n")[0]);
-    expect(alive(grandchildPid)).toBe(true);
+    const grandchildPid = grandchild();
+    expect(grandchildPid).toBeGreaterThan(1);
+    expect(aliveAtFirstSignal).toBe(true);
     const result = await runner.terminateGroup(run, { escalationMs: 300 });
     expect(result.gone).toBe(true);
     expect(alive(grandchildPid)).toBe(false);
