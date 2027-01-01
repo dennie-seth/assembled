@@ -14,6 +14,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import run_client_tests as runner  # noqa: E402
 
 
+_PRINTED = re.compile(r'print\(\s*"([^"\n]*)"')
+
+
+def find_files_without_success_line(tests_dir: Path, helpers) -> list[str]:
+    """`*.gd` files under tests_dir with no accepted success line, except listed helpers.
+
+    Files are named by posix path from tests_dir, as `find_unaccounted_files` does, so a
+    helper in a subfolder is skipped by that path and a same-named top-level file is not.
+    """
+    missing = []
+    for path in sorted(tests_dir.rglob("*.gd")):
+        rel = path.relative_to(tests_dir).as_posix()
+        if rel in helpers:
+            continue
+        text = path.read_text(encoding="utf-8")
+        if not any(runner.PASS_LINE.search(m) for m in _PRINTED.findall(text)):
+            missing.append(rel)
+    return missing
+
+
 class JudgeTest(unittest.TestCase):
     def test_clean_pass(self):
         self.assertTrue(runner.judge("t", 0, "T-0001 PASS: fine\n").ok)
