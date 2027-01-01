@@ -56,14 +56,50 @@ class JudgeTest(unittest.TestCase):
         self.assertTrue(runner.judge("t", 0, "ERROR: layout missing\nT-0001 PASS: x\n").ok)
 
 
+class FindFilesWithoutSuccessLineTest(unittest.TestCase):
+    def make_tree(self, root: Path, files: dict[str, str]) -> None:
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+
+    def test_listed_helper_is_skipped_and_unlisted_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(
+                root,
+                {
+                    "test_ok.gd": 'print("T-0001 PASS: ok")\n',
+                    "helper.gd": "extends RefCounted\n",
+                    "stray.gd": "extends RefCounted\n",
+                },
+            )
+            self.assertEqual(
+                find_files_without_success_line(root, {"helper.gd": "not a test"}),
+                ["stray.gd"],
+            )
+
+    def test_empty_helper_list_checks_every_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(root, {"a.gd": "", "b.gd": 'print("T-0001 PASS: ok")\n'})
+            self.assertEqual(find_files_without_success_line(root, {}), ["a.gd"])
+
+    def test_subfolder_helper_is_named_by_path_and_same_name_at_top_is_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.make_tree(root, {"lib/helper.gd": "", "helper.gd": ""})
+            self.assertEqual(
+                find_files_without_success_line(root, {"lib/helper.gd": "not a test"}),
+                ["helper.gd"],
+            )
+
+
 class ClientTestsPrintAcceptedFormTest(unittest.TestCase):
     def test_every_client_test_has_an_accepted_success_line(self):
-        printed = re.compile(r'print\(\s*"([^"\n]*)"')
-        missing = []
-        for path in sorted(Path(__file__).resolve().parent.glob("*.gd")):
-            text = path.read_text(encoding="utf-8")
-            if not any(runner.PASS_LINE.search(m) for m in printed.findall(text)):
-                missing.append(path.name)
+        missing = find_files_without_success_line(
+            Path(__file__).resolve().parent, runner.HELPER_FILES
+        )
         self.assertEqual(missing, [], f"no accepted success line in: {missing}")
 
 
