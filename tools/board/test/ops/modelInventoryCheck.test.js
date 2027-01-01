@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { rmTemp } from "../helpers/rmTemp.js";
 import { describeDrift } from "../../src/lib/modelInventoryDrift.js";
 import { modelNamesPreflightFinds, preflightChecksModelFile } from "../../src/runner/capabilityPreflight.js";
 
@@ -78,7 +79,7 @@ describe("check_model_inventory()", () => {
       { mode: 0o755 }
     );
   });
-  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => rmTemp(dir));
 
   const run = (stdout) => {
     const out = path.join(dir, "out.txt");
