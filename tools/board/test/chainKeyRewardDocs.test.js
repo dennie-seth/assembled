@@ -380,7 +380,7 @@ describe("the puzzle always delivers its key (DL-38)", () => {
   });
   it("08 INV-6 names the exception", () => {
     const row = line(design("08-invariants.md"), /^\| \*\*INV-6\*\*/);
-    expect(row).toMatch(/chain-tear key/);
+    expect(row).toMatch(/One named exception:\*\* a chain-tear puzzle always delivers its key/);
     expect(row).toMatch(/DL-38/);
   });
   it("11 §6 names the exception and when a solve grants none", () => {
