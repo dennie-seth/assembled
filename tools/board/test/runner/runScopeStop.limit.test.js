@@ -31,8 +31,8 @@ function fakeChild(pid) {
   });
 }
 
-async function startRun({ scope, stopScope }) {
-  const child = fakeChild(7801);
+async function startRun({ scope, stopScope, ...rest }) {
+  const child = fakeChild("pid" in rest ? rest.pid : 7801);
   const runner = new ClaudeCliRunner({
     spawnFn: vi.fn(() => child),
     hostEnv: USER_ENV,
@@ -119,5 +119,134 @@ describe("a new call after the limit of stopAll()", () => {
     }
     await vi.advanceTimersByTimeAsync(20000);
     expect(sent()).toEqual(atLimit);
+  });
+});
+
+describe("overlapping calls of stopAll()", () => {
+  it.each([
+    ["with a scope", true],
+    ["without a scope", false]
+  ])("the second call joins the first: one set of signals and one deadline, %s", async (_run, scope) => {
+    const stopScope = vi.fn(async () => ({ state: "sent" }));
+    const { child, runner } = await startRun({ scope, stopScope });
+    const sent = () => [
+      ...stopScope.mock.calls.map(([, { signal }]) => `scope ${signal}`),
+      ...child.kill.mock.calls.map(([signal]) => `child ${signal}`),
+      ...killSpy.mock.calls.filter(([, signal]) => signal !== 0).map(([, signal]) => `group ${signal}`)
+    ];
+    const ended = [];
+    const first = runner.stopAll({ timeoutMs: 100, escalationMs: 5000 }).then(() => ended.push("first"));
+    await vi.advanceTimersByTimeAsync(50);
+    const atFirst = sent();
+    const second = runner.stopAll({ timeoutMs: 100, escalationMs: 5000 }).then(() => ended.push("second"));
+    await vi.advanceTimersByTimeAsync(40);
+    expect(sent()).toEqual(atFirst); // the second call sends nothing of its own
+    await vi.advanceTimersByTimeAsync(20); // 110 ms: past the first deadline, before a second one
+    expect(runner.halted).toBe(true);
+    expect(ended).toEqual(["first", "second"]);
+    const atLimit = sent();
+    expect(atLimit.length).toBeGreaterThan(atFirst.length);
+    await vi.advanceTimersByTimeAsync(20000);
+    await Promise.all([first, second]);
+    expect(sent()).toEqual(atLimit);
+  });
+
+  it("the limit works once, also when it is reached twice", async () => {
+    const { child, runner } = await startRun({ scope: false, stopScope: vi.fn() });
+    runner._haltAtLimit([child]);
+    const calls = killSpy.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    runner._haltAtLimit([child]);
+    expect(killSpy.mock.calls).toHaveLength(calls);
+  });
+});
+
+describe("a child that never started", () => {
+  // kill(0) and kill(-0) are the board's own group, kill(-1) is every process of the user.
+  it.each([
+    ["no process number", undefined, false],
+    ["no process number", undefined, true],
+    ["process number 0", 0, false],
+    ["process number 1", 1, false]
+  ])("%s (%s), scope %s: process.kill is never called, its close comes after the limit", async (_n, pid, scope) => {
+    const stopScope = vi.fn(async () => ({ state: "sent" }));
+    const { child, runner } = await startRun({ scope, stopScope, pid });
+    const stopping = runner.stopAll({ timeoutMs: 100, escalationMs: 20 });
+    await vi.advanceTimersByTimeAsync(1500);
+    await stopping;
+    expect(runner.halted).toBe(true);
+    child.emit("close", -2, null);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(killSpy).not.toHaveBeenCalled();
+  });
+
+  it("its exit without a number starts no cleanup of a group", async () => {
+    const { child, runner } = await startRun({ scope: false, stopScope: vi.fn(), pid: undefined });
+    child.exitCode = 1;
+    child.emit("exit", 1, null);
+    runner.kill(child, { escalationMs: 10 });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(killSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("no late signal from an older wait", () => {
+  const signals = () => killSpy.mock.calls.filter(([, signal]) => signal !== 0);
+  const exit = (child) => {
+    child.exitCode = 0;
+    child.emit("exit", 0, null);
+  };
+
+  it("a new run with the same number ends the cleanup of the older one", async () => {
+    const { child: older, runner } = await startRun({ scope: false, stopScope: vi.fn() });
+    runner.groupGraceMs = 100;
+    exit(older);
+    await vi.advanceTimersByTimeAsync(10);
+    const newer = fakeChild(7801);
+    runner.spawnFn.mockReturnValueOnce(newer);
+    await runner.start(BASE);
+    killSpy.mockClear();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(signals()).toEqual([]); // the older cleanup would have sent SIGKILL to the new group
+
+    exit(newer); // and the newer run gets a cleanup of its own
+    await vi.advanceTimersByTimeAsync(10);
+    expect(signals()).toEqual([[-7801, "SIGTERM"]]);
+  });
+
+  it("the older cleanup does not remove the newer entry", async () => {
+    const { child: older, runner } = await startRun({ scope: false, stopScope: vi.fn() });
+    runner.groupGraceMs = 100;
+    exit(older);
+    await vi.advanceTimersByTimeAsync(10);
+    const newer = fakeChild(7801);
+    runner.spawnFn.mockReturnValueOnce(newer);
+    await runner.start(BASE);
+    exit(newer); // before the older cleanup looks again
+    await vi.advanceTimersByTimeAsync(60);
+    expect(runner.endingTargets.get(7801)).toBe(runner.targets.get(newer));
+  });
+
+  it("a group signal that was under way at the limit is not sent", async () => {
+    const { child, runner } = await startRun({ scope: false, stopScope: vi.fn() });
+    const late = Promise.resolve().then(() => runner._signalTarget(runner.targets.get(child), "SIGKILL"));
+    runner._haltAtLimit([child]);
+    const atLimit = killSpy.mock.calls.length;
+    await late;
+    expect(killSpy.mock.calls).toHaveLength(atLimit);
+  });
+
+  it("a stop that ends in time leaves no escalation behind", async () => {
+    const stopScope = vi.fn(async () => ({ state: "sent" }));
+    const { child, runner } = await startRun({ scope: true, stopScope });
+    runner.groupGraceMs = 100;
+    const stopping = runner.stopAll({ timeoutMs: 3000, escalationMs: 5000 });
+    exit(child);
+    await vi.advanceTimersByTimeAsync(1500);
+    await stopping;
+    expect(runner.halted).toBe(false);
+    const calls = stopScope.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(stopScope.mock.calls).toHaveLength(calls);
   });
 });

@@ -130,11 +130,12 @@ describe("a failed SIGTERM", () => {
       const logger = { warn: vi.fn() };
       const r = makeRunner({ spawnFn: vi.fn(() => child), groupGraceMs: 200, logger });
       await r.start(BASE);
+      logger.warn.mockClear(); // the line about the missing systemd scope belongs to start()
       child.exitCode = 0;
       child.emit("exit", 0, null);
       await vi.advanceTimersByTimeAsync(1000);
-      const lines = logger.warn.mock.calls.filter(([m]) => m.includes("T-0099"));
-      expect(lines).toHaveLength(1);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn.mock.calls[0][0]).toContain("T-0099");
       expect(signalsTo(spy, -7104).filter(([, s]) => s === "SIGKILL")).toHaveLength(1);
     } finally {
       spy.mockRestore();
@@ -524,8 +525,15 @@ describe("a stop during the start reaches the run", () => {
       const run = await r.start(BASE);
       r.kill(run, { escalationMs: 100 });
       await vi.advanceTimersByTimeAsync(500);
-      expect(signalsTo(spy, -7501).map(([, s]) => s)).toContain("SIGTERM");
-      expect(stopScope.mock.calls.length).toBeGreaterThanOrEqual(2);
+      // The scope is not there for the first SIGTERM, so the live leader's own group gets it. The
+      // escalation then reaches the scope, and the end of the leader starts the usual cleanup.
+      expect(signalsTo(spy, -7501).map(([, s]) => s)).toEqual(["SIGTERM"]);
+      expect(stopScope.mock.calls.map(([, { signal }]) => signal)).toEqual([
+        "SIGTERM",
+        "SIGKILL",
+        "SIGTERM",
+        "SIGKILL"
+      ]);
       expect(child.exitCode).toBe(0);
     } finally {
       spy.mockRestore();
@@ -612,7 +620,7 @@ describe("a stop during the start reaches the run", () => {
   });
 });
 
-describe("a SIGKILL timer never reaches another run (no scope)", () => {
+describe("a SIGKILL timer sends nothing after its group is marked gone (no scope)", () => {
   it("the exit handler marks a run gone when its group is already absent", async () => {
     const spy = vi.spyOn(process, "kill").mockImplementation(() => {
       throw errno("ESRCH");
