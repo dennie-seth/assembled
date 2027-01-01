@@ -6,7 +6,11 @@ import {
   RESCOPE_RECORD_FIELDS,
   roundsSinceDeliverable,
   roundCapReached,
+  codexAnswerUsed,
+  codexLiftRecordedComment,
+  isCodexAnswer,
   isRescopeMarker,
+  parseCodexAnswer,
   rescopeRecord,
   roundCapParkedComment,
   rescopeRecordedComment,
@@ -103,6 +107,67 @@ describe("isRescopeMarker", () => {
   });
 });
 
+describe("an answer from Codex", () => {
+  const text = (...lines) => ["CODEX ANSWER", ...lines].join("\n");
+  const CARD = "Card: T-0344";
+  const ANSWER = "Answer: review/ANSWER-1.md";
+  const REASON = "Reason: The last round missed one test.";
+  const NEXT = "Next round: Add that test before the code.";
+
+  it.each(["CODEX ANSWER", "codex answer", "\n\n  Codex Answer  \nCard: T-0344"])(
+    "is recognised by its first line: %j",
+    (value) => {
+      expect(isCodexAnswer(value)).toBe(true);
+    }
+  );
+
+  it.each(["Codex answered", "The CODEX ANSWER is no", "See below\nCODEX ANSWER", "", null, undefined])(
+    "is not recognised in %j",
+    (value) => {
+      expect(isCodexAnswer(value)).toBe(false);
+    }
+  );
+
+  it("reads the four fields in any order; the long ones may go over several lines", () => {
+    expect(parseCodexAnswer(text(REASON, "It is a small one.", "", CARD, ANSWER, NEXT))).toEqual({
+      card: "T-0344",
+      answer: "review/ANSWER-1.md",
+      reason: "The last round missed one test.\nIt is a small one.",
+      nextRound: "Add that test before the code."
+    });
+  });
+
+  it.each([
+    ["a field twice", text(CARD, ANSWER, REASON, REASON, NEXT), /twice/],
+    ["a loose line", text("Yes, go on.", CARD, ANSWER, REASON, NEXT), /belongs to no field/],
+    ["a second line after the reference", text(CARD, ANSWER, "and another one", REASON, NEXT), /belongs to no field/],
+    ["nothing but the marker", "CODEX ANSWER", /"Card:" is missing/],
+    ["another first line", [CARD, ANSWER, REASON, NEXT].join("\n"), /the first line is not/],
+    ["a misspelled field", text(CARD, ANSWER, REASON, "Nxt round: Add that test first."), /"Next round:" is missing/],
+    ["two words and signs", text(CARD, ANSWER, "Reason: go on -- !", NEXT), /"Reason:" needs at least three words/]
+  ])("names the problem of %s", (_name, value, problem) => {
+    expect(parseCodexAnswer(value).problem).toMatch(problem);
+  });
+
+  it("counts words over several lines and in any script, and is quick on long texts", () => {
+    expect(parseCodexAnswer(text(CARD, ANSWER, "Reason: Один", "тест", "забыт", NEXT)).problem).toBeUndefined();
+    const started = Date.now();
+    const long = `${"a".repeat(50000)}${" ".repeat(50000)}b`;
+    expect(parseCodexAnswer(text(CARD, ANSWER, `Reason: ${long}`, NEXT)).problem).toMatch(/three words/);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it("compares references as text: spaces and Unicode form don't matter, case does", () => {
+    const answer = "review/caf\u00e9 ANSWER-1.md";
+    const lifted = codexLiftRecordedComment({ answer, recordedBy: "claude", liftedAt: "2027-01-01T12:00:00.000Z" });
+    const task = { comments: [{ author: "assembled-board", text: lifted }] };
+    expect(codexAnswerUsed(task, answer)).toBe(true);
+    expect(codexAnswerUsed(task, " review/cafe\u0301   ANSWER-1.md ")).toBe(true);
+    expect(codexAnswerUsed(task, answer.toLowerCase())).toBe(false);
+    expect(codexAnswerUsed({ comments: [{ author: "someone", text: lifted }] }, answer)).toBe(false);
+  });
+});
+
 describe("rescopeRecord", () => {
   it("resets the round counter to 0 and stamps who/when", () => {
     const record = rescopeRecord({ actor: "@DennieSeth", now: new Date("2026-09-10T12:00:00.000Z") });
@@ -135,6 +200,12 @@ describe("roundCapParkedComment", () => {
     const text = roundCapParkedComment("T-0344", 2);
     expect(text).toMatch(/RESCOPED/);
   });
+
+  it("shows the form for an answer from Codex, and is not one itself", () => {
+    const text = roundCapParkedComment("T-0344", 2);
+    expect(text).toMatch(/CODEX ANSWER\nCard: T-0344\nAnswer: .+\nReason: .+\nNext round: .+/);
+    expect(isCodexAnswer(text)).toBe(false);
+  });
 });
 
 describe("rescopeRecordedComment", () => {
@@ -154,6 +225,7 @@ describe("RoundCapExceededError", () => {
     expect(err.round).toBe(2);
     expect(err.message).toMatch(/T-0344/);
     expect(err.message).toMatch(/RESCOPED/);
+    expect(err.message).toContain("CODEX ANSWER\nCard: T-0344");
   });
 });
 

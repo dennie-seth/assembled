@@ -5,6 +5,7 @@ import path from "node:path";
 import { FsTaskStore } from "../src/lib/fsTaskStore.js";
 import { IdAllocator } from "../src/lib/idAllocator.js";
 import { startHttpServer } from "../src/server/httpApi.js";
+import { commitPaths } from "../src/runner/gitOps.js";
 import { rmTemp } from "./helpers/rmTemp.js";
 
 vi.mock("../src/runner/gitOps.js", () => ({
@@ -81,6 +82,20 @@ describe("live approval-time ASSET_PROVENANCE.md staleness notice", () => {
     expect(notice).toBeDefined();
     expect(notice.text).toContain(task.id);
     expect(notice.text.toLowerCase()).toContain("board");
+  });
+
+  it("keeps a comment that is written while the notice is being prepared", async () => {
+    const task = await createTask({ requires_approval: true, status: "review" });
+    await writeProvenance(`| sheet.png (${task.id} -- not yet approved) | MIT | ... |\n`);
+    commitPaths.mockImplementationOnce(async () => {
+      const now = new Date().toISOString();
+      await store.update(task.id, { comments: [{ author: "claude", text: "Written meanwhile.", timestamp: now }] });
+    });
+
+    const updated = await (await patch(task.id, { status: "done" })).json();
+
+    expect(updated.comments[0]?.text).toBe("Written meanwhile.");
+    expect(updated.comments[1]?.text).toContain("ASSET_PROVENANCE.md");
   });
 
   it("syncs the same stale row for an APPROVED-comment approval (AP-4), not just drag-to-Done", async () => {
