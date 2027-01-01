@@ -158,45 +158,33 @@ export class DbTaskStore extends TaskStore {
   }
 
   async update(id, updates, { actor = DEFAULT_ACTOR, expected, requireDependenciesSatisfied } = {}) {
-    const existing = await this.get(id);
-    if (!existing) {
-      throw new Error(`Task ${id} not found`);
-    }
     if (updates.id !== undefined && updates.id !== id) {
       throw new Error("Cannot change a task's id via update");
     }
-    const merged = { ...existing, ...updates, id };
-    validateTask(merged);
     const db = this.db;
     const changedFields = Object.keys(updates).filter((k) => k !== "id");
 
     const run = db.transaction(() => {
-      if (expected) {
-        // Re-read INSIDE the transaction, not the `existing` fetched above -- better-sqlite3
-        // transactions run to completion without yielding to the event loop, so nothing else
-        // sharing THIS `this.db` connection (i.e. every writer in this process that goes through
-        // this same DbTaskStore instance) can write to this row between this check and the UPDATE
-        // below. This store makes no claim beyond that: a second process (or a second connection
-        // opened separately against the same on-disk database) is not covered by this guarantee.
-        // T-0384 FIX ROUND 3: this used to say FsTaskStore's equivalent check "can only narrow the
-        // window" -- true before FIX ROUND 2, no longer accurate now that FsTaskStore's own
-        // per-id lock (see fsTaskStore.js) closes the same in-process race for its own callers.
-        // The two stores' guarantees are the same shape (atomic against in-process writers through
-        // the same store instance) even though the mechanism differs (a synchronous transaction
-        // here, an async per-id lock there).
-        const freshRow = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
-        if (!freshRow) {
-          throw new Error(`Task ${id} not found`);
-        }
-        const fresh = taskRowToTask(db, freshRow);
-        // T-0384 FIX ROUND 2 (Codex P2 #1, head d81d474c): checks the full fingerprint a caller
-        // vetted (status, agent, deliverable_type, depends_on, a body hash, ...) -- not status
-        // alone -- via the same shared comparator FsTaskStore uses, so a body/agent/depends_on
-        // change that left status untouched is no longer invisible to this precondition.
-        const mismatches = findMismatchedExpectedFields(expected, fresh);
-        if (mismatches.length > 0) {
-          throw new StaleWriteError(id, expected, fresh, mismatches);
-        }
+      // T-0564: the card is read AND merged with `updates` in here, never before the transaction.
+      // better-sqlite3 transactions run to completion without yielding to the event loop, so nothing
+      // else sharing THIS `this.db` connection can write the row between this read and the UPDATE
+      // below. The merge used to be made from a read taken before the transaction, and the UPDATE
+      // then wrote every scalar field from it: a field another write changed in the gap came back
+      // old. The guarantee is the same shape as FsTaskStore's per-id lock (atomic against writers
+      // in this process through the same store instance); a second process or a second connection
+      // is not covered.
+      const freshRow = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+      if (!freshRow) {
+        throw new Error(`Task ${id} not found`);
+      }
+      const fresh = taskRowToTask(db, freshRow);
+      const merged = { ...fresh, ...updates, id };
+      validateTask(merged);
+      // T-0384 FIX ROUND 2 (Codex P2 #1): the full fingerprint a caller vetted (status, agent,
+      // deliverable_type, depends_on, a body hash, ...), via the same shared comparator FsTaskStore uses.
+      const mismatches = findMismatchedExpectedFields(expected, fresh);
+      if (mismatches.length > 0) {
+        throw new StaleWriteError(id, expected, fresh, mismatches);
       }
 
       // T-0384 FIX ROUND 4 (Codex review 2026-09-19, P2 #2): a dependency re-check via a plain GET
@@ -216,7 +204,57 @@ export class DbTaskStore extends TaskStore {
         }
       }
 
-      db.prepare(
+      this._writeScalars(id, merged);
+
+      if ("depends_on" in updates) {
+        db.prepare("DELETE FROM task_dependencies WHERE task_id = ?").run(id);
+        this._insertDependsOn(id, merged.depends_on ?? []);
+      }
+      if ("comments" in updates) {
+        db.prepare("DELETE FROM comments WHERE task_id = ?").run(id);
+        this._insertComments(id, merged.comments ?? []);
+      }
+      if ("attachments" in updates) {
+        db.prepare("DELETE FROM attachments WHERE task_id = ?").run(id);
+        this._insertAttachments(id, merged.attachments ?? []);
+      }
+      if (changedFields.length > 0) {
+        this._recordEvent(id, "update", changedFields, actor, merged.body);
+      }
+    });
+
+    run();
+    return this.get(id);
+  }
+
+  /** See TaskStore.addComment. One transaction: read, check, merge, write the scalars, add the comment rows. */
+  async addComment(id, comments, { actor = DEFAULT_ACTOR, expected, patch = {} } = {}) {
+    const added = Array.isArray(comments) ? comments : [comments];
+    const { comments: _c, attachments: _a, depends_on: _d, id: _i, ...scalars } = patch;
+    const db = this.db;
+    const run = db.transaction(() => {
+      const freshRow = db.prepare("SELECT * FROM tasks WHERE id = ?").get(id);
+      if (!freshRow) {
+        throw new Error(`Task ${id} not found`);
+      }
+      const fresh = taskRowToTask(db, freshRow);
+      const mismatches = findMismatchedExpectedFields(expected, fresh);
+      if (mismatches.length > 0) {
+        throw new StaleWriteError(id, expected, fresh, mismatches);
+      }
+      const merged = { ...fresh, ...scalars, id, comments: [...fresh.comments, ...added] };
+      validateTask(merged);
+      this._writeScalars(id, merged);
+      this._insertComments(id, added);
+      this._recordEvent(id, "update", ["comments", ...Object.keys(scalars)], actor, merged.body);
+    });
+    run();
+    return this.get(id);
+  }
+
+  _writeScalars(id, merged) {
+    this.db
+      .prepare(
         `UPDATE tasks SET
            title = @title, status = @status, priority = @priority, phase = @phase,
            agent = @agent, created = @created, branch = @branch, commit_sha = @commit_sha,
@@ -226,7 +264,8 @@ export class DbTaskStore extends TaskStore {
            round = @round, rescoped_by = @rescoped_by, rescoped_at = @rescoped_at,
            complexity_points = @complexity_points, body = @body
          WHERE id = @id`
-      ).run({
+      )
+      .run({
         id,
         title: merged.title,
         status: merged.status,
@@ -249,26 +288,6 @@ export class DbTaskStore extends TaskStore {
         complexity_points: merged.complexity_points ?? null,
         body: merged.body
       });
-
-      if ("depends_on" in updates) {
-        db.prepare("DELETE FROM task_dependencies WHERE task_id = ?").run(id);
-        this._insertDependsOn(id, merged.depends_on ?? []);
-      }
-      if ("comments" in updates) {
-        db.prepare("DELETE FROM comments WHERE task_id = ?").run(id);
-        this._insertComments(id, merged.comments ?? []);
-      }
-      if ("attachments" in updates) {
-        db.prepare("DELETE FROM attachments WHERE task_id = ?").run(id);
-        this._insertAttachments(id, merged.attachments ?? []);
-      }
-      if (changedFields.length > 0) {
-        this._recordEvent(id, "update", changedFields, actor, merged.body);
-      }
-    });
-
-    run();
-    return this.get(id);
   }
 
   async move(id, status, options = {}) {

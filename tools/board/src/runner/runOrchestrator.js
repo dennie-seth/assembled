@@ -2350,9 +2350,10 @@ export class RunOrchestrator {
   }
 
   async _appendComment(taskId, author, text) {
-    const current = await this.store.get(taskId);
-    const comments = [...(current.comments ?? []), { author, text, timestamp: this.now().toISOString() }];
-    return this._updateAndBroadcast(taskId, { comments });
+    // T-0564: one atomic append on the comments as they are when it is written.
+    const updated = await this.store.addComment(taskId, { author, text, timestamp: this.now().toISOString() });
+    this.hub.broadcast({ type: "changed", id: taskId, task: updated });
+    return updated;
   }
 
   /**

@@ -609,7 +609,7 @@ async function purgeArtifactCacheIfTerminal({ orchestrator, id, status }) {
  * writes the status and the record together -- there is no window where a card is `done` with
  * no recorded approver.
  */
-async function applyApprovalGateToPatch({ store, id, body, actor }) {
+async function applyApprovalGateToPatch({ store, id, body, actor, observed }) {
   for (const field of APPROVAL_RECORD_FIELDS) {
     if (field in body) {
       throw new HttpError(
@@ -634,6 +634,17 @@ async function applyApprovalGateToPatch({ store, id, body, actor }) {
   const task = await store.get(id);
   // A missing card is store.update's 404 to report, not this gate's -- fall through untouched.
   if (!task) return;
+
+  // T-0564: what this decision was made on. The caller turns it into a condition of the write, so a
+  // card that gained a gate (or was approved) after this read is refused, not moved past it.
+  if (movesToTerminal && observed) {
+    Object.assign(observed, {
+      status: task.status,
+      [REQUIRES_APPROVAL_FIELD]: task[REQUIRES_APPROVAL_FIELD],
+      approved_by: task.approved_by,
+      approved_at: task.approved_at
+    });
+  }
 
   const nameless = isNamelessActor(actor);
 
@@ -801,6 +812,23 @@ function requireDependenciesSatisfiedFromHeaders(headers) {
  * Takes an already-parsed `body`, since the two callers parse the request differently (JSON only
  * for PATCH; form-encoded or JSON for the ready route).
  */
+/**
+ * Puts the caller's conditions and the ones the board itself derived into one map for the store.
+ * A field named by both with different values can't hold at once: that fails (409) and nothing
+ * overwrites the other. `undefined` and `null` both mean "no value".
+ */
+function combineConditions(id, supplied, derived) {
+  if (Object.keys(derived).length === 0) return supplied;
+  const combined = { ...(supplied ?? {}) };
+  for (const [field, value] of Object.entries(derived)) {
+    if (field in combined && (combined[field] ?? null) !== (value ?? null)) {
+      throw new HttpError(409, `Cannot move ${id}: the condition on ${field} contradicts the card as it was read`);
+    }
+    combined[field] = value;
+  }
+  return combined;
+}
+
 async function applyPatchAndSideEffects({
   store,
   id,
@@ -822,7 +850,9 @@ async function applyPatchAndSideEffects({
     if (field in body) throw new HttpError(400, `Cannot set ${field} directly -- only the board writes it`);
   }
 
-  await applyApprovalGateToPatch({ store, id, body, actor });
+  const observed = {};
+  await applyApprovalGateToPatch({ store, id, body, actor, observed });
+  expected = combineConditions(id, expected, observed);
 
   if (body.status === "in-progress") {
     try {
@@ -1135,14 +1165,10 @@ async function addApprovalProvenanceNotice({ store, id, repoRoot, updated }) {
   try {
     const notice = await approvalProvenanceNoticeComment({ repoRoot, task: updated });
     if (!notice) return updated;
-    // The check above can take a while: append to the comments as they are now, and never over
-    // the record of a round limit that was lifted meanwhile (roundCap.js).
-    const current = (await store.get(id)) ?? updated;
-    return await store.update(
-      id,
-      { comments: [...(current.comments ?? []), notice] },
-      { expected: { [ROUND_FIELD]: current.round, rescoped_at: current.rescoped_at } }
-    );
+    // The check above can take a while. T-0564: the store adds the note to the comments as they are
+    // when it writes, in one atomic operation, so no comment saved meanwhile is lost and no record
+    // of a lifted round limit is written over.
+    return await store.addComment(id, notice);
   } catch (err) {
     // A check against a *human-readable* prose file must never fail the approval it's reporting on.
     console.warn(`Board: failed to check ASSET_PROVENANCE.md staleness for ${id}:`, err.message);
@@ -1311,7 +1337,8 @@ async function handleAddComment(
     running
   });
   const comment = { author, text, timestamp: new Date().toISOString() };
-  const comments = [...(task.comments ?? []), comment];
+  // The comment and the board's confirmations; the store adds them to the comments it has at write time.
+  const comments = [comment];
 
   const approval = ordinary ? null : approvalPatchForComment({
     task,
@@ -1358,25 +1385,29 @@ async function handleAddComment(
   }
 
   const statePatch = {
-    comments,
     ...(approval ? { status: "done", ...approval } : {}),
     ...(rescope ?? {}),
     ...(codexLift?.patch ?? {})
   };
+  const changesCard = Boolean(approval || rescope || codexLift);
 
   let updated;
   try {
-    updated = await store.update(id, statePatch, {
-      // This write carries the whole list of comments. If the limit was reached or lifted or the card
-      // approved after it was read, the list is old and would lose the record of that. An approval or a lift also
-      // counts only for the card as it was read: otherwise everything is looked at again.
-      expected: {
-        [ROUND_FIELD]: task.round,
-        rescoped_at: task.rescoped_at,
-        approved_at: task.approved_at,
-        ...(codexLift || approval ? { status: task.status } : {}),
-        ...(approval ? { [REQUIRES_APPROVAL_FIELD]: task[REQUIRES_APPROVAL_FIELD] } : {})
-      },
+    // T-0564: one atomic operation adds the comment (and the board's confirmation) to the comments
+    // the card has at write time, together with the change of the card. An ordinary comment has no
+    // condition: it is added whatever else changed. An approval, a re-scope or a lift counts only
+    // for the card as it was read; if it changed, everything is looked at again.
+    updated = await store.addComment(id, comments, {
+      patch: statePatch,
+      expected: changesCard
+        ? {
+            [ROUND_FIELD]: task.round,
+            rescoped_at: task.rescoped_at,
+            approved_at: task.approved_at,
+            ...(codexLift || approval ? { status: task.status } : {}),
+            ...(approval ? { [REQUIRES_APPROVAL_FIELD]: task[REQUIRES_APPROVAL_FIELD] } : {})
+          }
+        : undefined,
       ...eventActorOption(recordedBy)
     });
   } catch (err) {

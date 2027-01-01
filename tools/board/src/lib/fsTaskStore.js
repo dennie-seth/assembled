@@ -239,6 +239,22 @@ export class FsTaskStore extends TaskStore {
     }
   }
 
+  /** See TaskStore.addComment. Reads and merges under the card's own lock, so it is atomic against every other write of the card. */
+  async addComment(id, comments, { expected, patch = {} } = {}) {
+    const added = Array.isArray(comments) ? comments : [comments];
+    return this._withLock(id, async () => {
+      const existing = await this.get(id);
+      if (!existing) {
+        throw new Error(`Task ${id} not found`);
+      }
+      assertExpectedMatches(id, expected, existing);
+      const { comments: _c, attachments: _a, depends_on: _d, id: _i, ...scalars } = patch;
+      const merged = { ...existing, ...scalars, id, comments: [...(existing.comments ?? []), ...added] };
+      await atomicWriteFile(taskPath(this.dir, id), serializeTask(merged));
+      return merged;
+    });
+  }
+
   async move(id, status) {
     return this.update(id, { status });
   }

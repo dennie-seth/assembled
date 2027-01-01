@@ -170,6 +170,17 @@ export class TaskStore {
     throw new Error("TaskStore.update is not implemented");
   }
 
+  /**
+   * Adds `comments` (one comment or an array) to the END of the comments the card has WHEN THE
+   * WRITE HAPPENS, in one atomic operation (T-0564). `patch` (scalar fields only) and `expected`
+   * (see `findMismatchedExpectedFields`) are applied in that same operation: a mismatch throws a
+   * `StaleWriteError` and nothing is saved. A card that is not there throws "not found" and is not
+   * brought back. Returns the card as saved.
+   */
+  async addComment(_id, _comments, _options) {
+    throw new Error("TaskStore.addComment is not implemented");
+  }
+
   async move(_id, _status) {
     throw new Error("TaskStore.move is not implemented");
   }

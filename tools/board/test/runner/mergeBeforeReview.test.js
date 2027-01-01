@@ -107,6 +107,9 @@ function makeStore(task) {
     async get() {
       return { ...current };
     },
+    async addComment(id, comments, { patch = {} } = {}) {
+      return this.update(id, { ...patch, comments: [...(current.comments ?? []), ...[].concat(comments)] });
+    },
     async update(_id, updates) {
       current = { ...current, ...updates };
       return { ...current };

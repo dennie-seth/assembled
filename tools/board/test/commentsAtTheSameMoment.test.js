@@ -13,6 +13,7 @@ import { StaleWriteError } from "../src/lib/taskStore.js";
 import { pullDevelop } from "../src/runner/gitOps.js";
 import { approvalProvenanceStaleNotice } from "../src/lib/approvalProvenanceNotice.js";
 import { rmTemp } from "./helpers/rmTemp.js";
+import { makeTask } from "./taskStoreContract.js";
 
 vi.mock("../src/runner/gitOps.js", () => ({
   pullDevelop: vi.fn().mockResolvedValue({ advanced: false, before: "aaa", after: "aaa" }),
@@ -460,7 +461,7 @@ describe("DbTaskStore: a write brings back no older value", () => {
   it("a status saved between update()'s first read and its transaction stays", async () => {
     const store = new DbTaskStore(":memory:");
     try {
-      await store.create({ id: "T-9001", title: "t", status: "in-progress", priority: "P2", phase: 1, created: "2027-01-01", body: "b" });
+      await store.create(makeTask({ id: "T-9001", status: "in-progress" }));
       const originalGet = store.get.bind(store);
       let release;
       const gate = new Promise((resolve) => (release = resolve));
@@ -496,7 +497,9 @@ describe.each(STORES)("addComment on the %s store", (kind) => {
   beforeEach(async () => {
     dir = await fs.mkdtemp(path.join(os.tmpdir(), "board-addcomment-"));
     store = kind === "fs" ? new FsTaskStore(dir) : new DbTaskStore(":memory:");
-    await store.create({ id: "T-9002", title: "t", status: "review", priority: "P2", phase: 1, created: "2027-01-01", body: "b", comments: [{ author: "a", text: "old", timestamp: "2027-01-01T00:00:00.000Z" }] });
+    await store.create(
+      makeTask({ id: "T-9002", status: "review", comments: [{ author: "a", text: "old", timestamp: "2027-01-01T00:00:00.000Z" }] })
+    );
   });
   afterEach(async () => {
     if (kind === "db") store.close();

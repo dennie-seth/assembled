@@ -101,6 +101,11 @@ export function createRunAwareTaskStore({ store, isRunLive, guardedStatuses = GU
       return store.update(id, updates, ...args);
     }
 
+    async addComment(id, comments, options, ...args) {
+      assertAllowed(id, options?.patch?.status);
+      return store.addComment(id, comments, options, ...args);
+    }
+
     async move(id, status, ...args) {
       assertAllowed(id, status);
       return store.move(id, status, ...args);
