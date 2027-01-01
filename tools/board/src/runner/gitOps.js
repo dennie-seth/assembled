@@ -375,13 +375,18 @@ export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
  * "[rejected] ... (fetch first)" wording (autoPush.js) keep working.
  */
 export class PushRefusedError extends Error {
-  constructor({ kind, branch, remoteSha, localSha, worktreeDir, gitOutput }) {
+  constructor({ kind, branch, remoteSha, localSha, worktreeDir, gitOutput, clearlyRejected = false }) {
     const where = `The local branch ${branch} (at ${localSha ?? "unknown"}) and its worktree ${worktreeDir} are untouched, so no work is lost.`;
     // Certain only when origin answered and refused. After a network failure the push may or may
-    // not have arrived, so that note says so instead of claiming an outcome (T-0499).
+    // not have arrived, so that note says so instead of claiming an outcome (T-0499). When git's
+    // own status line shows the push was rejected and only the follow-up fetch failed, the push
+    // was refused; only the current remote branch state is unknown (T-0506).
+    const refusedUnreachable = kind === "network" && clearlyRejected;
     const policy =
       kind === "network"
-        ? "The board does not force-push. It is unknown whether the push arrived."
+        ? refusedUnreachable
+          ? "The board does not force-push."
+          : "The board does not force-push. It is unknown whether the push arrived."
         : "The board does not force-push; nothing was pushed and origin is unchanged.";
     let lead;
     if (kind === "rewritten") {
@@ -392,6 +397,8 @@ export class PushRefusedError extends Error {
       lead =
         `push of ${branch} refused: origin has commits the run does not have. origin/${branch} is at ${remoteSha}, ` +
         `local ${branch} is at ${localSha}.`;
+    } else if (refusedUnreachable) {
+      lead = "Git refused the push. The follow-up fetch could not reach origin, so the current remote branch state is unknown.";
     } else {
       lead = `push of ${branch} failed: origin could not be reached (network failure), so the current state of origin is not known.`;
     }
@@ -403,6 +410,17 @@ export class PushRefusedError extends Error {
 
 const NETWORK_FAILURE = /could not read from remote|could not resolve host|unable to access|does not appear to be a git repository|connection (refused|timed out|reset)|network is unreachable/i;
 const REJECTED = /\[rejected\]|non-fast-forward|fetch first|failed to push some refs/i;
+
+/**
+ * True when git's own ref status line for `branch` shows `[rejected]` or `[remote rejected]`
+ * (a line starting with `!`). A `[rejected]` inside a server message (`remote: ...`) does not
+ * count, and neither does the general "failed to push some refs" line (T-0506).
+ */
+function showsClearRejection(rawMessage, branch) {
+  return String(rawMessage)
+    .split("\n")
+    .some((line) => /^\s*!\s+\[(remote )?rejected\]/.test(line) && line.includes(branch));
+}
 
 async function revParseOrNull(ref, cwd) {
   try {
@@ -425,7 +443,9 @@ async function explainPushFailure({ worktreeDir, branch, rawMessage }) {
     remoteSha = await revParseOrNull("FETCH_HEAD", worktreeDir);
   } catch (err) {
     const msg = String(err.message);
-    return NETWORK_FAILURE.test(msg) ? new PushRefusedError({ ...base, kind: "network", localSha }) : new Error(rawMessage);
+    return NETWORK_FAILURE.test(msg)
+      ? new PushRefusedError({ ...base, kind: "network", localSha, clearlyRejected: showsClearRejection(rawMessage, branch) })
+      : new Error(rawMessage);
   }
   if (!remoteSha) return new Error(rawMessage);
 

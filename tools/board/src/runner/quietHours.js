@@ -101,13 +101,18 @@ export function quietHoursFromEnv({ env = process.env, logger = console } = {}) 
   return parseQuietHours(env[QUIET_HOURS_ENV_VAR], { logger });
 }
 
-/** Every window interval around `ms`: [{startMs, endMs}], ordered, covering yesterday through +3 days. */
+/**
+ * Every window interval around `ms`: [{startMs, endMs}], ordered, covering two days back through +3 days.
+ * Two days back, not one: at the October change a window crossing midnight (02:45-02:15) joins with its
+ * neighbours into a period of about 48 hours, so after local midnight the period's first day is two days
+ * back. Looking back only one day would report a later start for the same period.
+ */
 function windowsAround(ms, config) {
   const local = new Date(localAsUtcMs(ms));
   const today = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate());
   const crossesMidnight = config.endMinutes < config.startMinutes;
   const out = [];
-  for (let d = -1; d <= 3; d++) {
+  for (let d = -2; d <= 3; d++) {
     const day = today + d * DAY_MS;
     out.push({
       startMs: zonedInstant(day, config.startMinutes, "start"),
