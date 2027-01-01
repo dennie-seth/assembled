@@ -276,6 +276,40 @@ describe("round cap: a recorded answer from Codex", () => {
     expect(rounds.sort()).toEqual([ROUND_CAP - 1, ROUND_CAP, ROUND_CAP]);
   });
 
+  const remove = (id) => fetch(`${baseUrl}/api/tasks/${id}`, { method: "DELETE", headers: HUMAN });
+
+  it("a card that keeps the record of a used answer can't be deleted, so the answer stays used", async () => {
+    const [first, second] = [await capped(), await capped()];
+    expect((await post(first.id, answer(first.id))).status).toBe(201);
+    const res = await remove(first.id);
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/Retire the card instead/);
+    expect((await store.get(first.id)).comments).toHaveLength(2);
+    expect((await post(second.id, answer(second.id))).status).toBe(409);
+    await expectUntouched(second.id);
+    expect((await remove(second.id)).status).toBe(200); // its answer was refused, so nothing is recorded there
+  });
+
+  it("a card can't be deleted while an answer is being recorded on it", async () => {
+    const task = await capped();
+    let goOn;
+    const listing = new Promise((resolve) => {
+      const list = store.list.bind(store);
+      vi.spyOn(store, "list").mockImplementationOnce(async () => {
+        resolve();
+        await new Promise((next) => { goOn = next; });
+        return list();
+      });
+    });
+    const lift = post(task.id, answer(task.id));
+    await listing;
+    const removal = remove(task.id);
+    await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 300))]);
+    goOn();
+    expect([(await lift).status, (await removal).status]).toEqual([201, 409]);
+    expect((await store.get(task.id)).round).toBe(ROUND_CAP - 1);
+  });
+
   it("a refused answer doesn't stop the next one", async () => {
     const task = await capped();
     expect((await post(task.id, "CODEX ANSWER")).status).toBe(400);

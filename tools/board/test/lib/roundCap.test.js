@@ -196,9 +196,30 @@ describe("an answer from Codex", () => {
 
   it.each([
     ["https://example.org/a.md", "http://EXAMPLE.org:443/a.md"],
-    ["https://example.org/ANSWER-1", "https://example.org/ANSWER-1.md"]
+    ["https://example.org/ANSWER-1", "https://example.org/ANSWER-1.md"],
+    ["https://github.com/o/r/pull/5#issuecomment-1", "https://github.com/o/r/issues/5#issuecomment-1"]
   ])("takes %s and %s for the same page", (one, other) => {
     expect(isSameReference(one, other)).toBe(true);
+  });
+
+  const PAGE = "https://github.com/o/r/pull/5";
+  it.each([`${PAGE}#issuecomment-1`, `${PAGE}#discussion_r1`, `${PAGE}#pullrequestreview-1`, "https://github.com/o/r/issues/5#issuecomment-1", PAGE])(
+    "accepts the reference %j",
+    (reference) => {
+      expect(parseCodexAnswer(text(CARD, `Answer: ${reference}`, REASON, NEXT))).toMatchObject({ answer: reference });
+    }
+  );
+
+  it.each([
+    "https://example.org/ANSWER-1.md#issuecomment-1",
+    "https://example.org/o/r/pull/5#issuecomment-1",
+    "https://github.com.example.org/o/r/pull/5#issuecomment-1",
+    "https://gist.github.com/o/r/pull/5#issuecomment-1",
+    "https://github.com/o/r/blob/main/ANSWER-1.md#issuecomment-1",
+    "https://github.com/o/r/blob/main/pull/5#discussion_r1",
+    "https://github.com/o/r/pull/ANSWER-1.md#pullrequestreview-1"
+  ])("refuses a comment's anchor on a page that has no such comments: %j", (reference) => {
+    expect(parseCodexAnswer(text(CARD, `Answer: ${reference}`, REASON, NEXT)).problem).toMatch(/"Answer:" must be one file/);
   });
 
   it("is quick on a long answer and on a long reference", () => {

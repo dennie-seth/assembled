@@ -298,6 +298,27 @@ describe("db mode -- DELETE /api/tasks/:id", () => {
     await expect(fs.stat(cardAttachmentsDir)).rejects.toThrow();
   });
 
+  it("refuses a card that keeps the record of a used answer from Codex, with its attachments (T-0563)", async () => {
+    const task = await createTask();
+    await store.update(task.id, { status: "blocked", round: 2 });
+    const dir = path.join(dataDir, "attachments", task.id);
+    await fs.mkdir(dir, { recursive: true });
+    const text = [
+      "CODEX ANSWER", `Card: ${task.id}`, "Answer: review/ANSWER-1.md",
+      "Reason: The last round missed one test.", "Next round: Add that test before the code."
+    ].join("\n");
+    const headers = { "Content-Type": "application/json", "X-Board-Actor": "claude" };
+    const lift = await fetch(`${baseUrl}/api/tasks/${task.id}/comments`, { method: "POST", headers, body: JSON.stringify({ text, author: "claude" }) });
+    expect(lift.status).toBe(201);
+    hub.broadcast.mockClear();
+
+    expect((await fetch(`${baseUrl}/api/tasks/${task.id}`, { method: "DELETE" })).status).toBe(409);
+
+    expect((await store.get(task.id)).comments).toHaveLength(2);
+    await expect(fs.stat(dir)).resolves.toBeTruthy();
+    expect(hub.broadcast).not.toHaveBeenCalled();
+  });
+
   it("deleting a card with no attachments is a no-op on disk, not an error", async () => {
     const task = await createTask();
 
