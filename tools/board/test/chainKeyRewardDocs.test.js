@@ -1,6 +1,6 @@
 /**
  * T-0522: the chain-tear keys are rewards of their room's puzzle, not of what a universe hosts
- * (DL-13, DL-14, DL-17, and the four rules of DL-38). Every check reads the text without the
+ * (DL-13, DL-14, DL-17 and DL-38). Every check reads the text without the
  * changelog rows, because changelog rows are history and may still say "unique".
  */
 import { describe, it, expect } from "vitest";
@@ -409,6 +409,70 @@ describe("the puzzle always delivers its key (DL-38)", () => {
       expect(line(text, re)).toMatch(/puzzle part/);
     }
   });
+});
+
+// Missing until the review of PR 526 on 1 January 2027 (ANSWER-112): these passages were there, untested.
+describe("the limits of the chain-tear key (DL-38, rules 6 to 9)", () => {
+  const entry = dl38(readDoc("decision-log.md"));
+  const section6 = section(design("11-moment-to-moment.md"), /^## 6\./);
+  it("rule 6: at most one key in each decay period, for each identity and variant", () => {
+    expect(entry).toMatch(/At most one key in each decay period of the puzzle \(`11` section 6\), for each\s+identity and variant/);
+    expect(section6).toMatch(/at most once in each decay period of the puzzle, for each identity and variant/);
+  });
+  it("rule 6: none while the solver holds a key of this type", () => {
+    expect(entry).toMatch(/none while the\s+solver holds a key of this type/);
+    expect(section6).toMatch(/or while the solver already holds a key of this type/);
+    expect(section(design(DOCS[19]), /^## 5\./)).toMatch(/or the solver already holds this key/);
+  });
+  it("rule 7: a key that bleeds while its type is above its cap does not land", () => {
+    expect(entry).toMatch(/bleeds while its type is above its\s+cap does not land/);
+    expect(section(design("07-items-economy.md"), /^## 4\./)).toMatch(/bleeds while its type is above its cap never lands \(DL-38\)/);
+    expect(line(design("04-data-model.md"), /^\*\*On bleed, the sweep/)).toMatch(/bleeds while its type is above its cap never gets one \(DL-38\)/);
+  });
+  it("rule 8: a solo player's used key lands in their own universe", () => {
+    expect(entry).toMatch(/If there is no other player, a used chain-tear key lands in the\s+user's own universe/);
+    expect(line(design("07-items-economy.md"), /^\| \*\*Use\*\* \|/)).toMatch(/If there is no other player, a used chain-tear key lands in your own universe \(DL-38\)/);
+    expect(section(design(DOCS[12]), /^### 3a/)).toMatch(/if there is no other player, it lands in the user's own universe, DL-38/);
+  });
+  it("rule 9: the two vials are always there while the puzzle is unsolved", () => {
+    expect(entry).toMatch(/They are always there while it is unsolved/);
+    const text = design(DOCS[19]);
+    expect(section(text, /^## 5\./)).toMatch(/are always there while it is unsolved/);
+    expect(line(text, /^\| \*\*Sedative Vial\*\* \|/)).toMatch(/Always in Ward North/);
+    expect(line(text, /^\| \*\*Antiseptic Vial\*\* \|/)).toMatch(/Always in the Stairwell/);
+  });
+  const invariant = (n) => line(design("08-invariants.md"), new RegExp(`^\\| \\*\\*INV-${n}\\*\\* \\|`));
+  it("08 INV-3 counts a bleed that doesn't land, the transmute sink, and a puzzle's key as a spawn", () => {
+    expect(invariant(3)).toMatch(/spawns − unlanded_bleeds − transmute_sink/);
+    expect(invariant(3)).toMatch(/A chain-tear key from its puzzle counts as a spawn/);
+  });
+  it("08 INV-7 excepts chain-tear keys from the floor and names their guarantee", () => {
+    expect(invariant(7)).toMatch(/∈ gating_set`, except chain-tear keys:/);
+    expect(invariant(7)).toMatch(/its puzzle delivers it even when none exists and the cap is 0 \(DL-38\)/);
+  });
+  it("08 INV-8 tests a chain-tear key by its puzzle, not by the network", () => {
+    expect(invariant(8)).toMatch(/test instead that its puzzle delivers it without help from another player/);
+    expect(invariant(8)).toMatch(/earning a lost key again can take longer than the universe has left \(DL-38\)/);
+  });
+});
+
+describe("custody_depth counts changes of custody, not universes", () => {
+  const items = design("07-items-economy.md");
+  it("07 §1 says so at the field and at the lore line", () => {
+    expect(line(items, /^ {2}custody_depth /)).toMatch(/how many times it changed custody/);
+    expect(line(items, /^- `custody_depth` is free lore/)).toMatch(/counts changes of custody, not different universes/);
+  });
+  it("08 INV-5 holds for a used key that lands in the same universe", () => {
+    const row = line(design("08-invariants.md"), /^\| \*\*INV-5\*\*/);
+    expect(row).toMatch(/strictly increases on transfer\. Never decreases, never resets\./);
+    expect(row).toMatch(/counts changes of custody, so it also rises when a used key lands in the same universe \(DL-38\)/);
+  });
+});
+
+it("DESIGN.md states no number of DL-38's rules, which would go stale", () => {
+  const row = line(readDoc("DESIGN.md"), /Settle the chain-tear key/);
+  expect(row).toMatch(/follow-up rules are DL-38/);
+  expect(row).not.toMatch(/(two|three|four|five|six|seven|eight|nine|\d+) follow-up rules/i);
 });
 
 describe("changelog rows", () => {
