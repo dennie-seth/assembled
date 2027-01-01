@@ -349,6 +349,14 @@ def check_model_inventory():
         return CheckResult(name, "WARN", f"{script} report has an unknown status: {status!r}")
     if not isinstance(details, list):
         return CheckResult(name, "WARN", f"{script} report details is not a list (got {type(details).__name__})")
+    # Before any status is handled, SKIP included: a malformed report never counts as PASS.
+    for field, value in [("summary", summary), *((f"details[{i}]", d) for i, d in enumerate(details))]:
+        if not isinstance(value, str):
+            return CheckResult(name, "WARN", f"{script} report {field} is not a string (got {type(value).__name__})")
+        try:
+            value.encode("utf-8")  # JSON can carry half a surrogate pair, which the log file cannot store
+        except UnicodeEncodeError:
+            return CheckResult(name, "WARN", f"{script} report {field} contains invalid Unicode")
     if status == "SKIP":
         # An unmounted drive says nothing about the list, so it is not a drift warning.
         return CheckResult(name, "PASS", f"skipped: {summary}")
