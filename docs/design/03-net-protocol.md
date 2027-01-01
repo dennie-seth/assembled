@@ -55,6 +55,7 @@ HTTP status carries the class; the body carries the specific cause. The client m
 | 2002 | `SLOT_ARITY_MISMATCH` |
 | 2003 | `SLOT_CATEGORY_MISMATCH` |
 | 2004 | `UNKNOWN_ANCHOR` — archetype/tag pair not declared |
+| 2005 | `INVALID_TRANSFER_KIND` — `POST /v1/transfers` does not take the kind `use`. A key is used through `POST /v1/unlocks` (§5). HTTP 400, no receipt |
 | 3001 | `TRANSFER_LOST` — CAS lost. **Near-unreachable for loose items**, since exactly one universe hosts each; survives only for retries, the eviction boundary, and sweep concurrency |
 | 3002 | `ITEM_NOT_HELD` |
 | 3003 | `ITEM_BLED` — expired before the request landed |
@@ -74,14 +75,14 @@ HTTP status carries the class; the body carries the specific cause. The client m
 
 ### Why the client mints the ID
 
-If the server generated it, a dropped response would leave the client unable to name what it was asking about — the exact failure this exists to solve. The client mints a UUID before sending; the receipt is therefore always re-queryable.
+If the server generated it, a dropped response would leave the client unable to name what it was asking about — the exact failure this exists to solve. The client mints a UUID before sending; the receipt can therefore be asked for again as long as it is kept (72h).
 
 ### Semantics
 
 ```
 POST /v1/transfers
 { "transfer_id": "<uuid>",
-  "kind": "leave" | "use" | "take" | "transmute",
+  "kind": "leave" | "take" | "transmute",       // `use`: only through POST /v1/unlocks (§5)
   "item_id": "<uuid>",
   "anchor": { "archetype": 3, "tag": 11 },   // leave/take
   "fuel_item_id": "<uuid>" }                 // transmute only
@@ -90,7 +91,7 @@ POST /v1/transfers
 GET /v1/transfers/{transfer_id} -> 200 <receipt>
 ```
 
-**A repeated `transfer_id` returns the stored receipt and does not re-attempt the compare-and-swap.** This is what makes retries safe: without it, a retried success and a genuine race loss are indistinguishable, since both fail CAS.
+**A repeated `transfer_id` returns the stored receipt and does not re-attempt the compare-and-swap,** as long as the receipt is kept (72h). The server looks for the caller's receipt before it checks the item or the lock. This is what makes retries safe: without it, a retried success and a genuine race loss are indistinguishable, since both fail CAS.
 
 ### Receipt
 
@@ -99,10 +100,13 @@ GET /v1/transfers/{transfer_id} -> 200 <receipt>
   "outcome": "won" | "lost",
   "reason": 3001,
   "item": { "id": "...", "custody_depth": 15, "bleed_at": "..." },
+  "expires_at": "..." | null,                // unlocks only, see below
   "created_at": "..." }
 ```
 
 The receipt carries post-transfer state so the client can render immediately without a second round trip — the new `custody_depth` for the lore line, the new `bleed_at` for the alpha ramp (`07-items-economy.md` §5).
+
+**`expires_at`** is the expiry time of the unlock: set when a `use` won, and when it lost with 3006 `ALREADY_UNLOCKED`. Otherwise it is null. It is stored with the receipt and never worked out again later, so while the receipt is kept, a repeated request gets the original value, also after the unlock has ended or the universe has collapsed. A receipt says what happened; it does not open a lock again.
 
 **Retention: 72h**, matching the world/escrow bleed window. Longer serves nothing; the item it describes has moved on.
 
@@ -236,7 +240,9 @@ GET    /v1/vocabulary                                  -> 200 [ word_id ... ]
 
 **An unlock needs a `transfer_id` exactly when `via_item_id` is present** (DL-38). Spending an item is a custody change, so it is a transfer of the kind `use` (§4) and gets a receipt; the client mints the `transfer_id` as for any transfer, and a repeated one returns the stored receipt. The receipt of such a transfer also carries the `expires_at` of the unlock. An unlock without an item carries none.
 
-**A key used on a lock that is already open is refused** with 3006 `ALREADY_UNLOCKED`: the receipt reads `lost`, the player keeps the key, and the lock keeps its expiry time.
+**`POST /v1/unlocks` is the only way to use an item on a lock.** Spending the item, the unlock and the receipt are one transaction: when the use wins, all three happen, or none; a refusal with 3006 writes only the receipt. A stored receipt for this `transfer_id` is returned first, before the server asks whether the lock is open. A lock that needs an item cannot be opened by leaving out `via_item_id`.
+
+**A key used on a lock that is already open is refused** with 3006 `ALREADY_UNLOCKED`: the receipt reads `lost` and carries the lock's present `expires_at`, the player keeps the key, and the lock keeps its expiry time. A chain tear that stays open until the end of the run counts as open. If two valid requests for the same closed lock come at the same time, with two different keys and two new `transfer_id`s, one opens the lock and the other gets 3006.
 
 ---
 
@@ -278,4 +284,4 @@ Exact ceilings: **open (NP-1)**.
 | 2026-08-02 | Initial — receipts with client-minted IDs, enum error codes, lease on mutations, no push, offline persists nothing | Claude, rev. pending |
 | 2026-08-02 | v2: hosting model folded into §3/§5 — items hosted per-universe, offerings global, three visibility classes in one snapshot; escrow row-lock documented; **NP-2 resolved** | Claude, rev. pending |
 | 2026-08-09 | v3: T-0124 — added full response shape for `GET /v1/anchors/{archetype}/{tag}` including field-level docs, error codes, and the items/offerings/notes visibility semantics | Claude, rev. pending |
-| 2026-12-31 | **T-0522: unlock and receipt** — `POST /v1/unlocks` carries a `transfer_id` exactly when `via_item_id` is present (a `use` transfer, receipt with the unlock's `expires_at`); new reason 3006 `ALREADY_UNLOCKED` (DL-38). Basis: DL-13 (rare-tier chain-tear key, transfer not destroy); Climax rooms stay independent of it (DL-17) | Claude, rev. pending |
+| 2026-12-31 | **T-0522: unlock and receipt** — `POST /v1/unlocks` carries a `transfer_id` exactly when `via_item_id` is present (a `use` transfer, receipt with the unlock's `expires_at`); new reason 3006 `ALREADY_UNLOCKED` (DL-38). Basis: DL-13 (rare-tier chain-tear key, transfer not destroy); Climax rooms stay independent of it (DL-17). **1 January 2027, after the review of PR 526:** an item is used on a lock only through `POST /v1/unlocks`, in one transaction; `expires_at` is in the receipt; new reason 2005 (DL-38) | Claude, rev. pending |

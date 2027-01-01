@@ -68,11 +68,11 @@ Escalating order, calmest at the base (`11` §1):
 
 **Mechanism:** environmental-logic type (`11` §6), distinct from Power Substation's light-chase. Archive drawers show faded wear-marks from repeated use — the correct opening order is read off which drawer faces are most worn, not an active light cue. Session-tier unlock (`10` §3), same as any puzzle gate.
 
-**Reward — Resonance Key (rare-tier item, DL-13).** Solving the Records Room puzzle grants the Resonance Key. It is a rare-tier item and comes from the existing capped spawn pool (`11` §6, `07` §4), like any puzzle reward.
+**Reward — Resonance Key (rare-tier item, DL-13).** Solving the Records Room puzzle grants the Resonance Key. It is a rare-tier item. It comes from the existing capped spawn pool (`07` §4) while there is room; if there is none, the puzzle delivers it anyway (`11` §6, DL-38). A solve grants none while the tear is open or the solver already holds this key (`11` §6).
 
 **Climax slot (DL-17).** The Records Room is still the archetype's Climax room. Its slot follows `11` §7 and is separate from the key.
 
-Using the Key at the tear sends it on to another player and keeps the tear open for about one week: see `12` §3a.
+Using the Key at the tear sends it on and keeps the tear open for about one week: see `12` §3a.
 
 ---
 
@@ -178,7 +178,7 @@ a mid-zone hiding alcove or the Watcher redesigned as a fixed-position sweep ent
 
 ## 11. Scope Note (H)
 
-**Correctly out of scope for solo vertical-slice testing:** the exit condition (`01` §5, several uniques held simultaneously), and every genuinely multiplayer system — escrow/offerings (`07` §7), live ratings (`02` §7), and broadcast petitions (`02` §6). None of these are missing; they require a populated network to exercise meaningfully and are validated separately (T-0096 for custody, the economy sim for supply/demand). A solo playthrough of `14`/`19`/`20` exercises the full moment-to-moment and archetype-chain loop, not the network-completion layer — that distinction is deliberate, not a gap.
+**Correctly out of scope for solo vertical-slice testing:** the exit condition (`01` §5, several uniques held simultaneously), and every genuinely multiplayer system — escrow/offerings (`07` §7), live ratings (`02` §7), and broadcast petitions (`02` §6). None of these are missing; they require a populated network to exercise meaningfully and are validated separately (T-0096 for custody, the economy sim for supply/demand). A solo playthrough of `14`/`19`/`20` exercises the full moment-to-moment and archetype-chain loop, not the network-completion layer — that distinction is deliberate, not a gap. Both chain-tear keys come from their puzzles even when P is 1 (DL-38), and the parts those puzzles need are always there. No crossing needs a hosted item, another player or a debug grant. This is the rule to build; the code does not do it yet (DL-38).
 
 ---
 
@@ -201,4 +201,4 @@ None — VS-1 through VS-4 all resolved. `14` is complete for the vertical-slice
 | 2026-08-03 | v5: **Archetype-chain redesign.** Records Room switched from item-locked to **puzzle-locked** (resolves the entry circularity); its Climax reward renamed **Resonance Key**, which now opens Broadcast Deck's tear — reclassified as a **chain tear** to Hospital (`19`), not a foreign pocket. Dead Frequency Room and the foreign Watcher relocated to Long Descent (`20`) as the run's terminal pocket tear. Signal Tower now 7 rooms (was 8). Power Substation's gate made an explicit object (D). Scope note added (H) clarifying exit/multiplayer systems are deliberately untested solo. Raised by @DennieSeth against a full-playthrough review | Claude, rev. @DennieSeth |
 | 2026-08-18 | **DL-18 (T-0193): §10 sensor parameters updated from side-on blockout measurement.** Top-down estimates voided: "90° cone angle" (sensor is 1-D, no angle) and "~4 s pass, ~2 s pause" (measured: 3 s/direction, 0 s pause, 6 s cycle). Sound walk radius narrowed from "~1–2 tiles" to confirmed 1.5 tiles. M4 finding noted: no safe crossing from cover pillar to door in the physical-patrol model — Power Substation needs a mid-zone alcove or fixed-sweep Watcher redesign. | Claude, rev. pending |
 | 2026-12-28 | **T-0493: Resonance Key is a rare-tier chain-tear key** (DL-13; §5 reward line, §7 item table), not unique. Climax room and its resolution rule (DL-17) unchanged. T-0522 settles the texts that still tied the key to a hosted unique | Claude, rev. pending |
-| 2026-12-31 | **T-0522: the Resonance Key is the reward of the Records Room puzzle** (§5, §7), a rare-tier item from the capped spawn pool (DL-13), independent of what a universe hosts. The Records Room stays the Climax room, its slot separate from the key (DL-17). The "deliberate, not an oversight" paragraph and the T-0107 advice are removed; transfer and duration are in `12` §3a | Claude, rev. pending |
+| 2026-12-31 | **T-0522: the Resonance Key is the reward of the Records Room puzzle** (§5, §7), a rare-tier item from the capped spawn pool (DL-13), independent of what a universe hosts. The Records Room stays the Climax room, its slot separate from the key (DL-17). The "deliberate, not an oversight" paragraph and the T-0107 advice are removed; transfer and duration are in `12` §3a. **1 January 2027, after the review of PR 526:** the puzzle delivers the key also when the cap has no room, so the chain can be completed alone (DL-38) | Claude, rev. pending |

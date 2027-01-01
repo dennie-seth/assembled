@@ -50,7 +50,7 @@ is the tuning gate for the exact value within the range. See DL-20.
 
 ## 3. Unlock Tiers
 
-Unlocks are per-`(variant_id, tag)` — you opened *that* door in *that* Hospital (`01-vision.md` §7).
+Unlocks are per-`(identity, variant_id, tag)` — you opened *that* door in *that* Hospital (`01-vision.md` §7).
 
 Decay duration turns "unlock" into a spectrum, and the ends are different mechanics. Level design should treat them as such.
 
@@ -59,9 +59,9 @@ Decay duration turns "unlock" into a spectrum, and the ends are different mechan
 | **Tactical** | minutes | A shortcut opened and used *now*. Not progression at all. |
 | **Session** | hours – days | Cross-session convenience. |
 | **Unique-keyed** | **~1 week** (T-2), always < collapse | **Accumulates, and is the only tier the final race (§4) counts.** |
-| **Chain tear** (rare-tier key, DL-13) | **about one week**, and open until the end of a run that is under way | A chain tear opened with a rare-tier key (`12` §3a). Accumulates like a unique-keyed unlock, but is not part of the final race (§4). |
+| **Chain tear** (rare-tier key, DL-13) | **about one week**, and open until the end of a run that is under way, unless the universe collapses first | A chain tear opened with a rare-tier key (`12` §3a). Accumulates like a unique-keyed unlock, but is not part of the final race (§4). |
 
-A month of play is built from **unique-keyed and chain-tear unlocks plus vocabulary**. These and the vocabulary are what survive between runs (until collapse).
+A month of play is built from **unique-keyed and chain-tear unlocks plus vocabulary**. Session unlocks can also last beyond one run, but only for hours or days. A collapse clears every unlock. Vocabulary stays.
 
 ### How a unique unlock works
 
@@ -155,4 +155,4 @@ Known interaction risks:
 | 2026-08-01 | Collapse cluster: T-5/T-6 resolved — ending/restart flow, first-universe grace multiplier | Claude, rev. @DennieSeth |
 | 2026-08-01 | T-1/T-2 order of magnitude set: collapse ~2–4 weeks (~1.5× first universe), unique decay ~1 week | Claude, rev. @DennieSeth |
 | 2026-08-02 | v2: status line corrected | Claude, rev. pending |
-| 2026-12-31 | **T-0522: §3 gets a chain-tear row** (rare-tier key, about one week, open until a run under way ends; DL-13) and the claims that only unique-keyed unlocks accumulate or survive are corrected. **§4** names its limits: the race covers only locks a unique opened, and does not replace the exit condition (DL-38). Climax rooms are independent of the key (DL-17) | Claude, rev. pending |
+| 2026-12-31 | **T-0522: §3 gets a chain-tear row** (rare-tier key, about one week, open until a run under way ends; DL-13) and the claims that only unique-keyed unlocks accumulate or survive are corrected. **§4** names its limits: the race covers only locks a unique opened, and does not replace the exit condition (DL-38). Climax rooms are independent of the key (DL-17). **1 January 2027, after the review of PR 526:** unlocks are per identity and variant; a collapse clears every unlock (DL-38) | Claude, rev. pending |

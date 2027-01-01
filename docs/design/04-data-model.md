@@ -94,7 +94,7 @@ item_instance(
 
 **An anchored instance lives in exactly one universe.** `hosted_by` names whose. The anchor pair says *where in that universe*, not a global address — so no two players can ever contend for the same loose item, and the room-load query filters on `hosted_by` first.
 
-**On bleed, the sweep chooses a recipient** and sets `hosted_by`. Under over-supply it chooses none and deletes the row — that deletion is the `unlanded` count in `economy_ledger`, and it is what `07-items-economy.md` §4 meant by "the collapse ate it." Uniques always receive a recipient and are never dropped. **Recipient selection is DM-5** and belongs in the sim: it directly shapes INV-8.
+**On bleed, the sweep chooses a recipient** and sets `hosted_by`. Under over-supply the landing roll can fail; then it chooses none and deletes the row — that deletion is the `unlanded` count in `economy_ledger`, and it is what `07-items-economy.md` §4 meant by "the collapse ate it." A chain-tear key that bleeds while its type is above its cap never gets one (DL-38). Uniques always receive a recipient and are never dropped. **Recipient selection is DM-5** and belongs in the sim: it directly shapes INV-8.
 
 **The first `CHECK` is INV-1 made structural.** An instance held by nobody and hosted nowhere, or both at once, cannot exist — no handler bug can produce it.
 
@@ -105,16 +105,17 @@ transfer_receipt(
   transfer_id   UUID PRIMARY KEY,              -- CLIENT-generated (03-net-protocol.md 4)
   token         UUID NOT NULL REFERENCES identity,
   item_instance UUID NOT NULL,
-  kind          SMALLINT NOT NULL,             -- leave|use|take|transmute|claim
+  kind          SMALLINT NOT NULL,             -- leave|use|take|transmute|claim; use only via /v1/unlocks
   outcome       SMALLINT NOT NULL,             -- 0 won | 1 lost
   reason        SMALLINT NULL,                 -- error enum when lost
   custody_depth INT NULL,
   bleed_at      TIMESTAMPTZ NULL,
+  expires_at    TIMESTAMPTZ NULL,              -- of the unlock: use won, or lost with 3006 (DL-38)
   created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ```
 
-Primary key on the client-minted ID is the whole idempotency mechanism: a retry collides and returns the stored row instead of re-running the CAS. **Retention 72h**, swept (§7).
+Primary key on the client-minted ID is the whole idempotency mechanism: a retry collides and returns the stored row instead of re-running the CAS or looking at the lock. `expires_at` keeps the original value, also after the unlock has ended. **Retention 72h**, swept (§7).
 
 ### Escrow
 
@@ -208,6 +209,8 @@ archetype_seen(
 );
 ```
 
+**A successful unlock that spends an item is one transaction** (DL-38): the item's custody, the `unlock` row and the receipt are written together or not at all. Requests for the same `(token, variant_id, tag)` wait for each other, also when there is no row yet. A refusal with 3006 writes only the receipt. An expired row of a chain tear stays until the run that is under way ends, unless the universe collapses first.
+
 > **`archetype_seen` replaces the `run_archetypes` join.** Proof-of-play (`02-notes-system.md` §7) is checked on *every rating*. Resolving it through `run` would mean a join per vote; as an upserted set it is a single primary-key lookup. `run_variant` keeps the per-run record for debugging and analytics, but it is not on the hot path.
 
 ---
@@ -219,8 +222,8 @@ A background worker, not lazy evaluation. **The world changes whether or not any
 | Job | Cadence | Does |
 |---|---|---|
 | **Bleed** | ~1 min | Expired instances: roll landing probability; survivors re-anchor with `custody_depth + 1` and a fresh `bleed_at`; the rest are deleted |
-| **Spawn** | ~1 min | Poisson per `(archetype, tag, tier)`, clamped between floor and cap (E-7) |
-| **Collapse** | hourly | Expired identities: unlocks dropped, held items scattered, `first_universe` cleared |
+| **Spawn** | ~1 min | Poisson per `(archetype, tag, tier)`, clamped between floor and cap (E-7). Keys that a chain-tear puzzle made above the cap count too (DL-38) |
+| **Collapse** | hourly | Expired universes: unlocks dropped, held items scattered, `first_universe` cleared. Access to open tears ends at the deadline itself, not at this job. Receipts stay for their 72h |
 | **Retention** | hourly | Receipts older than 72h; decayed notes (`02-notes-system.md` §8) |
 | **Census** | ~1 min | Refresh `type_census` for INV-6/INV-7 monitoring |
 
@@ -239,7 +242,7 @@ economy_ledger(                                -- INV-3 audit trail
 );
 ```
 
-> **`economy_ledger` is what makes INV-3 checkable in production.** Conservation says `Δ total = spawns − unlanded_bleeds`. Only the sweep knows what failed to land — if it does not record that, the invariant is stated but unverifiable, and a slow leak would be invisible until completion rates fell.
+> **`economy_ledger` is what makes INV-3 checkable in production.** Conservation says `Δ total = spawns − unlanded_bleeds − transmute_sink`; a chain-tear key from its puzzle counts as a spawn. Only the sweep knows what failed to land — if it does not record that, the invariant is stated but unverifiable, and a slow leak would be invisible until completion rates fell.
 
 **Concurrency:** every sweep job takes a Postgres advisory lock and selects `FOR UPDATE SKIP LOCKED`. Two server instances must never double-process a bleed — that would duplicate an item and violate INV-2 from the inside, where CAS cannot see it.
 
@@ -297,3 +300,4 @@ This is the same fact behind **server backup policy**, now specified in `15-serv
 |---|---|---|
 | 2026-08-02 | Initial — full schema; rarity moved to `item_type`; `archetype_seen` replaces the proof-of-play join; sweep worker + `economy_ledger` for INV-3 audit; expand/contract after launch | Claude, rev. pending |
 | 2026-08-02 | v2: hosting model folded into §4/§5/§8 — `hosted_by`  • `shard_id` on `item_instance`, INV-1 restated, `notes.id` becomes UUID (shard collision), index now leads on `hosted_by`. DM-4 resolved by `15-server-ops.md` §5; **DM-5** added (recipient selection on bleed) | Claude, rev. pending |
+| 2027-01-01 | **T-0522, after the review of PR 526:** `transfer_receipt` gets `expires_at`; an unlock that spends an item is one transaction; a chain-tear key above its cap does not land when it bleeds (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |

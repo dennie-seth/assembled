@@ -30,7 +30,7 @@ Deterministic. Hold at every instant. Unit-testable at P=2.
 |---|---|---|
 | **INV-1** | Single custody | Every instance is in exactly one of `{holder, world_anchor, escrow}`. Never zero, never two. |
 | **INV-2** | No duplication | Instance UUID appears exactly once across all custody tables. Every transfer is a compare-and-swap on `version`; the loser of a race fails, never merges. |
-| **INV-3** | Conservation | `Δ total = spawns − unlanded_bleeds`. Leave / use / death / **quit** / bleed / transfer are moves and change nothing. |
+| **INV-3** | Conservation | `Δ total = spawns − unlanded_bleeds − transmute_sink`. A chain-tear key from its puzzle counts as a spawn. Leave / use / death / **quit** / a bleed that lands / transfer are moves and change nothing. |
 | **INV-4** | Escrow atomicity | Payment and release are one transaction. No observable state where both parties hold, or neither. |
 | **INV-5** | Custody monotonic | `custody_depth` strictly increases on transfer. Never decreases, never resets. |
 | **INV-10** | Bleed termination | No instance is held longer than `T_max` without transfer. There is no permanent resting state. |
@@ -51,9 +51,9 @@ Statistical. Cannot be unit-tested — require simulation.
 
 | # | Invariant | Statement |
 |---|---|---|
-| **INV-6** | Rarity cap | `∀T: count(T) ≤ cap(T, P)`. The spawner never violates this. |
-| **INV-7** | Density floor | `∀T ∈ gating_set: count(T) ≥ floor(T, P) > 0`. Supply never drains a progression-critical type to extinction. |
-| **INV-8** | Reachability | `∀` active player, `∀T ∈ gating_set`: expected time-to-encounter(T) is bounded **below remaining collapse time**. A universe must not expire while the network was still going to deliver. |
+| **INV-6** | Rarity cap | The spawner never raises `count(T)` above `cap(T, P)`. All live instances count: held, anchored and in escrow. A fall in `P` can leave more than the cap. **One named exception:** a chain-tear puzzle always delivers its key, above the cap if there is no room (DL-38). |
+| **INV-7** | Density floor | `∀T ∈ gating_set`, except chain-tear keys: `count(T) ≥ floor(T, P) > 0`. Supply never drains such a type to extinction. A chain-tear key has a guarantee instead of a floor: its puzzle delivers it even when none exists and the cap is 0 (DL-38). |
+| **INV-8** | Reachability | `∀` active player, `∀T ∈ gating_set`: expected time-to-encounter(T) is bounded **below remaining collapse time**. A universe must not expire while the network was still going to deliver. This is about what the network delivers. For a chain-tear key, test instead that its puzzle delivers it without help from another player; earning a lost key again can take longer than the universe has left (DL-38). |
 | **INV-9** | Scale invariance | The *distribution* of per-player experience metrics — items encountered/hr, notes seen/tag, rooms per run — is stable (stationary) across `P ∈ [2, 10⁵]`. Wide within-population variance is compatible with this invariant; only a shift of the distribution itself as `P` changes is a violation. **The distributions for veteran and new-player run length both stay in band**, despite unlocks shortening runs and decay + variant growth lengthening them. |
 | **INV-13** | Exit non-persistence | Exit progress is never stored. The condition is evaluated only at the instant of simultaneous possession. No partial credit, no accumulation, no cache. **Pillar-level** (`01-vision.md` §5). |
 | **INV-14** | Population monotonicity | Increasing `P` must not slow a given player's progress. Item flow and unsolved-lock surface both grow with `P`; the design claims flow wins. **This is a claim, not a fact — the sim must confirm it.** |
@@ -119,3 +119,4 @@ Deliberately small — a few hundred lines, no engine, no server.
 | 2026-08-02 | INV-9/O-2 updated for revised room budget — up to 18 rooms from 1–3 archetypes (was ~15 rooms from 5–7 archetypes) | Claude, rev. @DennieSeth |
 | 2026-08-02 | INV-9/O-2 narrowed to **exactly 3 archetypes** per run (was 1–3), 5–8 rooms each | Claude, rev. @DennieSeth |
 | 2026-08-08 | INV-9 wording clarified: invariant is distribution-stability across P, not per-player similarity; within-population variance explicitly acknowledged as compatible (T-0157) | Claude (Sonnet 4.6) |
+| 2027-01-01 | **T-0522, after the review of PR 526:** INV-6 names its one exception, the chain-tear key; INV-3, INV-7 and INV-8 fit it (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |
