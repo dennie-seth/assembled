@@ -58,9 +58,9 @@ was registered, since that would be a standing-configuration change outside
 this task's scope. If persistence across reboots is wanted, wrap the above
 command in a Scheduled Task or NSSM service as a follow-up.
 
-## Reachability — works from WSL once the Block rules are disabled, removed or set to Allow and the port rule is in place
+## Reachability — from WSL, and the firewall fix it needed
 
-- From Windows itself: `curl http://127.0.0.1:8188/system_stats` → 200 JSON,
+- From Windows itself: `curl.exe http://127.0.0.1:8188/system_stats` → 200 JSON,
   confirms ComfyUI up, reports device `cuda:0 NVIDIA GeForce RTX 3070 Ti
   Laptop GPU`, `vram_total` 8589410304 bytes.
 - When T-0070 was written (2 August 2026), before the firewall was changed: from WSL
@@ -79,48 +79,86 @@ command in a Scheduled Task or NSSM service as a follow-up.
 - **The fix is two steps, both made by hand as admin on the Windows host (never by an agent).**
   The port rule alone is not enough: a matching Block rule beats an Allow rule, in whatever
   order the rules were made. (The UDP rule of the pair does not affect this HTTP connection.)
-  1. Get the TCP Block rule out of the way. First list the candidates; this changes nothing:
+  1. **No Block rule may stop the connection.** In Windows PowerShell as admin, list every inbound
+     Block rule in force that covers TCP. This changes nothing:
      ```powershell
-     $rules = @(Get-NetFirewallRule -DisplayName "python.exe" |
-       Where-Object { $_.Direction -eq "Inbound" -and $_.Action -eq "Block" -and $_.Enabled -eq "True" } |
+     Get-NetFirewallRule -PolicyStore ActiveStore -Direction Inbound -Action Block -Enabled True |
        ForEach-Object {
+         $port = $_ | Get-NetFirewallPortFilter
          [pscustomobject]@{
-           Rule      = $_
-           Name      = $_.Name
-           Direction = $_.Direction
-           Profile   = $_.Profile
-           Protocol  = ($_ | Get-NetFirewallPortFilter).Protocol
-           Program   = ($_ | Get-NetFirewallApplicationFilter).Program
+           DisplayName   = $_.DisplayName
+           Profile       = $_.Profile
+           Protocol      = $port.Protocol
+           LocalPort     = $port.LocalPort
+           RemoteAddress = ($_ | Get-NetFirewallAddressFilter).RemoteAddress
+           Program       = ($_ | Get-NetFirewallApplicationFilter).Program
+           Source        = $_.PolicyStoreSourceType
          }
-       } | Where-Object Protocol -eq "TCP")
-     $rules | Format-List Name, Direction, Profile, Protocol, Program
+       } | Where-Object Protocol -in "TCP", "Any" | Format-List
      ```
-     Find the rule whose `Program` is the `python.exe` that runs ComfyUI (here
-     `$env:LOCALAPPDATA\Programs\Python\Python312\python.exe`) and whose `Profile` covers the network
-     that WSL comes in on (Public, when T-0070 was written). Then disable only that rule, in the same
-     window. `[0]` is the first entry of the list; use the number of the rule you checked.
-     The rule itself is passed on, because `-Name` would read characters such as `[` or `*` as wildcards:
+     If it ends without an error and prints nothing, or if its only error is that `Get-NetFirewallRule`
+     itself found no matching objects, no inbound Block rule for TCP is in force: go on with step 2. After
+     any other error, solve that first.
+
+     If it prints rules, collect three facts while ComfyUI is running:
      ```powershell
-     $rules[0].Rule | Disable-NetFirewallRule
+     Get-Process -Id (Get-NetTCPConnection -State Listen -LocalPort 8188).OwningProcess | Select-Object Id, Path
+     wsl.exe -d Ubuntu-24.04 -- ip -4 route get 1.1.1.1
+     Get-NetConnectionProfile | Select-Object InterfaceAlias, NetworkCategory
      ```
-     If the list is empty, there is nothing to disable. The UDP rule stays as it is: ComfyUI uses TCP.
-     Disabling is the narrower way, because it makes no new Allow rule (Allow rules that already exist
-     may then take effect). The wider way is to set the checked rule to Allow
-     (`$rules[0].Rule | Set-NetFirewallRule -Action Allow`): that lets TCP in on every port of that
-     `python.exe`, within the rule's profile. This PC is set up in the wider way today: on 31 December
-     2026 its TCP and UDP rules both stood on Allow, with the port rule beside them (read on the live
-     machine).
-  2. The port rule, limited to ComfyUI's port. Run it only if the rule does not exist yet. It
-     does not narrow a wider Allow rule for the program.
+     - The program that listens on the port: `Path` of the first command.
+     - The address of WSL: what the second command shows after `src`. (After `via` it shows the gateway
+       address, which is needed later. It sends nothing.)
+     - The profile of the network that WSL comes in on: the third command, for the interface whose name
+       contains `WSL`. On this PC it lists only `Ethernet`, which does not settle the profile for WSL. If
+       you cannot establish it, do not disable a rule that is limited to a profile.
+
+     A rule can be the one only if its `Program` is that program or `Any`, its `LocalPort` includes 8188
+     or is `Any`, its `RemoteAddress` includes the address of WSL or is `Any`, and its `Profile` includes
+     that profile or is `Any`. Find it in Windows Defender Firewall with Advanced Security (`wf.msc`), under
+     Inbound Rules. Several rules can have the same name, so compare its properties with the list, and see
+     that none of its other limits (local address, remote port, interface, service) excludes this connection.
+
+     **Before you disable it, check what else it protects.** Its whole block ends, for every program, port
+     and address it covers, and Allow rules that already exist may then take effect.
+     - `Protocol` is `TCP`: the block ends for TCP. A separate UDP rule stays as it is, because ComfyUI
+       uses TCP.
+     - `Protocol` is `Any`: the block also ends for UDP and every other protocol. Check on your own whether
+       that is acceptable.
+
+     Only if it is the right rule and all of that is acceptable, choose Disable Rule for this one rule.
+     Otherwise leave it on. A rule whose `Source` is `GroupPolicy` cannot be changed there.
+  2. **The port rule, limited to ComfyUI's port.** First see whether it exists, and for which network:
+     ```powershell
+     Get-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" | Format-List Enabled, Direction, Action, Profile
+     Get-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" | Get-NetFirewallPortFilter | Format-List Protocol, LocalPort
+     Get-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" | Get-NetFirewallAddressFilter | Format-List RemoteAddress
+     wsl.exe -d Ubuntu-24.04 -- ip -4 route show dev eth0
+     ```
+     The last command shows the network of WSL, on the line with `scope link`: `172.18.192.0/20` on this PC
+     (the rule shows it as `172.18.192.0/255.255.240.0`). If the rule exists and is enabled, inbound, Allow,
+     TCP, port 8188 and for that network, leave it. If it is an Allow rule but differs, correct it in
+     `wf.msc`. If it is a Block rule, stop and check it as in step 1. Only if there is no rule with that
+     name, create it, with the network that WSL has now:
      ```powershell
      New-NetFirewallRule -DisplayName "ComfyUI 8188 (WSL)" -Direction Inbound -Protocol TCP -LocalPort 8188 -RemoteAddress 172.18.192.0/20 -Action Allow
      ```
-  After that, re-verify with:
-  `wsl -d Ubuntu-24.04 -- bash -lc "curl -s http://172.18.192.1:8188/system_stats"`
-  (the gateway IP, not `localhost` — this host is NAT-mode WSL networking,
-  not mirrored, so `localhost` doesn't cross the boundary. Re-check the IP
-  with `ip route show default` inside WSL if the network is ever
-  reconfigured, since NAT-mode gateway IPs can change across WSL restarts.)
+     It lets that network reach port 8188. It does not narrow a wider Allow rule for the program.
+
+  After that, re-verify while ComfyUI is running. Use the gateway address that
+  `wsl.exe -d Ubuntu-24.04 -- ip -4 route get 1.1.1.1` shows after `via`:
+  ```powershell
+  wsl.exe -d Ubuntu-24.04 -- curl -fsS -m 15 http://172.18.192.1:8188/system_stats
+  ```
+  It works if ComfyUI's JSON comes back. An error or a timeout means that it does not.
+  (Use the gateway IP, not `localhost`: this host is NAT-mode WSL networking, not mirrored, so `localhost`
+  doesn't cross the boundary. The gateway IP and the network can change across WSL restarts. If they do,
+  check the port rule's network again too.)
+
+  **How this PC is set up:** on 31 December 2026 the two old `python.exe` rules, TCP and UDP, both stood on
+  Allow, with the port rule beside them (read on the live machine). That is wider than the two steps above:
+  on a Public network, the firewall lets TCP and UDP from any address in to every port of that `python.exe`.
+  Whether something answers also depends on the address the program listens on.
 - **AssetAgent base URL:** `http://127.0.0.1:8188` only from processes running on the Windows host.
   From WSL use `http://172.18.192.1:8188` (or whatever the current gateway IP is). WSL reaches
   ComfyUI this way today: see "Determinism" below (T-0322) and
@@ -235,7 +273,7 @@ when it appears... rather than something to reproduce on demand."
   | `Run` / `RunOnce` registry keys (HKLM + HKCU) | none |
 
   The task's action is `F:\ComfyUI\start-comfyui.bat`, working directory
-  `F:\ComfyUI`, on a **logon** trigger as user `denni` (LogonType
+  `F:\ComfyUI`, on a **logon** trigger as user `<user>` (LogonType
   Interactive, RunLevel Limited). There is exactly one launch path, which
   is what makes the single mirrored file above a sufficient record — this
   is no longer an open gap. If a second launch path is ever added, this
