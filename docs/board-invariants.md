@@ -468,41 +468,8 @@ with a note, and nothing is lost: the local branch and its worktree stay as they
 | PUSH-3 | A rewritten branch is not pushed. The card goes to `blocked` with a note naming the branch, the remote SHA, the local SHA and the worktree, saying that published history was rewritten and that the board does not force. "Rewritten" is said only when origin's head was once a tip of the local branch and the branch no longer contains it; when origin's head is an ancestor of (or equal to) the local head, the rejection had another cause (protected-branch rule, server hook) and git's own message is passed through unchanged (T-0499). | A human must decide how to reconcile; the board must not guess. | ✅ Covered — `plainPushOnly.test.js`: "a rewritten branch stops with a clear reason (PUSH-3)", "RunOrchestrator._handlePass pushes plainly"; `pushFailureReasons.test.js`: "a rejection for another reason is passed through", "\"rewritten\" and \"moved\" appear only when true". |
 | PUSH-4 | A branch that moved on origin during the run is not pushed and nothing is overwritten; the note says origin has commits the run does not have, and only when origin holds a commit the local branch does not contain (T-0499). | Someone else's pushed work must never be discarded. | ✅ Covered — `plainPushOnly.test.js`: "a branch that moved on origin stops the same way (PUSH-4)"; `pushFailureReasons.test.js`: "\"rewritten\" and \"moved\" appear only when true". |
 | PUSH-5 | When a push is refused, the local branch and its worktree stay as they are and the note says where they are. | Unpushed work must not be lost. | ✅ Covered — `plainPushOnly.test.js`: "leaves the local branch and its worktree as they were, and says where they are (PUSH-5)". |
-| PUSH-6 | Edge cases follow the same rule: an unreachable origin is reported as a network failure, not as rewritten history, and the note leaves the outcome open: it says origin could not be reached and that it is unknown whether the push arrived, never that nothing was pushed or origin is unchanged (the board cannot know; T-0499). A rejected push whose follow-up fetch cannot reach origin keeps the rejection text and claims no remote head; a rejection with no branch on origin passes git's message through; a remote branch deleted after a merge is created again; a remote head equal to the local head succeeds and does nothing; a later push after develop is merged into the branch is plain when only added and refused when rewritten. A new branch still pushes, including on the second attempt of its first run. | The refusal must only fire for the cases it names. | ✅ Covered — `plainPushOnly.test.js`: "edge cases (PUSH-6)", `pushFailureReasons.test.js`: "a network failure leaves the outcome open", `plainPushOnly.test.js`: "a new branch on the second attempt of the first run". |
+| PUSH-6 | Edge cases follow the same rule: an unreachable origin is reported as a network failure, not as rewritten history, and the note leaves the outcome open: it says origin could not be reached and that it is unknown whether the push arrived, never that nothing was pushed or origin is unchanged (the board cannot know; T-0499). A rejected push whose follow-up fetch cannot reach origin keeps the rejection text and claims no remote head, in two cases (T-0506): when git's own status line for the branch shows `[rejected]` or `[remote rejected]`, the note says "Git refused the push. The follow-up fetch could not reach origin, so the current remote branch state is unknown." with git's output below it, and does not say it is unknown whether the push arrived; when the output has only the general "failed to push some refs" line (or `[rejected]` only inside a `remote:` hook message), the note says, as for a network failure, that it is unknown whether the push arrived; a rejection with no branch on origin passes git's message through; a remote branch deleted after a merge is created again; a remote head equal to the local head succeeds and does nothing; a later push after develop is merged into the branch is plain when only added and refused when rewritten. A new branch still pushes, including on the second attempt of its first run. | The refusal must only fire for the cases it names. | ✅ Covered — `plainPushOnly.test.js`: "edge cases (PUSH-6)", `pushFailureReasons.test.js`: "a network failure leaves the outcome open", `plainPushOnly.test.js`: "a new branch on the second attempt of the first run". |
 | PUSH-7 | The push that keeps work after a run without a PASS follows the same rule and never changes the outcome of the run: it never throws and never forces. | Preserving work must not mask or alter the run's verdict. | ✅ Covered — `plainPushOnly.test.js`: "the preservation push after a non-PASS outcome never throws and never forces". |
-
----
-
-## 16. Who a card event names (T-0507)
-
-Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
-(create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
-sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing or blank header,
-`unknown`, several names in one header, and the board's own `system` and `importer` (any case)
-are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
-The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
-provenance notice update) stay `system`; an imported card is `importer`, which only the board
-writes, so prompts and the run log count it as the board's and say the card was imported. Old rows are not changed. T-0449 reads the editor of an
-Acceptance edit from these rows.
-
-**The name is self-reported.** Anyone who can reach the board can send any name, so it proves
-nothing, is no evidence of an approval, and is not used for any decision. The approval gate reads
-`X-Board-Actor` independently through `actorFromHeaders`. The recorded `card_events.actor` value
-is self-reported and is never used as evidence of identity or approval. A sent name that contains
-the configured operator's name (letters and digits only, any case) is stored with
-` (self-reported)` after it, once, within the 100 characters. Agents' prompts show the name as
-short plain text, labelled self-reported and not verified; the run log's `editorSource` says
-`self-reported`, `board` or `none`.
-
-Nothing else reads the recorded name; these give the same results as before and their existing
-tests pass unchanged:
-
-- approval gate: `approvalGate.test.js`, `httpApi.approval.test.js`,
-  `httpApi.namelessApproval.test.js`, `runOrchestrator.approval.test.js`
-- rescope rule: the acceptance-freeze and rescope suites (`test/runner/acceptance*.test.js`)
-- `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
-- comment authors: `httpApi.comments.test.js`
-- `uploaded_by`: `httpApi.attachments.test.js`
 
 ---
 
@@ -587,6 +554,39 @@ CI. If the combination is red, that is an ordinary FAIL and the normal retry fol
 - **CI on the final head stays the last word.** The orchestrator runs no tests itself.
 
 Covered by `tools/board/test/runner/mergeBeforeReview.test.js`.
+
+---
+
+## 16. Who a card event names (T-0507)
+
+Every card change writes a `card_events` row with an `actor`. For a change made over HTTP
+(create, update, make ready, comment, attachment add/replace/remove, delete) the row carries the
+sender's name from `X-Board-Actor`, trimmed and cut to 100 characters. A missing or blank header,
+`unknown`, several names in one header, and the board's own `system` and `importer` (any case)
+are recorded as `unknown`, never as the configured operator. The UI is recorded as `board-ui`.
+The board's own changes (orchestrator, reaper, merge reconciler, cards the board creates, the
+provenance notice update) stay `system`; an imported card is `importer`, which only the board
+writes, so prompts and the run log count it as the board's and say the card was imported. Old rows are not changed. T-0449 reads the editor of an
+Acceptance edit from these rows.
+
+**The name is self-reported.** Anyone who can reach the board can send any name, so it proves
+nothing, is no evidence of an approval, and is not used for any decision. The approval gate reads
+`X-Board-Actor` independently through `actorFromHeaders`. The recorded `card_events.actor` value
+is self-reported and is never used as evidence of identity or approval. A sent name that contains
+the configured operator's name (letters and digits only, any case) is stored with
+` (self-reported)` after it, once, within the 100 characters. Agents' prompts show the name as
+short plain text, labelled self-reported and not verified; the run log's `editorSource` says
+`self-reported`, `board` or `none`.
+
+Nothing else reads the recorded name; these give the same results as before and their existing
+tests pass unchanged:
+
+- approval gate: `approvalGate.test.js`, `httpApi.approval.test.js`,
+  `httpApi.namelessApproval.test.js`, `runOrchestrator.approval.test.js`
+- rescope rule: the acceptance-freeze and rescope suites (`test/runner/acceptance*.test.js`)
+- `approved_by`: `httpApi.approval.test.js` (and the operator-name case in `cardEventActor.test.js`)
+- comment authors: `httpApi.comments.test.js`
+- `uploaded_by`: `httpApi.attachments.test.js`
 
 ---
 

@@ -183,10 +183,54 @@ describe("a network failure leaves the outcome open", () => {
 
     const err = await push({ worktreeDir, branch: BRANCH }).catch((e) => e);
     expect(err.message).toContain(REASON);
+    expect(err.message).toMatch(
+      /^Git refused the push\. The follow-up fetch could not reach origin, so the current remote branch state is unknown\./
+    );
+    expect(err.message).not.toMatch(/unknown whether the push (arrived|reached)/i);
     expect(err.message).not.toMatch(/nothing was pushed|origin is unchanged/i);
     expect(err.message).not.toMatch(/origin\/\S+ is at/i);
     expect(err.message).not.toMatch(/rewritten/i);
     expect(err.message).not.toMatch(/origin has commits the run does not have/i);
+    await expectUntouched(localSha);
+  });
+
+  // git shim whose `push` fails with `pushStderr` and whose `fetch` cannot reach origin.
+  async function shimPushAndFetch(pushStderr) {
+    const binDir = path.join(tmpDir, "shim2");
+    await fs.mkdir(binDir);
+    const realGit = (await execFileAsync("which", ["git"])).stdout.trim();
+    const errFile = path.join(binDir, "push-stderr.txt");
+    await fs.writeFile(errFile, pushStderr, "utf8");
+    await fs.writeFile(
+      path.join(binDir, "git"),
+      `#!/bin/sh\nif [ "$1" = push ]; then cat "${errFile}" >&2; exit 1; fi\nif [ "$1" = fetch ]; then echo "fatal: unable to access 'origin': Could not resolve host" >&2; exit 128; fi\nexec "${realGit}" "$@"\n`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = `${binDir}${path.delimiter}${savedPath}`;
+  }
+
+  it("only the general 'failed to push some refs' line and an unreachable origin: it is unknown whether the push arrived", async () => {
+    await commitFile(worktreeDir, "a.txt", "1\n", "feat: one");
+    const localSha = await sha("HEAD", worktreeDir);
+    await shimPushAndFetch("error: failed to push some refs to 'origin'\n");
+
+    const err = await push({ worktreeDir, branch: BRANCH }).catch((e) => e);
+    expect(err.message).toMatch(/unknown whether the push (arrived|reached)/i);
+    expect(err.message).not.toMatch(/Git refused the push/);
+    expect(err.message).not.toMatch(/origin\/\S+ is at/i);
+    await expectUntouched(localSha);
+  });
+
+  it("'[rejected]' only in a server hook message (remote: line) is not a clear rejection", async () => {
+    await commitFile(worktreeDir, "a.txt", "1\n", "feat: one");
+    const localSha = await sha("HEAD", worktreeDir);
+    await shimPushAndFetch(
+      "remote: hook says [rejected] by policy\nerror: failed to push some refs to 'origin'\n"
+    );
+
+    const err = await push({ worktreeDir, branch: BRANCH }).catch((e) => e);
+    expect(err.message).toMatch(/unknown whether the push (arrived|reached)/i);
+    expect(err.message).not.toMatch(/Git refused the push/);
     await expectUntouched(localSha);
   });
 });
