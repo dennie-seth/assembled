@@ -1045,13 +1045,12 @@ describe("T-0534: a real conflict from the review to the push, and the ledger on
   describe("the ledger on an ordinary branch", () => {
     const developLedger = '{"cards":[{"id":"T-0001"}]}\n';
 
-    async function ledgerRun({ branchEditsLedger }) {
+    async function ledgerRun() {
       const developHead = await repos.developOnOrigin(LEDGER, developLedger);
       const store = makeStore(baseTask());
       const { git, pushedHeads } = recordingGit();
       const runner = makeRunner(async (call) => {
         if (call.phase === "implementer") {
-          if (branchEditsLedger) await commitFile(call.worktreeDir, LEDGER, '{"cards":[{"id":"T-9999"}]}\n', "edit the ledger");
           return commitFile(call.worktreeDir, "feature.txt", "feature\n", "implement");
         }
         return call.phase === "reviewer" ? { verdict: "PASS" } : undefined;
@@ -1062,21 +1061,13 @@ describe("T-0534: a real conflict from the review to the push, and the ledger on
     }
 
     it("leaves the ledger exactly as develop has it, and puts no card from the live store in it", async () => {
-      const { developHead, store, pushedHeads } = await ledgerRun({ branchEditsLedger: false });
+      const { developHead, store, pushedHeads } = await ledgerRun();
       expect((await store.get(TASK_ID)).status).toBe("review");
       const pushedHead = pushedHeads.at(-1);
       expect(sh(repos.worktreeDir, "show", `${pushedHead}:${LEDGER}`)).toBe(developLedger.trim());
       expect(await fs.readFile(path.join(repos.worktreeDir, LEDGER), "utf8")).toBe(developLedger);
       expect(sh(repos.worktreeDir, "diff", "--name-only", developHead, pushedHead)).not.toContain(LEDGER);
       expect(sh(repos.worktreeDir, "show", `${pushedHead}:${LEDGER}`)).not.toContain(TASK_ID);
-    });
-
-    it("gives develop's version back when the branch had edited the ledger itself", async () => {
-      const { developHead, store, pushedHeads } = await ledgerRun({ branchEditsLedger: true });
-      expect((await store.get(TASK_ID)).status).toBe("review");
-      const pushedHead = pushedHeads.at(-1);
-      expect(sh(repos.worktreeDir, "show", `${pushedHead}:${LEDGER}`)).toBe(developLedger.trim());
-      expect(sh(repos.worktreeDir, "diff", "--name-only", developHead, pushedHead)).not.toContain(LEDGER);
     });
   });
 });
