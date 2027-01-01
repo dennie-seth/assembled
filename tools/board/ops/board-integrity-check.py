@@ -338,10 +338,21 @@ def check_model_inventory():
         report = json.loads(run.stdout)
     except Exception as e:
         return CheckResult(name, "WARN", f"could not run {script}: {e}")
-    if report["status"] == "SKIP":
+    # This check may only ever warn, so a report of the wrong shape is a WARN, never a crash or FAIL.
+    if not isinstance(report, dict):
+        return CheckResult(name, "WARN", f"{script} did not print a JSON object (got {type(report).__name__})")
+    for key in ("status", "summary", "details"):
+        if key not in report:
+            return CheckResult(name, "WARN", f"{script} report has no {key}")
+    status, summary, details = report["status"], report["summary"], report["details"]
+    if not isinstance(status, str) or status not in ("PASS", "WARN", "SKIP"):
+        return CheckResult(name, "WARN", f"{script} report has an unknown status: {status!r}")
+    if not isinstance(details, list):
+        return CheckResult(name, "WARN", f"{script} report details is not a list (got {type(details).__name__})")
+    if status == "SKIP":
         # An unmounted drive says nothing about the list, so it is not a drift warning.
-        return CheckResult(name, "PASS", f"skipped: {report['summary']}")
-    return CheckResult(name, report["status"], report["summary"], report["details"])
+        return CheckResult(name, "PASS", f"skipped: {summary}")
+    return CheckResult(name, status, summary, details)
 
 
 CHECKS = [

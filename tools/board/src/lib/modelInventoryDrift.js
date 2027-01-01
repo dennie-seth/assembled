@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { preflightChecksModelFile } from "../runner/capabilityPreflight.js";
+import { modelNamesPreflightFinds } from "../runner/capabilityPreflight.js";
+import { INSTALLED_MODELS } from "../runner/capabilityInventory.js";
 
 /**
  * Compares capabilityInventory.js's INSTALLED_MODELS with the ComfyUI model folders (T-0413).
@@ -93,20 +94,29 @@ export function compareInventory(listed, files, unreadable = []) {
 }
 
 /** Human-readable lines for a comparison; claims about the preflight only for types it checks. */
-export function describeDrift({ unlisted, stale, misplaced, caseOnly, unreadable }) {
-  const refusal = (file) =>
-    preflightChecksModelFile(base(file))
-      ? "cards naming it are refused"
-      : "the preflight does not check this file type";
+export function describeDrift({ unlisted, stale, misplaced, caseOnly, unreadable }, installedModels = INSTALLED_MODELS) {
+  const isListed = (name) => installedModels.includes(name);
+  // What the preflight's own search reads out of a file name, and what it does with each name.
+  const refusal = (file) => {
+    const found = modelNamesPreflightFinds(base(file));
+    if (found.length === 0) return "the preflight does not check this file type";
+    if (found.length === 1 && found[0] === base(file)) return "cards naming it are refused";
+    return `the preflight reads ${found
+      .map((name) => `${name} (${isListed(name) ? "listed" : "not listed, so cards naming it are refused"})`)
+      .join(" and ")}`;
+  };
   return [
     ...unlisted.map((file) => `on disk but not listed, ${refusal(file)}: ${file}`),
-    ...caseOnly.map(
-      ({ listed, installed }) =>
-        `listed as ${listed} but installed as ${installed}; ` +
-        (preflightChecksModelFile(base(installed))
-          ? `the preflight refuses ${base(installed)} (names are compared exactly)`
-          : "the preflight does not check this file type")
-    ),
+    ...caseOnly.map(({ listed, installed }) => {
+      const found = modelNamesPreflightFinds(base(installed));
+      const verdict =
+        found.length === 0
+          ? "the preflight does not check this file type"
+          : found.length === 1 && found[0] === base(installed)
+            ? `the preflight refuses ${base(installed)} (names are compared exactly)`
+            : refusal(installed);
+      return `listed as ${listed} but installed as ${installed}; ${verdict}`;
+    }),
     ...stale.map((name) => `listed but not on disk, so cards naming it fail later: ${name}`),
     ...misplaced.map((file) => `on disk where no known loader looks: ${file}`),
     ...unreadable.map(({ file, code }) => `${file} could not be read (${code}), so it is not called stale`)

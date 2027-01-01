@@ -7,6 +7,11 @@ const CODE_SPAN_RE = /`([^`]+)`/g;
 const MODEL_FILE_RE = /[A-Za-z0-9][\w.-]*\.(?:safetensors|ckpt|pt|onnx)\b/g;
 const URL_RE = /https?:\/\/([^\s`'")]+)/g;
 
+/** The model names the preflight's own search finds in `text`, in order (T-0536: the drift report reuses it). */
+export function modelNamesPreflightFinds(text) {
+  return [...String(text).matchAll(new RegExp(MODEL_FILE_RE.source, "g"))].map((m) => m[0]);
+}
+
 /** Whether the preflight would check a model file of this name (T-0413: the drift report reuses it). */
 export function preflightChecksModelFile(name) {
   return new RegExp(`^(?:${MODEL_FILE_RE.source})$`).test(name);
