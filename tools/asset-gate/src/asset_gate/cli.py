@@ -27,6 +27,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -146,19 +147,36 @@ def _names_shipped_tree(path: Path) -> bool:
     return any(a == "assets" and b == "final" for a, b in zip(parts, parts[1:]))
 
 
-def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
+def _opened_path(file: BinaryIO) -> Path | None:
+    """Where the opened file really is, whatever the links on its path name by now.
+    None where the system can't tell (no /proc)."""
+    try:
+        return Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+    except OSError:
+        return None
+
+
+def _read_evidence_image(args: argparse.Namespace) -> bytes:
+    """Opens and reads the image once, then decides about the file that was opened:
+    a path checked before the opening could name another file by then."""
+    with open(args.image, "rb") as file:
+        data = file.read()
+        _refuse_unsafe_evidence_input(args, _opened_path(file))
+    return data
+
+
+def _refuse_unsafe_evidence_input(args: argparse.Namespace, opened: Path | None) -> None:
     """`--evidence` is for renders kept outside the shipped tree, and the
     report must name the file it really read (T-0535, T-0539). Both are
     refusals, not check failures: nothing is reported. Shipped images are known
-    by their path alone, as given and as resolved, so no repository location is
-    needed."""
+    by their path alone, so no repository location is needed: the path as given, as
+    resolved, and the one of the file that was opened."""
     given = Path(os.path.abspath(args.image))
-    image = Path(args.image).resolve()
+    resolved = Path(args.image).resolve()
+    image = opened or resolved
     shipped_root = (Path(args.repo_root).resolve() / "assets" / "final").parts
-    if (
-        _names_shipped_tree(given)
-        or _names_shipped_tree(image)
-        or image.parts[: len(shipped_root)] == shipped_root
+    if any(_names_shipped_tree(path) for path in (given, resolved, image)) or any(
+        path.parts[: len(shipped_root)] == shipped_root for path in (resolved, image)
     ):
         raise ValueError(
             f"--evidence refuses {args.image}: it is under assets/final, "
@@ -173,10 +191,8 @@ def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
 
 def _cmd_character_gate_report(args: argparse.Namespace) -> int:
     if args.evidence:
-        _refuse_unsafe_evidence_input(args)
-    if args.evidence:
         # One reading: the checksum and the opened image come from the same bytes.
-        data = Path(args.image).read_bytes()
+        data = _read_evidence_image(args)
         sheet = Image.open(io.BytesIO(data))
     else:
         sheet = Image.open(args.image)
