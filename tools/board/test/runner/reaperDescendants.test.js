@@ -9,6 +9,7 @@ import { listScopeProcesses } from "../../src/runner/runScope.js";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+import { recordSignals } from "../helpers/recordSignals.js";
 
 /**
  * T-0525: the orphan reaper ends what is left of a run through the run's own systemd scope.
@@ -113,7 +114,6 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
       isScopeActiveFn: scope?.isScopeActive,
       listScopeProcessesFn: scope?.listScopeProcesses,
       delayFn: async () => {},
-      killPidGroupFn: vi.fn(async () => {}),
       ...extra
     });
     return reaper;
@@ -199,13 +199,13 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
     const activeCardIds = new Set();
     const scope = fakeScope({ [UNIT_A]: { members: [7777] } });
     await record({ pid: 4242 });
-    const killPidGroupFn = vi.fn(async () => {});
-    const reaper = makeReaper({ store, scope, activeCardIds, alive: (pid) => pid === 4242, extra: { killPidGroupFn } });
+    const signals = recordSignals();
+    const reaper = makeReaper({ store, scope, activeCardIds, alive: (pid) => pid === 4242 });
 
     await reaper.sweepOnce();
 
     expect(activeCardIds.has("T-0001")).toBe(false);
-    expect(killPidGroupFn).not.toHaveBeenCalled();
+    expect(signals.sent).toEqual([]);
     for (const c of scope.calls) expect(c.unit).toBe(UNIT_A);
     expect(store._byId.get("T-0001").status).toBe("blocked");
   });
@@ -285,34 +285,36 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
     expect((await readRunState({ runsDir, taskId: "T-0001" })).scope).toEqual({ unit: UNIT_B });
   });
 
-  it("the orchestrator taking the card over during the stop: the status is not written", async () => {
+  it("during the stop the card counts as active, which is what keeps the orchestrator from starting a run on it", async () => {
     const store = makeStore([makeTask()]);
     const scope = fakeScope({ [UNIT_A]: { members: [5001] } });
     await record();
     const activeCardIds = new Set();
+    let activeDuringStop = null;
     const reaper = makeReaper({ store, scope, activeCardIds });
     scope.stopRunScope.mockImplementationOnce(async (r) => {
       scope.calls.push({ unit: r.unit, signal: "SIGTERM" });
       scope.world.get(r.unit).gone = true;
-      activeCardIds.add("T-0001");
+      activeDuringStop = activeCardIds.has("T-0001");
       return { state: "sent" };
     });
 
-    expect(await reaper.sweepOnce()).toEqual([]);
-    expect(store._byId.get("T-0001").status).toBe("in-progress");
+    expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
+    expect(activeDuringStop).toBe(true);
+    expect(activeCardIds.has("T-0001")).toBe(false);
   });
 
   it("a run without a scope: nothing is signalled, the card is blocked with a note naming the pid", async () => {
     const store = makeStore([makeTask()]);
     const scope = fakeScope({});
     await record({ scope: null });
-    const killPidGroupFn = vi.fn(async () => {});
-    const reaper = makeReaper({ store, scope, alive: (pid) => pid === 4242, extra: { killPidGroupFn } });
+    const signals = recordSignals();
+    const reaper = makeReaper({ store, scope, alive: (pid) => pid === 4242 });
 
     await reaper.sweepOnce();
 
     const task = store._byId.get("T-0001");
-    expect(killPidGroupFn).not.toHaveBeenCalled();
+    expect(signals.sent).toEqual([]);
     expect(scope.stopRunScope).not.toHaveBeenCalled();
     expect(task.status).toBe("blocked");
     expect(task.body).toContain("4242");
@@ -325,12 +327,12 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
     expect((await readRunState({ runsDir, taskId: "T-0001" })).pid).toBe(4242);
     const store = makeStore([makeTask()]);
     const scope = fakeScope({});
-    const killPidGroupFn = vi.fn(async () => {});
-    const reaper = makeReaper({ store, scope, alive: (pid) => pid === 4242, extra: { killPidGroupFn } });
+    const signals = recordSignals();
+    const reaper = makeReaper({ store, scope, alive: (pid) => pid === 4242 });
 
     await reaper.sweepOnce();
 
-    expect(killPidGroupFn).not.toHaveBeenCalled();
+    expect(signals.sent).toEqual([]);
     expect(scope.stopRunScope).not.toHaveBeenCalled();
   });
 
@@ -406,8 +408,8 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
     const store = makeStore([makeTask()]);
     const scope = fakeScope({ [UNIT_A]: { members: [5001], readable: false, listable: false } });
     const look = scope.isScopeActive.getMockImplementation();
-    scope.isScopeActive.mockImplementation(async (r) => {
-      clock += 3000;
+    scope.isScopeActive.mockImplementation(async (r, { timeoutMs = 3000 } = {}) => {
+      clock += timeoutMs;
       return look(r);
     });
     await record();
@@ -416,7 +418,7 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
 
     expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
 
-    expect(clock - before).toBeLessThan(40_000); // twice 10 s, each at most one call over
+    expect(clock - before).toBeLessThanOrEqual(3000 + 20_000); // one look before, then twice 10 s
   });
 
   it("a card edited while its scope is being stopped keeps the edit, and one that was moved is not touched", async () => {

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createOrphanReaper } from "../../src/runner/orphanReaper.js";
+import { recordSignals } from "../helpers/recordSignals.js";
 
 /**
  * Fix-plan items #1 and #2 from docs/reviews/2026-09-03-run-lifecycle-state-management.md.
@@ -51,7 +52,6 @@ function makeReaper({ store, hub, logger, activeCardIds, verdict = "dead", runsD
     isPidAliveFn: () => verdict === "alive" || verdict === "wedged",
     readRunStateFn: async () => ({ pid: 4242, runLogPath: "/runs/T-0001-x.jsonl", updatedAt: new Date().toISOString() }),
     statFn: async () => ({ mtimeMs: Date.now() }),
-    killPidGroupFn: vi.fn(async () => {}),
     ...extra
   });
 }
@@ -109,7 +109,7 @@ describe("#1 the reaper must not write status for a card the orchestrator is tra
 
   it("still kills a wedged tracked run's process but never writes its status", async () => {
     const store = makeStore([makeTask({ status: "in-progress" })]);
-    const killPidGroupFn = vi.fn(async () => {});
+    const signals = recordSignals();
     const activeCardIds = new Set(["T-0001"]);
     const reaper = makeReaper({
       store,
@@ -117,12 +117,12 @@ describe("#1 the reaper must not write status for a card the orchestrator is tra
       logger: makeLogger(),
       activeCardIds,
       verdict: "wedged",
-      extra: { killPidGroupFn }
+      extra: { stopRunScopeFn: signals.stopRunScopeFn }
     });
 
     await reaper.sweepOnce();
 
-    expect(killPidGroupFn).not.toHaveBeenCalled(); // T-0525: no scope recorded, so no signal
+    expect(signals.sent).toEqual([]); // T-0525: no scope recorded, so no signal
     expect(store._byId.get("T-0001").status).toBe("in-progress");
     expect(activeCardIds.has("T-0001")).toBe(true);
   });
