@@ -106,6 +106,11 @@ export function createRunAwareTaskStore({ store, isRunLive, guardedStatuses = GU
       return store.addComment(id, comments, options, ...args);
     }
 
+    async applyBatch(batch, ...args) {
+      for (const { id, patch } of batch.updates ?? []) assertAllowed(id, patch?.status);
+      return store.applyBatch(batch, ...args);
+    }
+
     async move(id, status, ...args) {
       assertAllowed(id, status);
       return store.move(id, status, ...args);

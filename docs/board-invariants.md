@@ -510,7 +510,10 @@ Every PATCH that moves a card to `done` or `retired`, or that names `requires_ap
 `approved_by` and `approved_at` it read when it decided whether the move was allowed. If one differs
 (a gate added meanwhile, a second drag that approved first) the request gets 409 and changes nothing.
 Nobody can put a gate on a card and leave it `done` or `retired`: not in one PATCH, not on a card that
-is already finished, not with a new card (409), and not in a planner run. A request that repeats the
+is already finished, not with a new card (409), and not in a planner run. The new cards and changes of
+a planner run are saved together or not at all (`store.applyBatch`): if the gate is refused because the
+card has ended meanwhile, nothing of the run is saved or sent to the page, and the planner's card is
+blocked with a note that names the card and what changed. A request that repeats the
 flag of a gated card adds nothing and follows AP-3 and AP-5. An otherwise valid PATCH about the
 gate or the end of a card gets 404 if there was no card when it was read. The approval-ledger watch
 leaves an alert with an open gate to a person. `requires_approval` must be `true` or `false` in a

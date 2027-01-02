@@ -4,6 +4,7 @@ import {
   DependencyNotSatisfiedError,
   findMismatchedExpectedFields,
   findUnsatisfiedDependencies,
+  assertBatchIds,
   scalarPatch
 } from "../taskStore.js";
 import { validateTask } from "../taskParser.js";
@@ -92,19 +93,21 @@ export class DbTaskStore extends TaskStore {
   }
 
   async create(task, { actor = DEFAULT_ACTOR } = {}) {
+    this._createTransaction(task, actor)();
+    return this.get(task.id);
+  }
+
+  _createTransaction(task, actor) {
     validateTask(task);
     const db = this.db;
 
-    const run = db.transaction(() => {
+    return db.transaction(() => {
       const exists = db.prepare("SELECT 1 FROM tasks WHERE id = ?").get(task.id);
       if (exists) {
         throw new Error(`Task ${task.id} already exists`);
       }
       this._insertTaskRowsSync(task, actor);
     });
-
-    run();
-    return this.get(task.id);
   }
 
   /**
@@ -158,14 +161,19 @@ export class DbTaskStore extends TaskStore {
     this._recordEvent(task.id, "create", Object.keys(task).filter((k) => k !== "id"), actor, task.body);
   }
 
-  async update(id, updates, { actor = DEFAULT_ACTOR, expected, requireDependenciesSatisfied } = {}) {
+  async update(id, updates, options = {}) {
+    this._updateTransaction(id, updates, options)();
+    return this.get(id);
+  }
+
+  _updateTransaction(id, updates, { actor = DEFAULT_ACTOR, expected, requireDependenciesSatisfied } = {}) {
     if (updates.id !== undefined && updates.id !== id) {
       throw new Error("Cannot change a task's id via update");
     }
     const db = this.db;
     const changedFields = Object.keys(updates).filter((k) => k !== "id");
 
-    const run = db.transaction(() => {
+    return db.transaction(() => {
       // T-0564: the card is read AND merged with `updates` in here, never before the transaction.
       // better-sqlite3 transactions run to completion without yielding to the event loop, so nothing
       // else sharing THIS `this.db` connection can write the row between this read and the UPDATE
@@ -223,9 +231,15 @@ export class DbTaskStore extends TaskStore {
         this._recordEvent(id, "update", changedFields, actor, merged.body);
       }
     });
+  }
 
-    run();
-    return this.get(id);
+  /** See TaskStore.applyBatch. One transaction around the ones of create and update: if one throws, all are undone. */
+  async applyBatch({ creates = [], updates = [] }, { actor = DEFAULT_ACTOR } = {}) {
+    assertBatchIds(creates, updates);
+    this.db.transaction(() => {
+      for (const task of creates) this._createTransaction(task, actor)();
+      for (const { id, patch, expected } of updates) this._updateTransaction(id, patch, { actor, expected })();
+    })();
   }
 
   /** See TaskStore.addComment. One transaction: read, check, merge, write the scalars, add the comment rows. */

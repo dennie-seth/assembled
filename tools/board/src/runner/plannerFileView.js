@@ -245,17 +245,12 @@ export async function diffPlannerFileView({ tasksDir, before }) {
   return { ok: true, creates, updates };
 }
 
-/** Applies an `{ ok: true, creates, updates }` plan from diffPlannerFileView to `store`. Returns `{ createdIds, updatedIds }`. */
+/**
+ * Saves an `{ ok: true, creates, updates }` plan from diffPlannerFileView to `store`, all of it or nothing (T-0564): if one
+ * change is refused, this throws and no card is new or changed. Returns `{ createdIds, updatedIds }`.
+ */
 export async function applyPlannerFileViewDiff({ store, plan }) {
-  const createdIds = [];
-  const updatedIds = [];
-  for (const task of plan.creates) {
-    await store.create(task);
-    createdIds.push(task.id);
-  }
-  for (const { id, patch, expected } of plan.updates) {
-    await store.update(id, patch, { expected });
-    updatedIds.push(id);
-  }
-  return { createdIds, updatedIds };
+  const { creates, updates } = plan;
+  await store.applyBatch({ creates, updates });
+  return { createdIds: creates.map(({ id }) => id), updatedIds: updates.map(({ id }) => id) };
 }
