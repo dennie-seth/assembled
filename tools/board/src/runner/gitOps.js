@@ -357,6 +357,65 @@ export async function diffNamesBetween({ worktreeDir, from, to }) {
     .filter(Boolean);
 }
 
+const inClaudeDir = (file) => file.split("/").includes(".claude");
+
+/** An untracked or ignored file that came with an installed package, such as `node_modules/x/.claude/y`. */
+const fromPackage = (code, file) => {
+  const parts = file.split("/");
+  const at = parts.indexOf("node_modules");
+  return (code === "??" || code === "!!") && at !== -1 && at < parts.indexOf(".claude");
+};
+
+/**
+ * Every path named `.claude` or under a folder of that name that differs from baseBranch in the
+ * branch's commits or on disk. Unlike `diffNames` it also sees what never reaches a diff or is
+ * listed there under another name: both sides of a rename, names git would quote, untracked and
+ * ignored files, and tracked files whose content on disk git does not look at or sees through a
+ * filter. Rejects when the worktree is not on `branch`: that branch is what a push publishes.
+ * During a merge of develop that is not committed yet, `merging` is the commit being merged: then
+ * the folder must be exactly as it is there.
+ */
+export async function claudeDirChanges({ worktreeDir, baseBranch = "develop", branch, merging }) {
+  const run = async (args) => (await git(args, worktreeDir)).stdout;
+  const list = async (args) => (await run(args)).split("\0").filter(Boolean);
+  const current = (await run(["symbolic-ref", "HEAD"])).trim();
+  if (current !== `refs/heads/${branch}`) throw new Error(`the worktree is on ${current}, not on ${branch}`);
+
+  let against = ["--cached", merging];
+  if (!merging) {
+    // Like resolveBaseRef, but only a ref that does not exist (exit code 2) leads to the local base.
+    let ref = `refs/remotes/origin/${baseBranch}`;
+    await execFileAsync("git", ["show-ref", "--exists", ref], { cwd: worktreeDir }).catch((err) => {
+      if (err.code !== 2) throw err;
+      ref = `refs/heads/${baseBranch}`;
+    });
+    against = [`${(await run(["rev-parse", "--verify", ref])).trim()}...HEAD`];
+  }
+  const specs = ["--", ":(top,glob)**/.claude", ":(top,glob)**/.claude/**"];
+  const committed = await list(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", ...against, ...specs]);
+
+  // "XY path"; without renames there is no second path. An ignored folder that is a repository of
+  // its own (a build's download) is listed as a whole, whatever the pathspec says.
+  const status = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=traditional"];
+  const onDisk = (await list(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...status, ...specs]))
+    .map((entry) => [entry.slice(0, 2), entry.slice(3)])
+    .filter(([code, file]) => inClaudeDir(file) && !fromPackage(code, file) && !(merging && code[1] === " "))
+    .map(([, file]) => file);
+
+  // "mode id stage<tab>path": each tracked file must be on disk byte for byte, not behind a link.
+  const root = await fs.realpath(worktreeDir);
+  const differing = [];
+  for (const entry of await list(["ls-files", "-s", "-z", ...specs])) {
+    const [meta, file] = [entry.slice(0, entry.indexOf("\t")), entry.slice(entry.indexOf("\t") + 1)];
+    const [mode, id] = meta.split(" ");
+    const full = path.join(root, file);
+    const real = await fs.realpath(full).catch(() => null);
+    const same = mode.startsWith("100") && real === full && (await fs.lstat(full)).isFile() && (await run(["hash-object", "--no-filters", "--", full])).trim() === id;
+    if (!same) differing.push(file);
+  }
+  return [...new Set([...committed, ...onDisk, ...differing])].sort();
+}
+
 /** File paths changed relative to baseBranch (develop; its origin ref when there is one), for reviewer path-rule resolution. */
 export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
   const base = await resolveBaseRef({ worktreeDir, baseBranch });

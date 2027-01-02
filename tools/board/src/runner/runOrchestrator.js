@@ -423,6 +423,8 @@ export class RunOrchestrator {
     this.hub = hub;
     this.runner = runner;
     this.git = git;
+    /** Branches whose current run had a finding or a failed check under `.claude/`: no push in that run. */
+    this._claudeDirRefused = new Set();
     this.github = github;
     this.autoOpenPr = autoOpenPr;
     this.autoCaptureUncommitted = autoCaptureUncommitted;
@@ -592,6 +594,14 @@ export class RunOrchestrator {
    */
   async _preserveBranch(taskId, worktreeDir, branch) {
     try {
+      if (this._claudeDirRefused?.has(branch)) return; // the card says why already
+      const problem = await this._claudeDirProblem(worktreeDir, branch);
+      if (problem) {
+        // The run ended for another reason (a crash, a timeout); the status it set stays.
+        const { body } = await this.store.get(taskId);
+        await this._updateAndBroadcast(taskId, { body: appendNote(body, "Not pushed", problem) });
+        return;
+      }
       const changedPaths = await this.git.diffNames({ worktreeDir, baseBranch: this.baseBranch });
       if (changedPaths.length === 0) {
         console.log(`assembled-board: nothing to preserve for ${taskId} -- ${branch} has no commits ahead of ${this.baseBranch}`);
@@ -632,6 +642,7 @@ export class RunOrchestrator {
     const worktreeDir = path.join(this.worktreesDir, taskId);
 
     this.activeCardIds.add(taskId);
+    this._claudeDirRefused.delete(branch); // what an earlier run was refused for is checked again
     // T-0485: a run started by the Run button is exempt from quiet hours (a person pressed it).
     this._runTriggers.set(taskId, trigger);
     if (trigger === "manual" && quietState(this.now().getTime(), this.quietHours).quiet) {
@@ -751,6 +762,7 @@ export class RunOrchestrator {
     // Unassigned cards run planner first to expand the spec, then a generic implementer.
     if (task.agent === null) {
       if (await this._stopForQuietHours(taskId, "planning", "planner", runLog)) return;
+      if (await this._stopForClaudeDir(taskId, worktreeDir, branch, "before the planner")) return;
       const plannerOk = await this._planUnassignedCard(taskId, task, worktreeDir, runLog);
       if (!plannerOk) return;
     }
@@ -1172,6 +1184,8 @@ export class RunOrchestrator {
     if (await this._stopForQuietHours(taskId, "implementer", effectiveAgent, runLog)) {
       return { stop: true };
     }
+    // The worktree can be an earlier run's, and the CLI loads the `.claude/` it finds there.
+    if (await this._stopForClaudeDir(taskId, worktreeDir, branch, "before the implementer")) return { stop: true };
 
     const implementerResult = await this._runPhase({
       taskId,
@@ -1240,6 +1254,7 @@ export class RunOrchestrator {
     if (await this._stopForQuietHours(taskId, "reviewer", "reviewer", runLog)) {
       return { stop: true };
     }
+    if (await this._stopForClaudeDir(taskId, worktreeDir, branch, "before the review")) return { stop: true };
 
     await this._updateAndBroadcast(taskId, { status: "validation" });
     const reviewerAgentDef = this.loadAgentDefFn("reviewer", { agentsDir: this.agentsDir });
@@ -1278,6 +1293,8 @@ export class RunOrchestrator {
     if (reviewerResult.cancelled) {
       return { stop: true };
     }
+    // Again, however the reviewer ended: a PASS would commit what is in the worktree now.
+    if (await this._stopForClaudeDir(taskId, worktreeDir, branch, "after the review")) return { stop: true };
     if (reviewerResult.timedOut) {
       if (reviewerResult.timeoutKind === "inactivity") {
         return {
@@ -1331,6 +1348,43 @@ export class RunOrchestrator {
     });
 
     return { stop: false, verdict: { ...verdict, phase: verdict.phase ?? "reviewer" }, events: [...implementerResult.events, ...reviewerResult.events] };
+  }
+
+  /**
+   * What is wrong under `.claude/` in the worktree, or null. A board run never changes those files
+   * (T-0411). A check that cannot be made counts as a problem.
+   */
+  async _claudeDirProblem(worktreeDir, branch, merging) {
+    if (typeof this.git.claudeDirChanges !== "function") return null; // a test's fake git
+    try {
+      const changes = await this.git.claudeDirChanges({ worktreeDir, baseBranch: this.baseBranch, branch, merging });
+      if (changes.length === 0) return null;
+      this._claudeDirRefused?.add(branch);
+      return `files under .claude/ differ from ${this.baseBranch}: ${changes.join(", ")}`;
+    } catch (err) {
+      this._claudeDirRefused?.add(branch);
+      return `.claude/ could not be checked: ${err.message}`;
+    }
+  }
+
+  /** Blocks the card and returns true when `_claudeDirProblem` finds something. */
+  async _stopForClaudeDir(taskId, worktreeDir, branch, when) {
+    const problem = await this._claudeDirProblem(worktreeDir, branch);
+    if (!problem) return false;
+    await this._blocked(
+      taskId,
+      `${when}: ${problem}. A board run must never change those files, so the run stopped here and nothing was pushed. ` +
+        `Look at them in ${worktreeDir} and restore or remove them before the card starts again.`
+    );
+    return true;
+  }
+
+  /** The only way a run's branch gets to origin: refuses after any finding under `.claude/` in the run. */
+  async _pushBranch({ worktreeDir, branch }) {
+    if (this._claudeDirRefused?.has(branch)) throw new Error("not pushed, a check of .claude/ stopped this run");
+    const problem = await this._claudeDirProblem(worktreeDir, branch);
+    if (problem) throw new Error(`not pushed, ${problem}`);
+    await this.git.push({ worktreeDir, branch });
   }
 
   /**
@@ -2414,7 +2468,7 @@ export class RunOrchestrator {
       // T-0488: always a plain push, reused branch or not. If the implementer rewrote history
       // already on origin, gitOps.push throws a PushRefusedError and the card blocks with the
       // reason -- the board never forces. (`reused` stays in the signature for callers.)
-      await this.git.push({ worktreeDir, branch });
+      await this._pushBranch({ worktreeDir, branch });
       // Tells runCard's finally that the work is already on origin, so the terminal-outcome
       // preservation push below does not repeat it.
       this._branchPushed.add(taskId);
@@ -2662,7 +2716,7 @@ export class RunOrchestrator {
         return { ok: true };
       }
       try {
-        await this.git.push({ worktreeDir, branch });
+        await this._pushBranch({ worktreeDir, branch });
       } catch (err) {
         return { ok: false, reason: `merged origin/${this.baseBranch} cleanly but push failed: ${err.message}` };
       }
@@ -2683,6 +2737,12 @@ export class RunOrchestrator {
     if (quietFit) {
       await this._abortMergeBestEffort(worktreeDir);
       return { ok: false, reason: this._quietReason("merge-conflict resolution", effectiveAgent, quietFit) };
+    }
+
+    const claudeDir = await this._claudeDirProblem(worktreeDir, branch, mergeResult.commit ?? `origin/${this.baseBranch}`);
+    if (claudeDir) {
+      await this._abortMergeBestEffort(worktreeDir);
+      return { ok: false, reason: `no agent was started for the merge conflicts: ${claudeDir}` };
     }
 
     const agentDef = this.loadAgentDefFn(effectiveAgent, { agentsDir: this.agentsDir });
@@ -2752,7 +2812,7 @@ export class RunOrchestrator {
     }
 
     try {
-      await this.git.push({ worktreeDir, branch });
+      await this._pushBranch({ worktreeDir, branch });
     } catch (err) {
       return { ok: false, reason: `merge conflicts resolved but push failed: ${err.message}` };
     }
