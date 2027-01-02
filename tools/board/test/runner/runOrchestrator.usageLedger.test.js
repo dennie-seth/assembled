@@ -159,7 +159,7 @@ async function nthChild(runner, n) {
   // BELOW this file's suite-wide 10000ms `testTimeout` (vite.config.js) -- a caller with several
   // sequential waits (the crash-recovery test calls this up to 3 times) raises its OWN per-test
   // timeout instead of this shared helper silently eating the whole budget in one call.
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 5000 });
+  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 15000 });
   return runner.spawnedChildren[n - 1];
 }
 

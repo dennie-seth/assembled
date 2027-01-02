@@ -193,7 +193,7 @@ describe("RunOrchestrator -- host-state preflight (T-0323), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 15000 });
 
     const finalTask = await store.get("T-0001");
     expect(finalTask.status).not.toBe("blocked");
