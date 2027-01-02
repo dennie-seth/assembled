@@ -94,21 +94,28 @@ describe("model inventory drift", () => {
     expect(describeDrift(drift).join("\n")).toMatch(new RegExp(`loras/b.safetensors.*${code}`));
   });
 
-  it("only claims cards are refused for file types the preflight checks", () => {
-    const lines = describeDrift({ ...NONE, unlisted: ["loras/a.safetensors", "loras/b.gguf", "loras/c.bin", "loras/d.pth"] });
+  it("qualifies prerequisite refusal and reports files with no match", () => {
+    const lines = describeDrift({
+      ...NONE,
+      unlisted: ["loras/a.safetensors", "loras/b.gguf", "loras/c.bin", "loras/d.pth"]
+    }, []);
     expect(lines).toHaveLength(4);
-    expect(lines[0]).toMatch(/cards naming it are refused/);
+    expect(lines[0]).toContain(
+      "a.safetensors (not listed, so cards that need it are refused, cards that make it are not)"
+    );
     for (const line of lines.slice(1)) {
-      expect(line).toMatch(/preflight does not check/);
-      expect(line).not.toMatch(/cards naming it are refused/);
+      expect(line).toContain("the preflight finds no model name in this file name");
+      expect(line).not.toContain("refused");
     }
   });
 
-  it("says the preflight refuses the installed spelling of a case-only difference", () => {
-    const [line] = describeDrift({ ...NONE, caseOnly: [{ listed: "player.safetensors", installed: "loras/Player.safetensors" }] });
-    expect(line).toContain("player.safetensors");
-    expect(line).toContain("Player.safetensors");
-    expect(line).toMatch(/preflight refuses/);
+  it("qualifies refusal of the installed spelling in a case-only difference", () => {
+    const listed = ["player.safetensors"];
+    const drift = compareInventory(listed, ["loras/Player.safetensors"]);
+    expect(describeDrift(drift, listed)).toEqual([
+      "listed as player.safetensors but installed as loras/Player.safetensors; " +
+        "the preflight reads Player.safetensors (not listed, so cards that need it are refused, cards that make it are not)"
+    ]);
   });
 
   it.each(["missing", "empty"])("says it cannot tell when the models folder is %s", async (state) => {
