@@ -140,49 +140,62 @@ def _cmd_character_motion_fidelity_sweep(args: argparse.Namespace) -> int:
 
 
 def _names_shipped_tree(path: Path) -> bool:
-    """True when the path has a folder `assets` directly followed by `final`,
+    """True when the file is under a folder `assets` directly followed by `final`,
     compared without regard to letter case (a drive that ignores case names
     `assets/Final` the same folder)."""
-    parts = [part.lower() for part in path.parts]
+    parts = [part.lower() for part in path.parent.parts]
     return any(a == "assets" and b == "final" for a, b in zip(parts, parts[1:]))
 
 
-def _opened_path(file: BinaryIO) -> Path | None:
-    """Where the opened file really is, whatever the links on its path name by now.
-    None where the system can't tell (no /proc)."""
+def _opened_path(args: argparse.Namespace, file: BinaryIO) -> Path:
+    """Where the opened file is now, whatever the links on its path name. Linux only."""
     try:
-        return Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
-    except OSError:
-        return None
+        path = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+        there = os.lstat(path)
+    except OSError as error:
+        raise ValueError(
+            f"--evidence refuses {args.image}: the place of the opened file can't be read"
+        ) from error
+    opened = os.fstat(file.fileno())
+    if (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino):
+        raise ValueError(
+            f"--evidence refuses {args.image}: another file is in the place of the opened one"
+        )
+    return path
 
 
 def _read_evidence_image(args: argparse.Namespace) -> bytes:
-    """Opens and reads the image once, then decides about the file that was opened:
-    a path checked before the opening could name another file by then."""
+    """Opens and reads the image once and decides about the file that was opened, by its
+    place before and after the reading.
+
+    This guards against a shipped sheet being passed off as evidence by mistake or through
+    a link that changes meanwhile. It does not guard against someone who moves files and
+    folders around on purpose while it runs."""
     with open(args.image, "rb") as file:
+        before = _opened_path(args, file)
         data = file.read()
-        _refuse_unsafe_evidence_input(args, _opened_path(file))
+        after = _opened_path(args, file)
+    _refuse_unsafe_evidence_input(args, (before, after))
     return data
 
 
-def _refuse_unsafe_evidence_input(args: argparse.Namespace, opened: Path | None) -> None:
+def _refuse_unsafe_evidence_input(args: argparse.Namespace, places: tuple[Path, ...]) -> None:
     """`--evidence` is for renders kept outside the shipped tree, and the
     report must name the file it really read (T-0535, T-0539). Both are
     refusals, not check failures: nothing is reported. Shipped images are known
     by their path alone, so no repository location is needed: the path as given, as
-    resolved, and the one of the file that was opened."""
+    resolved, and the places of the file that was opened."""
     given = Path(os.path.abspath(args.image))
     resolved = Path(args.image).resolve()
-    image = opened or resolved
     shipped_root = (Path(args.repo_root).resolve() / "assets" / "final").parts
-    if any(_names_shipped_tree(path) for path in (given, resolved, image)) or any(
-        path.parts[: len(shipped_root)] == shipped_root for path in (resolved, image)
+    if any(_names_shipped_tree(path) for path in (given, resolved, *places)) or any(
+        path.parent.parts[: len(shipped_root)] == shipped_root for path in (resolved, *places)
     ):
         raise ValueError(
             f"--evidence refuses {args.image}: it is under assets/final, "
             "and shipped sheets go through character-gate without --evidence"
         )
-    if args.sheet_name and Path(args.sheet_name).resolve() != image:
+    if args.sheet_name and any(Path(args.sheet_name).resolve() != place for place in places):
         raise ValueError(
             f"--sheet-name {args.sheet_name!r} is not the file read ({args.image}); "
             "an evidence report names the file it was made from"

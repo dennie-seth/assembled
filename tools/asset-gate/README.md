@@ -72,8 +72,13 @@ and mode `RGBA` are accepted, and `--sheet-name` may only name the file read.
 An image is refused when its path has a folder `assets` directly followed by
 `final` in any letter case (wherever it is, whatever `--repo-root` is), or when it
 lies under `--repo-root`'s `assets/final`. That goes for the path as given, for the
-resolved one and, on Linux, for the place of the file that was really opened. The
-file is read once: the checksum and the opened image come from the same bytes. The report carries
+resolved one and for the place of the file that was really opened, looked up before
+and after the reading. If that place can't be read (it needs Linux's `/proc`), or
+another file is there by then, the image is refused. This guards against a shipped
+sheet being passed off as evidence by mistake or through a link that changes
+meanwhile, not against someone who moves files and folders around on purpose while
+it runs. The file is read once: the checksum and the opened image come from the
+same bytes. The report carries
 `evidence_only: true`: it is evidence for a review only and never shows that a
 sheet can ship; palette, index and transparency rules are not evaluated.
 
