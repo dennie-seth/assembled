@@ -62,8 +62,14 @@ def _argv(work: Path, image: Path, *, repo_root: Path | None = None):
 
 
 def _watch_image(monkeypatch, image: Path, *, before_open=None, after_open=None, after_read=None):
-    """Lists every opening and every read of `image`, by whatever name it is opened, and
-    calls the given functions around them. `open()`, `Path` and Pillow all go through here."""
+    """Lists the openings and the reads of `image`, and calls the given functions around
+    them.
+
+    Covered: a path whose last part is the image's name, opened with `open()`, `io.open()`,
+    `Path.open()`, `Path.read_bytes()` or Pillow's `Image.open()`, and read with `.read()`.
+    Not covered: the same file under another name (a link), `os.open()`, and other ways of
+    reading such as `readinto()`, `readline()` or `mmap`. The code under test uses none of
+    these."""
     log = []
     real_open = io.open
 
@@ -214,12 +220,10 @@ def test_sheet_name_must_name_the_file_that_was_opened(tmp_path, monkeypatch):
     assert not out.exists()
 
 
-def test_without_proc_the_path_checks_still_work(tmp_path, monkeypatch):
+def test_without_proc_every_image_is_refused(tmp_path, monkeypatch):
     work = tmp_path / "work"
     work.mkdir()
-    shipped = _render(tmp_path / "elsewhere" / "assets" / "final")
     harmless = _render(tmp_path / "outside")
-    os.symlink(shipped, work / "link.png")
     real_readlink = os.readlink
 
     def readlink(path, *args, **kwargs):
@@ -227,14 +231,72 @@ def test_without_proc_the_path_checks_still_work(tmp_path, monkeypatch):
             raise FileNotFoundError(path)
         return real_readlink(path, *args, **kwargs)
 
+    argv, out = _argv(work, harmless)
     monkeypatch.setattr(os, "readlink", readlink)
-    argv, out = _argv(work, shipped)
-    argv[1] = str(work / "link.png")
-    with pytest.raises(ValueError, match="assets/final"):
+    with pytest.raises(ValueError, match="the place of the opened file can't be read"):
         main(argv)
     assert not out.exists()
-    argv, _ = _argv(work, harmless)
-    assert main([*argv, "--sheet-name", str(harmless)]) == 0
+
+
+@pytest.mark.parametrize("moved", ["out of it", "into it"])
+def test_file_in_assets_final_before_or_after_the_reading_is_refused(tmp_path, monkeypatch, moved):
+    work = tmp_path / "work"
+    work.mkdir()
+    final, outside = tmp_path / "elsewhere" / "assets" / "final", tmp_path / "outside"
+    start, end = (final, outside) if moved == "out of it" else (outside, final)
+    image = _render(start)
+    end.mkdir(parents=True)
+    link = work / image.name
+    os.symlink(image, link)
+    argv, out = _argv(work, image)
+    argv[1] = str(link)
+
+    def move():
+        os.rename(image, end / image.name)
+        link.unlink()
+        os.symlink(outside / image.name, link)
+
+    log = _watch_image(monkeypatch, image, after_read=move)
+    with pytest.raises(ValueError, match="assets/final"):
+        main(argv)
+    assert log == ["open", "read"]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_another_file_in_the_place_of_the_opened_one_is_refused(tmp_path, monkeypatch, when):
+    work = tmp_path / "work"
+    work.mkdir()
+    image = _render(work / "ev")
+    other = _render(tmp_path / "other")
+    argv, out = _argv(work, image)
+    real_readlink = os.readlink
+    place = str(image)
+
+    def swap():
+        os.replace(other, image)
+
+    def readlink(path, *args, **kwargs):  # the place as it was read just before the swap
+        return place if str(path).startswith("/proc/") else real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    hook = "after_open" if when == "before" else "after_read"
+    log = _watch_image(monkeypatch, image, **{hook: swap})
+    with pytest.raises(ValueError, match="another file is in the place"):
+        main(argv)
+    assert log == (["open"] if when == "before" else ["open", "read"])
+    assert not out.exists()
+
+
+def test_deleted_file_is_refused(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    image = _render(work / "ev")
+    argv, out = _argv(work, image)
+    _watch_image(monkeypatch, image, after_read=image.unlink)
+    with pytest.raises(ValueError, match="--evidence refuses"):
+        main(argv)
+    assert not out.exists()
 
 
 def test_repo_root_assets_final_is_still_refused(tmp_path):
@@ -257,6 +319,15 @@ def test_lookalike_paths_are_accepted(tmp_path, folder):
     work.mkdir()
     image = _render(tmp_path.joinpath("elsewhere", *folder))
     argv, _ = _argv(work, image)
+    assert main(argv) == 0
+
+
+def test_image_file_named_final_in_a_folder_assets_is_accepted(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    image = _render(tmp_path / "elsewhere" / "assets")
+    image = image.rename(image.parent / "final")
+    argv, _ = _argv(work, image, repo_root=tmp_path / "elsewhere")
     assert main(argv) == 0
 
 
