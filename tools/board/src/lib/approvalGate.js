@@ -139,6 +139,26 @@ export function needsApproval(task) {
   return requiresApproval(task) && !isApproved(task);
 }
 
+/**
+ * True if `patch` would put an approval gate on a card that had none and leave that card `done` or
+ * `retired` (T-0564). Both satisfy dependents, so the gate would guard nothing and no approval would
+ * be recorded. `task` is null for a new card. Repeating the flag of a gated card adds nothing.
+ */
+export function addsGateToEndedCard(task, patch) {
+  const status = patch.status ?? task?.status;
+  return !requiresApproval(task) && requiresApproval(patch) && (status === "done" || status === "retired");
+}
+
+/** The fields an approval decision is made on, as conditions for the write that follows (T-0564). */
+export function approvalConditions(task) {
+  return {
+    status: task.status,
+    [REQUIRES_APPROVAL_FIELD]: task[REQUIRES_APPROVAL_FIELD],
+    approved_by: task.approved_by,
+    approved_at: task.approved_at
+  };
+}
+
 /** Normalizes an actor/author string for comparison against `AGENT_ACTOR_IDENTITIES`. */
 function normalizeActor(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";

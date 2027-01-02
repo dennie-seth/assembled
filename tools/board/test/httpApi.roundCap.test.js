@@ -478,7 +478,7 @@ describe("round cap: a recorded answer from Codex", () => {
     const before = await store.get(task.id);
     await store.update(task.id, { round: ROUND_CAP + 1 });
     const get = vi.spyOn(store, "get").mockResolvedValue(before);
-    vi.spyOn(store, "update").mockRejectedValue(new StaleWriteError(task.id, {}, {}));
+    vi.spyOn(store, "addComment").mockRejectedValue(new StaleWriteError(task.id, {}, {}));
     const res = await comment(task.id, { author: "DennieSeth", text: "Just a note." });
     expect(res.status).toBe(409);
     expect(get).toHaveBeenCalledTimes(3);

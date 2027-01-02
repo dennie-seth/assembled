@@ -7,7 +7,9 @@ import {
   DependencyNotSatisfiedError,
   DependencyLockSetUnstableError,
   findMismatchedExpectedFields,
-  findUnsatisfiedDependencies
+  findUnsatisfiedDependencies,
+  assertBatch,
+  scalarPatch
 } from "./taskStore.js";
 import { parseTask, serializeTask } from "./taskParser.js";
 import { atomicWriteFile } from "./atomicWrite.js";
@@ -237,6 +239,79 @@ export class FsTaskStore extends TaskStore {
       }
       return outcome.merged;
     }
+  }
+
+  /** See TaskStore.addComment. Reads and merges under the card's own lock, so it is atomic against every other write of the card. */
+  async addComment(id, comments, { expected, patch = {} } = {}) {
+    const added = Array.isArray(comments) ? comments : [comments];
+    return this._withLock(id, async () => {
+      const existing = await this.get(id);
+      if (!existing) {
+        throw new Error(`Task ${id} not found`);
+      }
+      assertExpectedMatches(id, expected, existing);
+      const scalars = scalarPatch(patch);
+      const merged = { ...existing, ...scalars, id, comments: [...(existing.comments ?? []), ...added] };
+      await atomicWriteFile(taskPath(this.dir, id), serializeTask(merged));
+      return merged;
+    });
+  }
+
+  /**
+   * See TaskStore.applyBatch. All cards are locked together and checked before the first file is written.
+   * If a write fails, the cards are as before. A crash of the process between two cards is not covered.
+   */
+  async applyBatch({ creates = [], updates = [] }, options) {
+    assertBatch(creates, updates, options);
+    const ids = [...creates, ...updates].map(({ id }) => id);
+    await this._withLocks(ids, async () => {
+      const writes = [];
+      for (const task of creates) {
+        if (await this.get(task.id)) throw new Error(`Task ${task.id} already exists`);
+        writes.push({ id: task.id, before: null, after: serializeTask(task) });
+      }
+      for (const { id, patch, expected } of updates) {
+        const existing = await this.get(id);
+        if (!existing) throw new Error(`Task ${id} not found`);
+        if (patch.id !== undefined && patch.id !== id) throw new Error("Cannot change a task's id via update");
+        assertExpectedMatches(id, expected, existing);
+        const before = await fs.readFile(taskPath(this.dir, id), "utf8");
+        writes.push({ id, before, after: serializeTask({ ...existing, ...patch, id }) });
+      }
+
+      // Every new file and every copy to go back to is on the disk before the first card changes, so a
+      // full disk is noticed here, and putting a card back needs no more than a rename.
+      await fs.mkdir(this.dir, { recursive: true });
+      const staging = await fs.mkdtemp(path.join(this.dir, ".batch-"));
+      let keepStaging = false;
+      try {
+        for (const write of writes) {
+          write.next = path.join(staging, `${write.id}.next`);
+          await fs.writeFile(write.next, write.after, "utf8");
+          if (write.before === null) continue;
+          write.backup = path.join(staging, `${write.id}.before`);
+          await fs.writeFile(write.backup, write.before, "utf8");
+        }
+        const written = [];
+        try {
+          for (const write of writes) {
+            await fs.rename(write.next, taskPath(this.dir, write.id));
+            written.push(write);
+          }
+        } catch (err) {
+          const left = [];
+          for (const { id, backup } of written.reverse()) {
+            const file = taskPath(this.dir, id);
+            await (backup ? fs.rename(backup, file) : fs.rm(file)).catch(() => left.push(id));
+          }
+          if (left.length === 0) throw err;
+          keepStaging = true;
+          throw new Error(`${err.message}; could not be put back: ${left.join(", ")}; the files are in ${staging}`, { cause: err });
+        }
+      } finally {
+        if (!keepStaging) await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+      }
+    });
   }
 
   async move(id, status) {

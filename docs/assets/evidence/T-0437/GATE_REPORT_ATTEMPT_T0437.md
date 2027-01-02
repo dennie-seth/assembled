@@ -101,6 +101,8 @@ Arm-C benchmark's upper bound (0.112) -- hence `beats_arm_c_benchmark: true`.
 
 ## What is NOT satisfied by this round
 
+**Superseded by the report round below (2026-12-30): the gate report now exists and exits 0. The text in this section is the state of the earlier round.**
+
 - No `docs/assets/evidence/T-0437/idle_canonical_rig.gate_report.json` exists, and no
   `character-gate-report` invocation against this exact sheet exits 0 -- the acceptance
   criteria asking for a committed, exit-0 report are **not met**, for the structural reason
@@ -127,3 +129,10 @@ python -m asset_gate.cli character-gate-report docs/assets/evidence/T-0437/idle_
 
 This report is evidence for a review only. It never shows that the sheet can ship: palette,
 index and transparency rules are not evaluated, and the report carries `evidence_only: true`.
+
+## Label image (T-0542, 2027-01-02)
+
+`idle_draw_order.png` was made again with `gen_idle_draw_order_T0437.py`: each label now sits
+on a pixel its part wins, and no label box overlaps another. Figure, ranks, 17 contested pairs
+and 0 violations are as before. SHA-256 of the new image:
+`d0b4b072c8eb6e3caa3d56da032b82d33d46b4f145bead489262514b0f8020b3`.

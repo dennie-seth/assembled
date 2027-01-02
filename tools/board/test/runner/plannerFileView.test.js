@@ -195,7 +195,13 @@ describe("diffPlannerFileView + applyPlannerFileViewDiff", () => {
 
     const plan = await diffPlannerFileView({ tasksDir, before });
     expect(plan.ok).toBe(true);
-    expect(plan.updates).toEqual([{ id: "T-0001", patch: { requires_approval: true } }]);
+    expect(plan.updates).toEqual([
+      {
+        id: "T-0001",
+        patch: { requires_approval: true },
+        expected: { status: "backlog", requires_approval: false, approved_by: null, approved_at: null }
+      }
+    ]);
 
     await applyPlannerFileViewDiff({ store, plan });
     expect(await store.get("T-0001")).toMatchObject({ requires_approval: true });
@@ -260,6 +266,43 @@ describe("diffPlannerFileView + applyPlannerFileViewDiff", () => {
     expect(plan.ok).toBe(true);
     await applyPlannerFileViewDiff({ store, plan });
     expect(await store.get("T-0003")).toMatchObject({ requires_approval: true });
+  });
+
+  // T-0564
+  it("rejects a NEW card that brings its own approval", async () => {
+    const { tasksDir, before } = await setupWorktree("T-0020");
+    await fs.writeFile(
+      path.join(tasksDir, "T-0003.md"),
+      serializeTask(makeTask({ id: "T-0003", requires_approval: true, approved_by: "DennieSeth", approved_at: "2027-01-01T00:00:00.000Z" })),
+      "utf8"
+    );
+
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(false);
+    expect(plan.violations.map((v) => v.message).join(" ")).toMatch(/approved_by/);
+  });
+
+  it.each(["done", "retired"])("does not add the gate to a card that is %s by then", async (status) => {
+    const { tasksDir, before } = await setupWorktree("T-0021");
+    const raw = await fs.readFile(path.join(tasksDir, "T-0001.md"), "utf8");
+    await fs.writeFile(path.join(tasksDir, "T-0001.md"), raw.replace("requires_approval: false", "requires_approval: true"), "utf8");
+    const plan = await diffPlannerFileView({ tasksDir, before });
+    expect(plan.ok).toBe(true);
+
+    await store.update("T-0001", { status });
+    await expect(applyPlannerFileViewDiff({ store, plan })).rejects.toThrow();
+    expect(await store.get("T-0001")).toMatchObject({ status, requires_approval: false });
+  });
+
+  it("still adds the gate to an open card that got another title since", async () => {
+    const { tasksDir, before } = await setupWorktree("T-0022");
+    const raw = await fs.readFile(path.join(tasksDir, "T-0001.md"), "utf8");
+    await fs.writeFile(path.join(tasksDir, "T-0001.md"), raw.replace("requires_approval: false", "requires_approval: true"), "utf8");
+    const plan = await diffPlannerFileView({ tasksDir, before });
+
+    await store.update("T-0001", { title: "renamed" });
+    await applyPlannerFileViewDiff({ store, plan });
+    expect(await store.get("T-0001")).toMatchObject({ title: "renamed", requires_approval: true });
   });
 
   it("still allows other-field edits on a gated card", async () => {

@@ -1,9 +1,10 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TaskStore, StaleWriteError, DependencyLockSetUnstableError } from "../src/lib/taskStore.js";
 import { FsTaskStore } from "../src/lib/fsTaskStore.js";
+import { parseTask } from "../src/lib/taskParser.js";
 import { runTaskStoreContractTests, makeTask } from "./taskStoreContract.js";
 import { rmTemp } from "./helpers/rmTemp.js";
 
@@ -34,6 +35,7 @@ describe("TaskStore (abstract interface)", () => {
     await expect(base.get("T-0001")).rejects.toThrow(/not implemented/i);
     await expect(base.create(makeTask())).rejects.toThrow(/not implemented/i);
     await expect(base.update("T-0001", {})).rejects.toThrow(/not implemented/i);
+    await expect(base.applyBatch({})).rejects.toThrow(/not implemented/i);
     await expect(base.move("T-0001", "ready")).rejects.toThrow(/not implemented/i);
     await expect(base.remove("T-0001")).rejects.toThrow(/not implemented/i);
   });
@@ -45,6 +47,64 @@ runTaskStoreContractTests("FsTaskStore", async () => {
     store: new FsTaskStore(tmpDir),
     dispose: () => rmTemp(tmpDir)
   };
+});
+
+// T-0564: a write that fails half way puts back what this batch had written.
+describe("FsTaskStore applyBatch when a file cannot be written", () => {
+  const batch = {
+    creates: [makeTask({ id: "T-0003" })],
+    updates: [{ id: "T-0001", patch: { title: "a" } }, { id: "T-0002", patch: { title: "b" } }]
+  };
+  let tmpDir;
+  let store;
+  let before;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "board-fstaskstore-batch-"));
+    store = new FsTaskStore(tmpDir);
+    await store.create(makeTask());
+    await store.create(makeTask({ id: "T-0002" }));
+    before = await store.list();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await rmTemp(tmpDir);
+  });
+
+  /** From its `nth` call on (only that one, with `once`), fs[name] fails. */
+  function failFrom(name, nth, { once = false } = {}) {
+    const real = fs[name].bind(fs);
+    let calls = 0;
+    vi.spyOn(fs, name).mockImplementation(async (...args) => {
+      calls += 1;
+      if (once ? calls === nth : calls >= nth) throw new Error("disk full");
+      return real(...args);
+    });
+  }
+
+  it.each([1, 2, 3, 4, 5])("changes no card if the disk is full from file %i on", async (nth) => {
+    failFrom("writeFile", nth);
+    await expect(store.applyBatch(batch)).rejects.toThrow("disk full");
+    expect(await store.list()).toEqual(before);
+    expect((await fs.readdir(tmpDir)).sort()).toEqual(["T-0001.md", "T-0002.md"]);
+  });
+
+  it.each([1, 2, 3])("puts everything back without writing a file again if rename %i fails", async (nth) => {
+    failFrom("rename", nth, { once: true });
+    failFrom("writeFile", 6); // the batch itself writes five
+    await expect(store.applyBatch(batch)).rejects.toThrow("disk full");
+    expect(await store.list()).toEqual(before);
+    expect((await fs.readdir(tmpDir)).sort()).toEqual(["T-0001.md", "T-0002.md"]);
+  });
+
+  it("names the cards that could not be put back and keeps their files", async () => {
+    failFrom("rename", 3);
+    const error = await store.applyBatch(batch).catch((err) => err);
+    expect(error.message).toMatch(/disk full; could not be put back: T-0001; the files are in /);
+    const staging = error.message.split("the files are in ")[1];
+    expect(parseTask(await fs.readFile(path.join(staging, "T-0001.before"), "utf8"))).toEqual(before[0]);
+  });
 });
 
 describe("FsTaskStore atomic writes", () => {
