@@ -631,7 +631,9 @@ killed a process in the board's cgroup and systemd stopped the whole unit
 `systemd-run --user --scope --quiet --collect --property=MemoryMax=20G
 --property=OOMPolicy=continue env -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS
 claude ...`. The scope and `env` each exec the next command in place, so the
-recorded pid, process-group kill and orphan reaper behave as before. Only
+recorded pid and the process-group kill of a run without a scope behave as
+before; the orphan reaper now works through the recorded scope (see "The orphan
+reaper and the scope" below). Only
 `systemd-run` gets `XDG_RUNTIME_DIR` and `DBUS_SESSION_BUS_ADDRESS`; `env -u`
 removes them, so the agent and its tools are not handed the user session. This is
 no hard barrier: a process of the same Linux user can still find the session
@@ -677,6 +679,30 @@ no hard barrier: a process of the same Linux user can still find the session
   gives the number to another group before the board looks again, the board can
   take that group for the run's and signal it. It normally looks every 50 ms, but a
   busy board can take longer. A run in a scope does not have this gap.
+- **The orphan reaper and the scope (T-0525):** the run state
+  (`tasks/.runs/<card>.runstate.json`) records the scope of the current phase,
+  at the start of each phase and in every heartbeat; a new phase replaces it, and
+  a heartbeat of an older phase or one queued before the end of the run writes
+  nothing. The file is written whole (rename), never partly. The reaper then:
+  - counts a living recorded pid only if it is in that scope
+    (`listScopeProcesses`, 3 s limit). If the scope cannot be read, the run is
+    neither taken over nor signalled; a fresh heartbeat or log still defers it,
+    and once both are stale the card is blocked with a note that names the scope.
+  - stops a scope that is still there when `claude` is dead (SIGTERM, then SIGKILL
+    after the grace period, whether or not `claude` is alive) before it blocks the
+    card. Only `isScopeActive() === false` counts as ended; a sent signal, `null`
+    or a failed call does not. If the scope cannot be shown to have ended, the
+    card is blocked with a note naming the scope and the processes it could list
+    (or saying the list could not be read). Stop those by hand first.
+  - uses the scope of the phase it found dead or wedged, and gives the clean-up up
+    (looking again next sweep) if the recorded phase has changed. It checks
+    again, right before it changes the card, that the orchestrator does not own it.
+  - for a wedged run that the orchestrator owns, stops the scope and leaves the
+    status to the orchestrator, as before.
+  - **sends no signal to a run without a recorded scope** (started without
+    `systemd-run`, or a run state from before T-0525). Such a run is only reported:
+    when it is due to be ended the card is blocked with a note naming the recorded
+    pid and saying its processes could not safely be stopped.
 - **Two stops at once:** a second `stopAll()` joins the one under way. There is
   one set of signals and one time limit, the first call's. After it the board
   starts no further signal; one already handed to systemd may still arrive.
