@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
+import os
 import sys
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -136,21 +139,63 @@ def _cmd_character_motion_fidelity_sweep(args: argparse.Namespace) -> int:
     return _report_and_exit(results)
 
 
-_PACKAGE_REPO_ROOT = Path(__file__).resolve().parents[4]
+def _names_shipped_tree(path: Path) -> bool:
+    """True when the file is under a folder `assets` directly followed by `final`,
+    compared without regard to letter case (a drive that ignores case names
+    `assets/Final` the same folder)."""
+    parts = [part.lower() for part in path.parent.parts]
+    return any(a == "assets" and b == "final" for a, b in zip(parts, parts[1:]))
 
 
-def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
+def _opened_path(args: argparse.Namespace, file: BinaryIO) -> Path:
+    """Where the opened file is now, whatever the links on its path name. Linux only."""
+    try:
+        path = Path(os.readlink(f"/proc/self/fd/{file.fileno()}"))
+        there = os.lstat(path)
+    except OSError as error:
+        raise ValueError(
+            f"--evidence refuses {args.image}: the place of the opened file can't be read"
+        ) from error
+    opened = os.fstat(file.fileno())
+    if (there.st_dev, there.st_ino) != (opened.st_dev, opened.st_ino):
+        raise ValueError(
+            f"--evidence refuses {args.image}: another file is in the place of the opened one"
+        )
+    return path
+
+
+def _read_evidence_image(args: argparse.Namespace) -> bytes:
+    """Opens and reads the image once and decides about the file that was opened, by its
+    place before and after the reading.
+
+    This guards against a shipped sheet being passed off as evidence by mistake or through
+    a link that changes meanwhile. It does not guard against someone who moves files and
+    folders around on purpose while it runs."""
+    with open(args.image, "rb") as file:
+        before = _opened_path(args, file)
+        data = file.read()
+        after = _opened_path(args, file)
+    _refuse_unsafe_evidence_input(args, (before, after))
+    return data
+
+
+def _refuse_unsafe_evidence_input(args: argparse.Namespace, places: tuple[Path, ...]) -> None:
     """`--evidence` is for renders kept outside the shipped tree, and the
-    report must name the file it really read (T-0535). Both are refusals, not
-    check failures: nothing is reported."""
-    image = Path(args.image).resolve()
-    for root in {_PACKAGE_REPO_ROOT, Path(args.repo_root).resolve()}:
-        if image.is_relative_to(root / "assets" / "final"):
-            raise ValueError(
-                f"--evidence refuses {args.image}: it resolves into {root / 'assets/final'}, "
-                "and shipped sheets go through character-gate without --evidence"
-            )
-    if args.sheet_name and Path(args.sheet_name).resolve() != image:
+    report must name the file it really read (T-0535, T-0539). Both are
+    refusals, not check failures: nothing is reported. Shipped images are known
+    by their path alone, so no repository location is needed: the path as given, as
+    resolved, and the places of the file that was opened."""
+    given = Path(os.path.abspath(args.image))
+    resolved = Path(args.image).resolve()
+    shipped_root = (Path(args.repo_root).resolve() / "assets" / "final").parts
+    if any(_names_shipped_tree(path) for path in (given, resolved, *places)) or any(
+        path.parent.parts[: len(shipped_root)] == shipped_root for path in (resolved, *places)
+    ):
+        raise ValueError(
+            f"--evidence refuses {args.image}: it is under assets/final, "
+            "and shipped sheets go through character-gate without --evidence"
+        )
+    if args.sheet_name and any(Path(args.sheet_name).resolve() != place for place in places):
         raise ValueError(
             f"--sheet-name {args.sheet_name!r} is not the file read ({args.image}); "
             "an evidence report names the file it was made from"
@@ -159,14 +204,17 @@ def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
 
 def _cmd_character_gate_report(args: argparse.Namespace) -> int:
     if args.evidence:
-        _refuse_unsafe_evidence_input(args)
-    sheet = Image.open(args.image)
+        # One reading: the checksum and the opened image come from the same bytes.
+        data = _read_evidence_image(args)
+        sheet = Image.open(io.BytesIO(data))
+    else:
+        sheet = Image.open(args.image)
     provenance = json.loads(args.provenance.read())
     if args.evidence:
         report = character_mod.build_evidence_gate_report(
             sheet,
             provenance,
-            sheet_sha256=hashlib.sha256(Path(args.image).read_bytes()).hexdigest(),
+            sheet_sha256=hashlib.sha256(data).hexdigest(),
             cols=args.cols,
             rows=args.rows,
             cell_px=args.cell_px,
