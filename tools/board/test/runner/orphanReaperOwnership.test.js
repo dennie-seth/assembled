@@ -122,7 +122,7 @@ describe("#1 the reaper must not write status for a card the orchestrator is tra
 
     await reaper.sweepOnce();
 
-    expect(killPidGroupFn).toHaveBeenCalled();
+    expect(killPidGroupFn).not.toHaveBeenCalled(); // T-0525: no scope recorded, so no signal
     expect(store._byId.get("T-0001").status).toBe("in-progress");
     expect(activeCardIds.has("T-0001")).toBe(true);
   });

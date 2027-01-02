@@ -658,7 +658,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       expect(reaped).toEqual(["T-0050"]);
       expect(store._byId.get("T-0050").status).toBe("blocked");
       expect(store._byId.get("T-0050").body).toMatch(/wedge|stale|hung/i);
-      expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12345 }));
+      expect(killPidGroupFn).not.toHaveBeenCalled(); // T-0525: no scope recorded, so no signal
     });
 
     it("does NOT treat a pid-alive card as wedged when its run log is still fresh, and re-adopts it", async () => {
@@ -719,7 +719,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
 
       expect(reaped).toEqual(["T-0052"]);
       expect(store._byId.get("T-0052").status).toBe("blocked");
-      expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12347 }));
+      expect(killPidGroupFn).not.toHaveBeenCalled(); // T-0525: no scope recorded, so no signal
     });
 
     it(
@@ -748,7 +748,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         expect(reaped).toEqual([]);
         expect(store._byId.get("T-0053").status).toBe("validation");
         expect(hub.broadcast).not.toHaveBeenCalled();
-        expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12348 }));
+        expect(killPidGroupFn).not.toHaveBeenCalled(); // T-0525: no scope recorded, so no signal
         expect(activeCardIds.has("T-0053")).toBe(true);
       }
     );
