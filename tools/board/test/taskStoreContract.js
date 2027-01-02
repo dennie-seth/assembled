@@ -120,6 +120,20 @@ export function runTaskStoreContractTests(label, setup) {
       expect(await store.get("T-0002")).toMatchObject({ status: saved ? "backlog" : "done", requires_approval: saved });
       expect((await store.get("T-0003")) !== null).toBe(saved);
     });
+
+    it.each([
+      ["for one card", { requireDependenciesSatisfied: true }, undefined],
+      ["for the whole batch", {}, { requireDependenciesSatisfied: true }]
+    ])("refuses requireDependenciesSatisfied %s instead of leaving the check out", async (_name, forCard, options) => {
+      await expect(
+        store.applyBatch(
+          { creates: [makeTask({ id: "T-0003" })], updates: [{ id: "T-0002", patch: { title: "changed" }, ...forCard }] },
+          options
+        )
+      ).rejects.toThrow(/requireDependenciesSatisfied/);
+      expect(await store.get("T-0003")).toBeNull();
+      expect((await store.get("T-0002")).title).not.toBe("changed");
+    });
   });
 
   describe(`${label} CRUD`, () => {
