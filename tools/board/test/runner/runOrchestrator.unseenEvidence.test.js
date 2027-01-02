@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 
 // T-0514: an acceptance item asking for evidence in the run summary is warned about at run start,
 // and the card still starts. Harness mirrors runOrchestrator.edgeCasesPreflight.test.js.
@@ -60,6 +63,10 @@ function makeStore(initialTasks) {
       const merged = { ...tasks.get(id), ...updates, id };
       tasks.set(id, merged);
       return { ...merged };
+    },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
     },
     async create(task) {
       tasks.set(task.id, { ...task });
@@ -154,12 +161,9 @@ describe("RunOrchestrator -- unseen-evidence warning (T-0514), warns but never b
     const orchestrator = makeOrchestrator({ store, git: makeGit(), runner, runLogs });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1));
-    runner.spawnedChildren[0].emit("exit", 0, null);
-    const reviewChild = await vi.waitFor(() => {
-      expect(runner.start).toHaveBeenCalledTimes(2);
-      return runner.spawnedChildren[1];
-    });
+    const implChild = await nthChild(runner, 1);
+    implChild.emit("exit", 0, null);
+    const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "all good"))));
     reviewChild.emit("exit", 0, null);
     await runPromise;

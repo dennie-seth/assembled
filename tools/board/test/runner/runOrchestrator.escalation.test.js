@@ -3,7 +3,10 @@ import { EventEmitter } from "node:events";
 import { RunOrchestrator, MAX_AUTO_RETRY_ATTEMPTS } from "../../src/runner/runOrchestrator.js";
 import { CLAUDE_DIR_DENIAL_REASON } from "../../src/runner/toolAllowlist.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -52,6 +55,10 @@ function makeStore(initialTasks) {
     tasks,
     async get(id) {
       return tasks.has(id) ? { ...tasks.get(id) } : null;
+    },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
     },
     async update(id, updates) {
       const existing = tasks.get(id);
@@ -124,11 +131,6 @@ function makeRunner() {
   });
   const kill = vi.fn((run) => run.child.kill());
   return { start, kill, spawnedChildren };
-}
-
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n));
-  return runner.spawnedChildren[n - 1];
 }
 
 function makeOrchestrator({ store, git, runner, hub, github, idAllocator, taskStoreKind = "db", runLogs = [], verdictArchives, ...overrides } = {}) {

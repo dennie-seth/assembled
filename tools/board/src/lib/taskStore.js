@@ -153,6 +153,28 @@ export class DependencyLockSetUnstableError extends Error {
   }
 }
 
+/** The scalar fields of an `addComment` patch: lists (comments, attachments, depends_on) and the id are never patched through it. */
+export function scalarPatch(patch) {
+  const scalars = { ...(patch ?? {}) };
+  for (const key of ["comments", "attachments", "depends_on", "id"]) delete scalars[key];
+  return scalars;
+}
+
+/**
+ * Every card of an `applyBatch` call is named once: two writes of one card could contradict each other.
+ * `update`'s dependency check does not exist for a batch, so a call that asks for it is refused.
+ */
+export function assertBatch(creates, updates, options = {}) {
+  if ([options, ...updates].some(({ requireDependenciesSatisfied }) => requireDependenciesSatisfied)) {
+    throw new Error("applyBatch does not support requireDependenciesSatisfied; use update");
+  }
+  const seen = new Set();
+  for (const { id } of [...creates, ...updates]) {
+    if (seen.has(id)) throw new Error(`Task ${id} is named twice in one batch`);
+    seen.add(id);
+  }
+}
+
 export class TaskStore {
   async list() {
     throw new Error("TaskStore.list is not implemented");
@@ -168,6 +190,27 @@ export class TaskStore {
 
   async update(_id, _updates) {
     throw new Error("TaskStore.update is not implemented");
+  }
+
+  /**
+   * Adds `comments` (one comment or an array) to the END of the comments the card has WHEN THE
+   * WRITE HAPPENS, in one atomic operation (T-0564). `patch` (scalar fields only) and `expected`
+   * (see `findMismatchedExpectedFields`) are applied in that same operation: a mismatch throws a
+   * `StaleWriteError` and nothing is saved. A card that is not there throws "not found" and is not
+   * brought back. Returns the card as saved.
+   */
+  async addComment(_id, _comments, _options) {
+    throw new Error("TaskStore.addComment is not implemented");
+  }
+
+  /**
+   * Saves new cards (`creates`, whole tasks) and changes (`updates`, each `{ id, patch, expected }` as in
+   * `update`) together, or none of them (T-0564). Everything is checked before anything stays: a card that
+   * is there already or not there, an invalid card, or a mismatch with `expected` (a `StaleWriteError`)
+   * throws, and the cards are as before. Nobody is told about the cards from here; callers do that after it returns.
+   */
+  async applyBatch(_batch, _options) {
+    throw new Error("TaskStore.applyBatch is not implemented");
   }
 
   async move(_id, _status) {

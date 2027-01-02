@@ -438,9 +438,8 @@ class TestMeasuredGeometry:
 class TestCompositedFrames:
     """Built from the real parts. Assertions run on the actual composited pixels."""
 
-    @classmethod
     @pytest.fixture(scope="class")
-    def result(cls):
+    def result(self):
         return render_frames()
 
     def test_frame_count(self, result):
@@ -639,14 +638,12 @@ class TestSharedScale:
     only the crouch -- comes out shorter.
     """
 
-    @classmethod
     @pytest.fixture(scope="class")
-    def crouch(cls):
+    def crouch(self):
         return render_frames()
 
-    @classmethod
     @pytest.fixture(scope="class")
-    def standing(cls):
+    def standing(self):
         return idle_cycle.render_frames()
 
     def test_both_renders_use_the_one_shared_character_scale(self, crouch, standing):

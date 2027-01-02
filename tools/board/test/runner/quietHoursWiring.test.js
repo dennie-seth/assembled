@@ -120,6 +120,12 @@ describe("a merge conflict found in quiet hours starts no agent", () => {
     const tasks = new Map([["T-0001", task]]);
     const store = {
       get: async (id) => (tasks.has(id) ? { ...tasks.get(id) } : null),
+      addComment: async (id, comments, { patch = {} } = {}) => {
+        const existing = tasks.get(id);
+        const m = { ...existing, ...patch, id, comments: [...(existing.comments ?? []), ...[].concat(comments)] };
+        tasks.set(id, m);
+        return { ...m };
+      },
       update: async (id, u) => {
         const m = { ...tasks.get(id), ...u, id };
         tasks.set(id, m);

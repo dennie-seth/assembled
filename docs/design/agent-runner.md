@@ -78,7 +78,7 @@ follows the same order, enforced by the `tdd` skill:
 | Agent | Path scope | Tools | Model | Role |
 |---|---|---|---|---|
 | `infra` | `tools/**`, `.github/**`, `docs/**` | Read, Write, Edit, Grep, Glob, Bash (node/npm/vitest, git) | `sonnet` | Board tooling, CI config, docs. `.claude/**` is changed by hand: a board run cannot write there |
-| `server` | `server/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (cmake, doctest/ctest, clang-format, docker compose for a throwaway PG, git) | `sonnet` | Drogon/Postgres backend |
+| `server` | `server/**`, `shared/**`; also `tools/sim/**` on a card whose `## Scope` names `tools/sim/` | Read, Write, Edit, Grep, Glob, Bash (cmake, doctest/ctest, clang-format, docker compose for a throwaway PG, git) | `sonnet` | Drogon/Postgres backend |
 | `client` | `client/**`, `shared/**` | Read, Write, Edit, Grep, Glob, Bash (scons, godot --headless, git) | `sonnet` | Godot + GDExtension |
 | `assets` | `assets/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP), Grep, Glob | `sonnet` | Generated 2D art; license-allowlist hook gates every run; needs GPU |
 | `audio` | `assets/src/**`, `assets/final/audio/**` | Read, Write, Edit, Bash (AssetAgent/ComfyUI HTTP, ACE-Step / Stable Audio), Grep, Glob | `sonnet` | Generated music/SFX; shares the `AssetAgent` interface with `assets` (DRY) |

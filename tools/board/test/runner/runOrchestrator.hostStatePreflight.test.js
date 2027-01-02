@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "assets", model: "sonnet", body: "# assets\nGenerates curated 2D art." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -49,6 +52,10 @@ function makeStore(initialTasks) {
     tasks,
     async get(id) {
       return tasks.has(id) ? { ...tasks.get(id) } : null;
+    },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
     },
     async update(id, updates) {
       const existing = tasks.get(id);
@@ -189,12 +196,12 @@ describe("RunOrchestrator -- host-state preflight (T-0323), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1));
+    const implChild = await nthChild(runner, 1);
 
     const finalTask = await store.get("T-0001");
     expect(finalTask.status).not.toBe("blocked");
 
-    runner.spawnedChildren[0].kill();
+    implChild.kill();
     await runPromise.catch(() => {});
   });
 });

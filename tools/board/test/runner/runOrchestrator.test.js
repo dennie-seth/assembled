@@ -15,7 +15,10 @@ import {
 } from "../../src/runner/runOrchestrator.js";
 import { crossCheckVerdict } from "../../src/runner/verdictCrossCheck.js";
 
+import { nthChild, TEST_LIMIT_MS, WAIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -54,6 +57,10 @@ function makeStore(initialTasks) {
     tasks,
     async get(id) {
       return tasks.has(id) ? { ...tasks.get(id) } : null;
+    },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
     },
     async update(id, updates) {
       const existing = tasks.get(id);
@@ -182,11 +189,6 @@ function makeRunner() {
   });
   const kill = vi.fn((run) => run.child.kill());
   return { start, kill, spawnedChildren };
-}
-
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n));
-  return runner.spawnedChildren[n - 1];
 }
 
 /** Concatenated text of every archived verdict entry for a card (see makeOrchestrator's testVerdictArchives). */
@@ -2316,7 +2318,8 @@ describe("RunOrchestrator.cancelRun", () => {
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await nthChild(runner, 1);
+    // This child has ended before the run listens: nobody will wait for its exit event.
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: WAIT_MS });
     const outcome = await Promise.race([
       orchestrator.cancelRun("T-0001").then(() => "done"),
       new Promise((r) => setTimeout(() => r("hung"), 1500))
@@ -3013,7 +3016,7 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     const runPromise = orchestrator.runCard("T-0001");
     await nthChild(runner, 1);
 
-    await vi.waitFor(() => expect(git.commitTaskFile).toHaveBeenCalled());
+    await vi.waitFor(() => expect(git.commitTaskFile).toHaveBeenCalled(), { timeout: WAIT_MS });
     expect(git.commitTaskFile).toHaveBeenCalledWith(
       expect.objectContaining({
         repoRoot: "/repo",
@@ -3057,6 +3060,23 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     expect(git.commitTaskFile).toHaveBeenCalledWith(
       expect.objectContaining({ repoRoot: "/repo", filePath: "tasks/T-0001.md" })
     );
+  });
+
+  // T-0564: a comment of the board is one atomic append; the card file is committed after it too.
+  it("commits the card file after a comment of the board, once, and keeps the comment if that fails", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const commitTaskFile of [vi.fn(async () => true), vi.fn(async () => { throw new Error("index.lock exists"); })]) {
+      const store = makeStore([baseTask()]);
+      const git = makeGit({ commitTaskFile });
+      const orchestrator = makeOrchestrator({ store, git, runner: makeRunner() });
+      await orchestrator._appendComment("T-0001", "assembled-board", "a note");
+      expect((await store.get("T-0001")).comments.map((c) => c.text)).toEqual(["a note"]);
+      expect(commitTaskFile.mock.calls).toEqual([
+        [{ repoRoot: "/repo", filePath: "tasks/T-0001.md", message: "chore(board): update card T-0001 (comments)" }]
+      ]);
+    }
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
   });
 
   it("does not skip the status write or crash the run when git.commitTaskFile rejects", async () => {

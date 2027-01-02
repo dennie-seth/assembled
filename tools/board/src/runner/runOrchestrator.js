@@ -13,6 +13,7 @@ import { probeLivenessMtime, DEFAULT_LIVENESS_PROBE_INTERVAL_MS } from "./filesy
 import { SCOPE_START_FAILURE_MARKER } from "./claudeCliRunner.js";
 import * as gitOps from "./gitOps.js";
 import * as githubOps from "./githubOps.js";
+import { StaleWriteError } from "../lib/taskStore.js";
 import { promoteEvidenceForCard } from "../lib/evidencePromotion.js";
 import { appendVerdictEntry, readVerdictEntries, buildVerdictDigest } from "../lib/verdictArchive.js";
 import { buildPrTitle, buildPrBody, replaceBoardPart } from "./prBuilder.js";
@@ -330,6 +331,14 @@ function autoCaptureUncommittedFromEnv() {
   return !AUTO_CAPTURE_UNCOMMITTED_DISABLE_VALUES.has((process.env.AUTO_CAPTURE_UNCOMMITTED_WORK ?? "").toLowerCase());
 }
 
+/** T-0564: why a planner run's changes were refused, without the whole card that StaleWriteError's own message quotes. */
+function plannerRefusalReason({ id, changedFields }) {
+  return (
+    `planner changes refused: ${id} was changed while the planner was working (${changedFields.join(", ")}). ` +
+    "None of the planner's new cards or changes were saved. Run this card again to plan from the current cards."
+  );
+}
+
 /** Appends a timestamped `## <heading>` note to a task body -- how validation results are recorded on the card. */
 export function appendNote(body, heading, text) {
   const timestamp = new Date().toISOString();
@@ -518,12 +527,16 @@ export class RunOrchestrator {
     }
 
     const updated = await this.store.update(taskId, patch);
+    return this._broadcastAndCommit(taskId, updated, Object.keys(patch).filter((key) => key !== "id"));
+  }
+
+  /** What follows every write of the orchestrator: the event, and in file mode the commit of the card. */
+  async _broadcastAndCommit(taskId, updated, changedFields) {
     this.hub.broadcast({ type: "changed", id: taskId, task: updated });
 
     if (this.taskStoreKind !== "db" && this.repoRoot && this.tasksDir && this.git.autoCommitCardsOnCreateFromEnv()) {
       try {
         const relativePath = path.relative(this.repoRoot, path.join(this.tasksDir, `${taskId}.md`));
-        const changedFields = Object.keys(patch).filter((key) => key !== "id");
         const message =
           changedFields.length > 0
             ? `chore(board): update card ${taskId} (${changedFields.join(", ")})`
@@ -1402,7 +1415,16 @@ export class RunOrchestrator {
         await this._blocked(taskId, `planner guardrail violation: ${summary}`);
         return false;
       }
-      const { createdIds, updatedIds } = await applyPlannerFileViewDiff({ store: this.store, plan });
+      let applied;
+      try {
+        applied = await applyPlannerFileViewDiff({ store: this.store, plan });
+      } catch (err) {
+        if (!(err instanceof StaleWriteError)) throw err;
+        await this._blocked(taskId, plannerRefusalReason(err));
+        return false;
+      }
+      // Only now: a page must never show a card that a refused plan took back.
+      const { createdIds, updatedIds } = applied;
       for (const id of createdIds) {
         const created = await this.store.get(id);
         this.hub.broadcast({ type: "added", id, task: created });
@@ -2350,9 +2372,9 @@ export class RunOrchestrator {
   }
 
   async _appendComment(taskId, author, text) {
-    const current = await this.store.get(taskId);
-    const comments = [...(current.comments ?? []), { author, text, timestamp: this.now().toISOString() }];
-    return this._updateAndBroadcast(taskId, { comments });
+    // T-0564: one atomic append on the comments as they are when it is written.
+    const updated = await this.store.addComment(taskId, { author, text, timestamp: this.now().toISOString() });
+    return this._broadcastAndCommit(taskId, updated, ["comments"]);
   }
 
   /**
