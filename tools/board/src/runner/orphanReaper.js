@@ -357,8 +357,9 @@ export function createOrphanReaper({
 
   /** Whether the run state on disk still describes the phase `state` was read from. */
   async function samePhase(taskId, state) {
-    if (!runsDir || !state) return true;
-    return isSameRecordedPhase(state, await readRunStateFn({ runsDir, taskId }));
+    if (!runsDir) return true;
+    const current = await readRunStateFn({ runsDir, taskId });
+    return state ? isSameRecordedPhase(state, current) : !current;
   }
 
   /**
@@ -367,14 +368,37 @@ export function createOrphanReaper({
    * for) or "active" (still there, or not knowable, when `totalMs` ran out).
    */
   async function waitUntilGone(taskId, state, scope, totalMs) {
-    let elapsed = 0;
+    const startedAt = now();
+    let waited = 0;
     for (;;) {
       if ((await isScopeActiveFn(scope)) === false) return "gone";
+      // Slow calls count too, not only the waits between them.
+      const elapsed = Math.max(waited, now() - startedAt);
       if (elapsed >= totalMs) return "active";
       const step = Math.min(stopPollMs, totalMs - elapsed);
       await delayFn(step);
-      elapsed += step;
+      waited += step;
       if (!(await samePhase(taskId, state))) return "changed";
+    }
+  }
+
+  /**
+   * One failed look at a scope proves nothing: looks at the whole run again until the time limit.
+   * Resolves the newer status, still "unverified" if nothing could be found out, or null when the
+   * recorded phase changed.
+   */
+  async function retryUnverified(taskId, state) {
+    const startedAt = now();
+    let waited = 0;
+    for (;;) {
+      const step = Math.min(stopPollMs, Math.max(0, stopLimitMs - Math.max(waited, now() - startedAt)));
+      if (step > 0) {
+        await delayFn(step);
+        waited += step;
+      }
+      const current = await checkRunStatus(taskId);
+      if (!isSameRecordedPhase(state, current.state)) return null;
+      if (current.verdict !== "unverified" || Math.max(waited, now() - startedAt) >= stopLimitMs) return current;
     }
   }
 
@@ -421,13 +445,21 @@ export function createOrphanReaper({
 
   /**
    * Everything that has to happen before a card is released: stop the leftovers, then re-check
-   * who owns the run. Resolves the note to write, or null when the card must be left alone this
+   * who owns the run. Resolves the note to write and whether the scope is known to have ended, or null when the card must be left alone this
    * sweep (the phase changed, or the orchestrator has the run).
    */
   async function prepareRelease(task, { verdict, diagnostics, state, scope }) {
     if (suppressedByOwnership(task.id, verdict, diagnostics)) return null;
     let note = verdict === "wedged" ? WEDGED_NOTE_TEXT : RECOVERY_NOTE_TEXT;
+    let scopeEnded = false;
     if (verdict === "unverified") {
+      const current = await retryUnverified(task.id, state);
+      if (!current || current.verdict === "deferred") return null;
+      if (current.verdict === "alive") {
+        readopt(task.id);
+        return null;
+      }
+      if (current.verdict !== "unverified") return prepareRelease(task, current);
       note = unverifiedNote(state, scope);
     } else if (scope) {
       const ended = await endScope(task.id, state, scope);
@@ -435,8 +467,9 @@ export function createOrphanReaper({
         logger.log(`orphan-reaper: card ${task.id}'s recorded phase changed during the clean-up -- given up, will look again next sweep`);
         return null;
       }
+      scopeEnded = ended.result === "ended";
       if (ended.result === "not-ended") note = ended.note;
-    } else if (state && (verdict === "wedged" || typeof state.pid === "number")) {
+    } else if (runsDir) {
       const unsafe = unsafeToStopNote(state);
       note = verdict === "wedged" ? `${WEDGED_NOTE_TEXT.replace("its scope was stopped, ", "")} Also: ${unsafe}` : `${RECOVERY_NOTE_TEXT} ${unsafe}`;
     }
@@ -444,19 +477,35 @@ export function createOrphanReaper({
     // still not the orchestrator's (a run the reaper took over included).
     if (!(await samePhase(task.id, state))) return null;
     if (suppressedByOwnership(task.id, verdict, diagnostics)) return null;
-    return note;
+    return { note, scopeEnded };
   }
 
   /** prepareRelease, then reapCard. Resolves whether the card was released. */
   async function releaseCard(task, info) {
-    const note = await prepareRelease(task, info);
-    if (note === null) return false;
-    await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, note, {
+    const prepared = await prepareRelease(task, info);
+    if (prepared === null) return false;
+    const { note, scopeEnded } = prepared;
+    // Stopping a scope takes a while: write to the card as it is now, not as the sweep first read it.
+    const current = typeof store.get === "function" ? await store.get(task.id) : task;
+    if (!current || !ORPHANABLE_STATUSES.has(current.status)) {
+      // Somebody moved the card meanwhile. Its run has ended, so it must not stay counted as active:
+      // no later sweep looks at a card in another status.
+      const ended = scopeEnded || (info.scope && (await isScopeActiveFn(info.scope)) === false);
+      if (ended && readoptedCardIds.has(task.id) && (await samePhase(task.id, info.state))) releaseReadoption(task.id);
+      return false;
+    }
+    if (!(await samePhase(task.id, info.state))) return false;
+    if (suppressedByOwnership(task.id, info.verdict, info.diagnostics)) return false;
+    await reapCard(store, hub, current, { repoRoot, tasksDir, git, taskStoreKind }, note, {
       logger,
       verdict: info.verdict,
       diagnostics: info.diagnostics,
       runsDir,
-      clearRunStateFn
+      // The write to the card takes time too: a record that a new run has made since stays.
+      clearRunStateFn: async (args) => {
+        if (!(await samePhase(task.id, info.state)) || orchestratorOwns(task.id)) return;
+        await clearRunStateFn(args);
+      }
     });
     return true;
   }
@@ -483,6 +532,7 @@ export function createOrphanReaper({
 
   function readopt(taskId) {
     orphanSince.delete(taskId);
+    if (orchestratorOwns(taskId)) return; // claimed while its liveness was being checked
     readoptedCardIds.add(taskId);
     if (activeCardIds && typeof activeCardIds.add === "function") {
       activeCardIds.add(taskId);
@@ -534,7 +584,17 @@ export function createOrphanReaper({
     return reaped;
   }
 
-  async function sweepOnce() {
+  let sweepInFlight = null;
+
+  /** Stopping a scope can outlast the interval: a call during a sweep joins that sweep. */
+  function sweepOnce() {
+    sweepInFlight ??= performSweep().finally(() => {
+      sweepInFlight = null;
+    });
+    return sweepInFlight;
+  }
+
+  async function performSweep() {
     if (!reapingAllowed("sweepOnce")) return [];
     if (!enabled) return [];
     const tasks = await store.list();
@@ -557,7 +617,7 @@ export function createOrphanReaper({
         if (runsDir) {
           const status = await checkRunStatus(task.id);
           const { verdict, diagnostics } = status;
-          if (verdict === "wedged") {
+          if (verdict === "wedged" && orchestratorOwns(task.id)) {
             // T-0525: only through the recorded scope of this very phase, never by a bare pid.
             // The status stays with the orchestrator either way.
             if (status.scope) {
@@ -579,7 +639,9 @@ export function createOrphanReaper({
             // a dead run. Suppress, and say so loudly: a silently suppressed reap is as invisible
             // as a silently fired one, and both cost us a day.
             suppressedByOwnership(task.id, verdict, diagnostics);
-          } else if ((verdict === "dead" || verdict === "unverified") && readoptedCardIds.has(task.id)) {
+          } else if (["dead", "wedged", "unverified"].includes(verdict) && readoptedCardIds.has(task.id)) {
+            // T-0525: a wedged one comes here too. No runCard() of this process would see its exit,
+            // so after the stop (or without one, if no scope is recorded) the reaper releases it.
             // Backstop for a card that reached activeCardIds via readopt() (a confirmed-alive
             // pid at readopt time -- legitimate at the time) whose run has since genuinely ended
             // with no runCard() in this process ever tracking it to notice: a readopted card's
@@ -599,7 +661,7 @@ export function createOrphanReaper({
             reaped.push(task.id);
             logger.log(
               `assembled-board: card ${task.id} was tracked as active (likely re-adopted after a confirmed-alive pid ` +
-                `check that has since gone dead) but its run is now confirmed dead -- reaped [${describeRunStatus(diagnostics)}]`
+                `check) but its run is now ${verdict} -- reaped [${describeRunStatus(diagnostics)}]`
             );
           }
         }

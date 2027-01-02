@@ -686,8 +686,9 @@ no hard barrier: a process of the same Linux user can still find the session
   nothing. The file is written whole (rename), never partly. The reaper then:
   - counts a living recorded pid only if it is in that scope
     (`listScopeProcesses`, 3 s limit). If the scope cannot be read, the run is
-    neither taken over nor signalled; a fresh heartbeat or log still defers it,
-    and once both are stale the card is blocked with a note that names the scope.
+    neither taken over nor signalled; a fresh heartbeat or log still defers it.
+    Once both are stale the reaper keeps looking for 10 s, and only if the scope
+    stays unreadable the card is blocked with a note that names the scope.
   - stops a scope that is still there when `claude` is dead (SIGTERM, then SIGKILL
     after the grace period, whether or not `claude` is alive) before it blocks the
     card. Only `isScopeActive() === false` counts as ended; a sent signal, `null`
@@ -698,7 +699,8 @@ no hard barrier: a process of the same Linux user can still find the session
     (looking again next sweep) if the recorded phase has changed. It checks
     again, right before it changes the card, that the orchestrator does not own it.
   - for a wedged run that the orchestrator owns, stops the scope and leaves the
-    status to the orchestrator, as before.
+    status to the orchestrator, as before. A wedged run that the reaper took over
+    after a restart has no orchestrator: the reaper stops it and blocks the card.
   - **sends no signal to a run without a recorded scope** (started without
     `systemd-run`, or a run state from before T-0525). Such a run is only reported:
     when it is due to be ended the card is blocked with a note naming the recorded
