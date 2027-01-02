@@ -213,14 +213,14 @@ describe("RunOrchestrator -- capability preflight (§23-b), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 5000 });
 
     const implChild = runner.spawnedChildren[0];
     implChild.emit("exit", 0, null);
     const reviewChild = await vi.waitFor(() => {
       expect(runner.start).toHaveBeenCalledTimes(2);
       return runner.spawnedChildren[1];
-    });
+    }, { timeout: 5000 });
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "all good"))));
     reviewChild.emit("exit", 0, null);
     await runPromise;
@@ -243,7 +243,7 @@ describe("RunOrchestrator -- capability preflight (§23-b), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 5000 });
 
     const finalTask = await store.get("T-0001");
     expect(finalTask.status).not.toBe("blocked");

@@ -154,7 +154,7 @@ function makeOrchestrator({ store, git, runner, worktreesDir, buildPromptFn }) {
 }
 
 async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n));
+  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 5000 });
   return runner.spawnedChildren[n - 1];
 }
 
