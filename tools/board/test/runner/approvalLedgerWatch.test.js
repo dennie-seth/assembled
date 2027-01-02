@@ -181,12 +181,43 @@ describe("tick over a fake clock", () => {
     h.world.lastRunAt = h.clock.ms;
     h.world.ledgerAt = h.clock.ms;
     await h.advance(1, { jobRuns: false });
-    expect(h.store.update).toHaveBeenCalledWith(id, expect.objectContaining({ status: "retired" }));
+    expect(h.store.update).toHaveBeenCalledWith(id, { status: "retired" }, { expected: expect.any(Object) });
     h.world.lastRunAt = h.clock.ms - 30 * HOUR;
     await h.advance(1, { jobRuns: false });
     expect(h.createCardFn).toHaveBeenCalledTimes(2);
   });
 
+  // T-0564
+  describe("an alert that a person gated", () => {
+    async function recoveredWithOpenAlert() {
+      const h = makeHarness();
+      h.world.ledgerAt = T0 - 19 * HOUR;
+      await h.watch.tick();
+      expect(h.store.tasks).toHaveLength(1);
+      h.world.ledgerAt = h.clock.ms;
+      return h;
+    }
+    it("stays open without an approval, and is retired with one", async () => {
+      const { store, watch } = await recoveredWithOpenAlert();
+      Object.assign(store.tasks[0], { requires_approval: true, approved_by: null, approved_at: null });
+      await watch.tick();
+      expect(store.tasks[0].status).not.toBe("retired");
+      Object.assign(store.tasks[0], { approved_by: "DennieSeth", approved_at: "2026-12-28T00:00:00Z" });
+      await watch.tick();
+      expect(store.tasks[0].status).toBe("retired");
+    });
+    it("retires only the card as it was read", async () => {
+      const { store, watch } = await recoveredWithOpenAlert();
+      const { status } = store.tasks[0];
+      Object.assign(store.tasks[0], { requires_approval: false, approved_by: null, approved_at: null });
+      await watch.tick();
+      expect(store.update).toHaveBeenCalledWith(
+        store.tasks[0].id,
+        { status: "retired" },
+        { expected: { status, requires_approval: false, approved_by: null, approved_at: null } }
+      );
+    });
+  });
   it("does not retire while only one of the checks has recovered", async () => {
     const h = makeHarness();
     h.world.lastRunAt = T0 - 30 * HOUR;

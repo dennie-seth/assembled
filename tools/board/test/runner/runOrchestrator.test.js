@@ -3063,6 +3063,23 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     );
   });
 
+  // T-0564: a comment of the board is one atomic append; the card file is committed after it too.
+  it("commits the card file after a comment of the board, once, and keeps the comment if that fails", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const commitTaskFile of [vi.fn(async () => true), vi.fn(async () => { throw new Error("index.lock exists"); })]) {
+      const store = makeStore([baseTask()]);
+      const git = makeGit({ commitTaskFile });
+      const orchestrator = makeOrchestrator({ store, git, runner: makeRunner() });
+      await orchestrator._appendComment("T-0001", "assembled-board", "a note");
+      expect((await store.get("T-0001")).comments.map((c) => c.text)).toEqual(["a note"]);
+      expect(commitTaskFile.mock.calls).toEqual([
+        [{ repoRoot: "/repo", filePath: "tasks/T-0001.md", message: "chore(board): update card T-0001 (comments)" }]
+      ]);
+    }
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+  });
+
   it("does not skip the status write or crash the run when git.commitTaskFile rejects", async () => {
     const store = makeStore([baseTask()]);
     const git = makeGit({ commitTaskFile: vi.fn(async () => { throw new Error("index.lock exists"); }) });

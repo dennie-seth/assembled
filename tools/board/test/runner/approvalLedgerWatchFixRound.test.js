@@ -96,7 +96,7 @@ describe("three results per check (unknown is not good)", () => {
   it("retires when both checks are good", async () => {
     const h = build({ tasks: [ALERT_CARD] });
     await h.watch.tick();
-    expect(h.store.update).toHaveBeenCalledWith("T-9000", expect.objectContaining({ status: "retired" }));
+    expect(h.store.update).toHaveBeenCalledWith("T-9000", { status: "retired" }, { expected: expect.any(Object) });
   });
 
   it("evaluate reports good / bad / unknown per check", () => {

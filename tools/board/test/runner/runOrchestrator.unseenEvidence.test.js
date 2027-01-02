@@ -61,6 +61,10 @@ function makeStore(initialTasks) {
       tasks.set(id, merged);
       return { ...merged };
     },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
+    },
     async create(task) {
       tasks.set(task.id, { ...task });
       return { ...task };

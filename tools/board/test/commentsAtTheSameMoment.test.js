@@ -432,6 +432,126 @@ describe.each(STORES)("comments at the same moment (%s store)", (kind) => {
     warn.mockRestore();
   });
 
+  const NAMELESS = { "Content-Type": "application/json" };
+  const gateOf = (card) => [card.status, card.requires_approval, card.approved_by, card.approved_at];
+
+  describe.each([["a named human", HUMAN], ["a nameless caller", NAMELESS], ["an agent", AGENT]])("no gate on a finished card: %s", (_who, headers) => {
+    it.each(["done", "retired"])("one request cannot add the gate and move the card to %s", async (status) => {
+      const task = await createTask({ status: "review" });
+      expect((await patch(task.id, { status, requires_approval: true }, headers)).status).toBe(409);
+      expect(gateOf(await store.get(task.id))).toEqual(["review", false, null, null]);
+    });
+    it.each(["done", "retired"])("the gate cannot be added to a card that is already %s", async (status) => {
+      const task = await createTask({ status });
+      for (const body of [{ requires_approval: true }, { requires_approval: true, status }]) {
+        expect((await patch(task.id, body, headers)).status).toBe(409);
+      }
+      expect(gateOf(await store.get(task.id))).toEqual([status, false, null, null]);
+    });
+    it.each(["done", "retired"])("a gated card cannot be created as %s", async (status) => {
+      const before = (await store.list()).length;
+      for (const record of [{}, { approved_by: "Ann", approved_at: "2027-01-01" }]) {
+        const body = JSON.stringify({ title: "x", phase: 1, status, requires_approval: true, ...record });
+        expect((await fetch(`${baseUrl}/api/tasks`, { method: "POST", headers, body })).status).toBe(409);
+      }
+      expect(await store.list()).toHaveLength(before);
+    });
+    it.each([1, 0, "true", "false", "", null, {}, []])("the flag must be true or false, not %j", async (value) => {
+      const res = await fetch(`${baseUrl}/api/tasks`, { method: "POST", headers, body: JSON.stringify({ title: "x", phase: 1, requires_approval: value }) });
+      expect(res.status).toBe(400);
+      const task = await createTask({ status: "review", requires_approval: true });
+      expect((await patch(task.id, { requires_approval: value }, headers)).status).toBe(headers === AGENT ? 409 : 400);
+      expect(gateOf(await store.get(task.id))).toEqual(["review", true, null, null]);
+    });
+  });
+
+  it("what was allowed with the gate stays allowed", async () => {
+    const open = await createTask({ status: "review" });
+    expect((await patch(open.id, { requires_approval: true })).status).toBe(200);
+    expect((await patch(open.id, { requires_approval: true, status: "done" })).status).toBe(200);
+    const approved = await store.get(open.id);
+    expect([approved.status, Boolean(approved.approved_by), Boolean(approved.approved_at)]).toEqual(["done", true, true]);
+    const retired = await createTask({ status: "review", requires_approval: true });
+    expect((await patch(retired.id, { requires_approval: true, status: "retired" })).status).toBe(200);
+    expect(gateOf(await store.get(retired.id))).toEqual(["retired", true, null, null]);
+    const finished = await createTask({ status: "done" });
+    expect((await patch(finished.id, { requires_approval: true, status: "review" })).status).toBe(200);
+    expect(gateOf(await store.get(finished.id))).toEqual(["review", true, null, null]);
+    const cleared = await createTask({ status: "review", requires_approval: true });
+    expect((await patch(cleared.id, { requires_approval: false })).status).toBe(200);
+    expect(gateOf(await store.get(cleared.id))).toEqual(["review", false, null, null]);
+  });
+
+  it("a nameless request that saw no gate cannot clear one that was set since", async () => {
+    const task = await createTask({ status: "review" });
+    const { held, other } = await race(
+      '"requires_approval":false',
+      () => patch(task.id, { requires_approval: false }, NAMELESS),
+      () => patch(task.id, { requires_approval: true })
+    );
+    expect([held.status, other.status]).toEqual([409, 200]);
+    expect(gateOf(await store.get(task.id))).toEqual(["review", true, null, null]);
+  });
+
+  it.each(["done", "retired"])("a gate for an open card is refused when the card is %s by then", async (status) => {
+    const task = await createTask({ status: "review" });
+    const { held, other } = await race(
+      '"requires_approval":true',
+      () => patch(task.id, { requires_approval: true }),
+      () => patch(task.id, { status }, NAMELESS)
+    );
+    expect([held.status, other.status]).toEqual([409, 200]);
+    expect(gateOf(await store.get(task.id))).toEqual([status, false, null, null]);
+  });
+
+  it("clearing the gate is refused when the card was approved by then, and the approval stays", async () => {
+    const task = await createTask({ status: "review", requires_approval: true });
+    const { held, other } = await race(
+      '"requires_approval":false',
+      () => patch(task.id, { requires_approval: false }),
+      () => patch(task.id, { status: "done" }, named("DennieSeth"))
+    );
+    expect([held.status, other.status]).toEqual([409, 200]);
+    const after = await store.get(task.id);
+    expect([after.status, after.requires_approval, after.approved_by]).toEqual(["done", true, "DennieSeth"]);
+  });
+
+  it("a comment and a new title do not stop a change of the gate", async () => {
+    const task = await createTask({ status: "review" });
+    const { held, other } = await race(
+      '"requires_approval":true',
+      () => patch(task.id, { requires_approval: true }),
+      async () => {
+        await comment(task.id, { author: "Ann", text: "meanwhile" });
+        return patch(task.id, { title: "renamed" });
+      }
+    );
+    expect([held.status, other.status]).toEqual([200, 200]);
+    const after = await store.get(task.id);
+    expect([after.title, after.requires_approval, texts(after)]).toEqual(["renamed", true, ["meanwhile"]]);
+  });
+
+  it.each([
+    ["done by an agent", { status: "done" }, AGENT],
+    ["done by a person", { status: "done" }, HUMAN],
+    ["retired by a nameless caller", { status: "retired" }, NAMELESS],
+    ["cleared by a nameless caller", { requires_approval: false }, NAMELESS]
+  ])("a card that is created after the read is not changed unchecked: %s", async (_what, body, headers) => {
+    const get = store.get.bind(store);
+    const update = store.update.bind(store);
+    let blind = true;
+    store.get = async (id) => (blind ? null : get(id));
+    store.update = async (...args) => {
+      blind = false;
+      return update(...args);
+    };
+    await store.create(makeTask({ id: "T-9001", status: "review", requires_approval: true }));
+    const res = await patch("T-9001", body, headers);
+    blind = false;
+    expect(res.status).toBe(404);
+    expect(gateOf(await get("T-9001"))).toEqual(["review", true, null, null]);
+  });
+
   it("a card that is deleted while a comment is written does not come back", async () => {
     const task = await createTask({ status: "in-progress" });
     const hold = holdWrite(store, carries("late"));
