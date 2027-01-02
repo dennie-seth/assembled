@@ -346,6 +346,10 @@ function makeHarness({ startIso, trigger, agent = "infra" }) {
     async get(id) {
       return tasks.has(id) ? { ...tasks.get(id) } : null;
     },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
+    },
     async update(id, u) {
       const m = { ...tasks.get(id), ...u, id };
       tasks.set(id, m);

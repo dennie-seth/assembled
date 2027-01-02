@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { parseTask } from "./taskParser.js";
-import { APPROVAL_RECORD_FIELDS, REQUIRES_APPROVAL_FIELD } from "./approvalGate.js";
+import { APPROVAL_RECORD_FIELDS, REQUIRES_APPROVAL_FIELD, addsGateToEndedCard } from "./approvalGate.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -10,6 +10,24 @@ const CARD_FILE_RE = /^tasks\/[^/]+\.md$/;
 /** Whether `filePath` (repo-relative, forward-slashed) is a top-level tasks/*.md card file. */
 export function isCardFile(filePath) {
   return CARD_FILE_RE.test(filePath);
+}
+
+/** T-0564: a new card may have the gate, but no approval record, and it may not start finished behind it. */
+function newCardViolations({ file, newRaw }) {
+  let task;
+  try {
+    task = parseTask(newRaw);
+  } catch {
+    return [{ file, message: "the new card cannot be read, so its approval fields cannot be checked" }];
+  }
+  const violations = APPROVAL_RECORD_FIELDS.filter((field) => task[field] != null).map((field) => ({
+    file,
+    message: `${field} set on the new card ${task.id} -- the approval record is written only when a human approves the card, never by a planner run`
+  }));
+  if (addsGateToEndedCard(null, task)) {
+    violations.push({ file, message: `the new card ${task.id} has ${REQUIRES_APPROVAL_FIELD} and is already ${task.status} -- create it open` });
+  }
+  return violations;
 }
 
 /**
@@ -54,7 +72,10 @@ export function checkPlannerDiffGuard(changes = []) {
       continue;
     }
 
-    if (status === "added") continue;
+    if (status === "added") {
+      violations.push(...newCardViolations(change));
+      continue;
+    }
 
     const { oldRaw, newRaw } = change;
     if (typeof oldRaw !== "string" || typeof newRaw !== "string") continue;
@@ -85,6 +106,13 @@ export function checkPlannerDiffGuard(changes = []) {
       violations.push({
         file,
         message: `${REQUIRES_APPROVAL_FIELD} removed from ${oldTask.id} -- a planner run may add the approval gate but never remove it; only a named human may`
+      });
+    }
+
+    if (addsGateToEndedCard(oldTask, newTask)) {
+      violations.push({
+        file,
+        message: `${REQUIRES_APPROVAL_FIELD} added to ${oldTask.id}, which is already ${newTask.status} -- a gate is added to an open card only`
       });
     }
 
@@ -123,7 +151,8 @@ const STATUS_MAP = { A: "added", M: "modified", D: "deleted", R: "renamed", C: "
  * unit-testable without touching git.
  */
 export async function collectTasksDiff({ cwd, baseRef = "develop" }) {
-  const { stdout } = await git(["diff", "--name-status", `${baseRef}...HEAD`, "--", "tasks/"], cwd);
+  const { stdout } = await git(["diff", "--no-renames", "--name-status", `${baseRef}...HEAD`, "--", "tasks/"], cwd);
+  // T-0564: --no-renames, so a card that is moved to another id is a deleted and a new card.
   const lines = stdout
     .split("\n")
     .map((line) => line.trim())

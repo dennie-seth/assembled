@@ -134,6 +134,40 @@ describe("checkPlannerDiffGuard", () => {
     expect(report.ok).toBe(true);
   });
 
+  // T-0564
+  it.each([
+    ["approved_by", { requires_approval: true, approved_by: "DennieSeth" }],
+    ["approved_at", { requires_approval: true, approved_at: "2027-01-01T00:00:00.000Z" }],
+    ["approved_by", { approved_by: "DennieSeth", approved_at: "2027-01-01T00:00:00.000Z" }],
+    ["create it open", { requires_approval: true, status: "done" }],
+    ["create it open", { requires_approval: true, status: "retired" }]
+  ])("catches a new card that gets around the gate: %s, %j", (message, fields) => {
+    const newRaw = serializeTask(task({ id: "T-0009", ...fields }));
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0009.md", status: "added", newRaw }]);
+
+    expect(report.ok).toBe(false);
+    expect(report.violations.map((v) => v.message).join("\n")).toContain(message);
+  });
+
+  it("catches a new card that it cannot read", () => {
+    expect(checkPlannerDiffGuard([{ file: "tasks/T-0009.md", status: "added", newRaw: "no card" }]).ok).toBe(false);
+  });
+
+  it.each(["done", "retired"])("catches the gate being added to a card that is already %s", (status) => {
+    const oldRaw = serializeTask(task({ status }));
+    const newRaw = serializeTask(task({ status, requires_approval: true }));
+    const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "modified", oldRaw, newRaw }]);
+
+    expect(report.ok).toBe(false);
+    expect(report.violations[0].message).toMatch(/requires_approval added/);
+  });
+
+  it("allows other edits of a gated card that a person retired", () => {
+    const oldRaw = serializeTask(task({ status: "retired", requires_approval: true }));
+    const newRaw = serializeTask(task({ status: "retired", requires_approval: true, title: "Reworded" }));
+    expect(checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "modified", oldRaw, newRaw }]).ok).toBe(true);
+  });
+
   it("catches a card file deletion", () => {
     const report = checkPlannerDiffGuard([{ file: "tasks/T-0001.md", status: "deleted" }]);
 
@@ -304,5 +338,23 @@ describe("collectTasksDiff", () => {
 
     expect(report.ok).toBe(false);
     expect(report.violations[0].message).toMatch(/status/i);
+  });
+
+  // T-0564: git would show this as one renamed card with nothing protected changed.
+  it("shows a gated card that is moved to another id as deleted and new, so the guard refuses it", async () => {
+    const gated = { status: "retired", requires_approval: true };
+    await git(["checkout", "develop"], repoRoot);
+    await fs.writeFile(path.join(repoRoot, "tasks", "T-0001.md"), serializeTask(task({ id: "T-0001", ...gated })), "utf8");
+    await git(["add", "-A"], repoRoot);
+    await git(["commit", "-m", "gated"], repoRoot);
+    await git(["checkout", "-b", "feature/rename"], repoRoot);
+    await git(["mv", "tasks/T-0001.md", "tasks/T-0009.md"], repoRoot);
+    await fs.writeFile(path.join(repoRoot, "tasks", "T-0009.md"), serializeTask(task({ id: "T-0009", ...gated })), "utf8");
+    await git(["add", "-A"], repoRoot);
+    await git(["commit", "-m", "moved"], repoRoot);
+
+    const changes = await collectTasksDiff({ cwd: repoRoot, baseRef: "develop" });
+    expect(changes.map((c) => [c.file, c.status])).toEqual([["tasks/T-0001.md", "deleted"], ["tasks/T-0009.md", "added"]]);
+    expect(checkPlannerDiffGuard(changes).violations.map((v) => v.file)).toEqual(["tasks/T-0001.md", "tasks/T-0009.md"]);
   });
 });

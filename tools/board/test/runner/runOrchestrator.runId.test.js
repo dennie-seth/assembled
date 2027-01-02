@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 /**
  * T-0396: the board threads its own run id (the same id `createRunLog` derives for
  * `tasks/.runs/<id>.jsonl`) through to (a) the spawned child's `BOARD_RUN_ID` env var, via
@@ -46,6 +49,10 @@ function makeStore(initialTasks) {
   return {
     async get(id) {
       return tasks.has(id) ? { ...tasks.get(id) } : null;
+    },
+    async addComment(id, comments, { patch = {} } = {}) {
+      const existing = await this.get(id);
+      return this.update(id, { ...patch, comments: [...(existing.comments ?? []), ...[].concat(comments)] });
     },
     async update(id, updates) {
       const existing = tasks.get(id);
@@ -147,11 +154,6 @@ function makeOrchestrator({ store, git, runner, worktreesDir, buildPromptFn }) {
     readVerdictEntriesFn: async () => [],
     appendVerdictEntryFn: async () => {}
   });
-}
-
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n));
-  return runner.spawnedChildren[n - 1];
 }
 
 async function runToPass(orchestrator, runner, id) {
