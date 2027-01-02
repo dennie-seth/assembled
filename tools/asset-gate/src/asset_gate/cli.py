@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -136,20 +138,32 @@ def _cmd_character_motion_fidelity_sweep(args: argparse.Namespace) -> int:
     return _report_and_exit(results)
 
 
-_PACKAGE_REPO_ROOT = Path(__file__).resolve().parents[4]
+def _names_shipped_tree(path: Path) -> bool:
+    """True when the path has a folder `assets` directly followed by `final`,
+    compared without regard to letter case (a drive that ignores case names
+    `assets/Final` the same folder)."""
+    parts = [part.lower() for part in path.parts]
+    return any(a == "assets" and b == "final" for a, b in zip(parts, parts[1:]))
 
 
 def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
     """`--evidence` is for renders kept outside the shipped tree, and the
-    report must name the file it really read (T-0535). Both are refusals, not
-    check failures: nothing is reported."""
+    report must name the file it really read (T-0535, T-0539). Both are
+    refusals, not check failures: nothing is reported. Shipped images are known
+    by their path alone, as given and as resolved, so no repository location is
+    needed."""
+    given = Path(os.path.abspath(args.image))
     image = Path(args.image).resolve()
-    for root in {_PACKAGE_REPO_ROOT, Path(args.repo_root).resolve()}:
-        if image.is_relative_to(root / "assets" / "final"):
-            raise ValueError(
-                f"--evidence refuses {args.image}: it resolves into {root / 'assets/final'}, "
-                "and shipped sheets go through character-gate without --evidence"
-            )
+    shipped_root = (Path(args.repo_root).resolve() / "assets" / "final").parts
+    if (
+        _names_shipped_tree(given)
+        or _names_shipped_tree(image)
+        or image.parts[: len(shipped_root)] == shipped_root
+    ):
+        raise ValueError(
+            f"--evidence refuses {args.image}: it is under assets/final, "
+            "and shipped sheets go through character-gate without --evidence"
+        )
     if args.sheet_name and Path(args.sheet_name).resolve() != image:
         raise ValueError(
             f"--sheet-name {args.sheet_name!r} is not the file read ({args.image}); "
@@ -160,13 +174,18 @@ def _refuse_unsafe_evidence_input(args: argparse.Namespace) -> None:
 def _cmd_character_gate_report(args: argparse.Namespace) -> int:
     if args.evidence:
         _refuse_unsafe_evidence_input(args)
-    sheet = Image.open(args.image)
+    if args.evidence:
+        # One reading: the checksum and the opened image come from the same bytes.
+        data = Path(args.image).read_bytes()
+        sheet = Image.open(io.BytesIO(data))
+    else:
+        sheet = Image.open(args.image)
     provenance = json.loads(args.provenance.read())
     if args.evidence:
         report = character_mod.build_evidence_gate_report(
             sheet,
             provenance,
-            sheet_sha256=hashlib.sha256(Path(args.image).read_bytes()).hexdigest(),
+            sheet_sha256=hashlib.sha256(data).hexdigest(),
             cols=args.cols,
             rows=args.rows,
             cell_px=args.cell_px,
