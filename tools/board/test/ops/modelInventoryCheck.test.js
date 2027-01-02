@@ -299,6 +299,7 @@ describe("check_model_inventory()", () => {
     // that it is not left. 5 MB are far above the limit and harmless if nothing stops them.
     it.each([
       ["prints too much", `head -c 5000000 /dev/zero | tr '\\0' x; exit 0`, /printed more than/],
+      ["goes on after it printed too much", `head -c 5000000 /dev/zero | tr '\\0' x; exec sleep 8`, /timed out after/],
       ["prints nothing and does not end", "exec sleep 8", /timed out after/],
       ["closes its output and does not end", "exec sleep 8 >/dev/null", /timed out after/],
       [
@@ -316,6 +317,28 @@ describe("check_model_inventory()", () => {
       expect(Date.now() - started).toBeLessThan(6000);
       expect(fs.existsSync(`/proc/${fs.readFileSync(pid, "utf8").trim()}`)).toBe(false);
     }, 20000);
+    it("gives up on a script that does not end even after it was killed", () => {
+      // No real process: every wait of this one runs out.
+      const calls = path.join(dir, "calls");
+      const setup = [
+        "import subprocess",
+        "calls = []",
+        "class Stuck:",
+        "    def __init__(self, args, **kw): self.args = args",
+        "    def wait(self, timeout=None):",
+        "        calls.append(['wait', timeout])",
+        `        with open(${JSON.stringify(calls)}, 'w') as f: json.dump(calls, f)`,
+        "        if timeout is None: raise SystemExit('waited without a limit')",
+        "        raise subprocess.TimeoutExpired(self.args, timeout)",
+        "    def kill(self): calls.append(['kill'])",
+        "subprocess.Popen = Stuck"
+      ].join("\n");
+      const r = run("", setup);
+      expect(r.status).toBe("WARN");
+      expect(r.summary).toMatch(/ran longer than 60 seconds and could not be ended/);
+      expect(r.details).toEqual([]);
+      expect(JSON.parse(fs.readFileSync(calls, "utf8"))).toEqual([["wait", 60], ["kill"], ["wait", 5]]);
+    });
     it("never keeps more than the limit on disk, whatever the script does about the refusal", () => {
       const size = path.join(dir, "size");
       fs.writeFileSync(
