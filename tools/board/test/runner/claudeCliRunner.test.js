@@ -35,6 +35,17 @@ describe("ClaudeCliRunner argv construction", () => {
     expect(runner).toBeInstanceOf(AgentRunner);
   });
 
+  it.each([
+    ["in its own memory-limited scope", true],
+    ["without one", false]
+  ])("starts every agent, %s, without the user's own settings, plugins and connectors", (_how, scoped) => {
+    const runner = new ClaudeCliRunner({ spawnFn: vi.fn(), hostEnv: {}, scopeAvailable: () => scoped });
+    const { args } = runner.buildInvocation({ task: TASK, prompt: "x", allowedTools: ["Read"], worktreeDir: "/wt", model: "sonnet" });
+    expect(args[args.indexOf("--setting-sources") + 1]).toBe("project"); // not "user", not "local"
+    expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--mcp-config");
+  });
+
   it("constructs the exact argv for a task run -- the prompt is never one of its elements (T-0291: argv has a MAX_ARG_STRLEN ceiling; the prompt travels over stdin instead, see start())", () => {
     const runner = new ClaudeCliRunner({ spawnFn: vi.fn(), hostEnv: {} });
     const invocation = runner.buildInvocation({
@@ -52,6 +63,9 @@ describe("ClaudeCliRunner argv construction", () => {
       "--verbose",
       "--allowedTools",
       "Read Write Bash(git:*)",
+      "--setting-sources",
+      "project",
+      "--strict-mcp-config",
       "--settings",
       invocation.args[invocation.args.indexOf("--settings") + 1]
     ]);
