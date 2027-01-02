@@ -7,7 +7,9 @@ GPU, 8 GB VRAM, driver 581.57 / CUDA 13.0.
 
 Installed ACE-Step (music generation foundation model) so the AudioAgent
 (T-0082) can drive it. Same host-placement rationale as
-`docs/comfyui-setup.md` (T-0070) — WSL has no GPU passthrough here.
+`docs/comfyui-setup.md` (T-0070) — WSL had no GPU passthrough when this was written (2026-08-02). It has since:
+`docs/lora-training-env.md` records `nvidia-smi` and CUDA PyTorch working inside WSL (re-checked 2026-08-12).
+This install stays on the Windows host as set up.
 
 ## Install
 
@@ -231,7 +233,7 @@ New-NetFirewallRule -DisplayName "ACE-Step 8001 (WSL)" -Direction Inbound -Proto
 inside WSL if it ever changes.) Re-verify after applying with:
 
 ```sh
-wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8001/health"
+wsl -d Ubuntu-24.04 -- bash -lc "curl -s http://172.18.192.1:8001/health"
 ```
 
 ### Manual live smoke (not run by this agent — WSL can't reach this port yet)

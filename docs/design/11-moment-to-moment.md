@@ -94,13 +94,15 @@ Mix freely per room — level design's call, same precedent as §5.
 
 **Notes as hints:** a note can give the solution — and, per `02` §4, can also lie about it. A required gate is therefore not automatically trustworthy. This extends the existing epistemic-ambiguity pillar to puzzles rather than introducing a new risk: a false "solution" note is a legitimate, supported play, same as a false hazard warning.
 
-**Item rewards:** a puzzle may grant an item on solve, instead of or alongside opening a gate. The reward draws from the **existing capped spawn pool** (`07` §4) — the puzzle is a guaranteed delivery point, not a new source, so INV-6 holds without special-casing. Re-granting requires the puzzle's session-tier unlock to decay and be re-solved: the same decay rule that already governs re-exploration value, applied for free to items too.
+**Item rewards:** a puzzle may grant an item on solve, instead of or alongside opening a gate. The reward draws from the **existing capped spawn pool** (`07` §4) — the puzzle is a delivery point, not a new source. Re-granting requires the puzzle's session-tier unlock to decay and be re-solved: the same decay rule that already governs re-exploration value, applied for free to items too.
+
+**Exception: a chain-tear key is always delivered (DL-38).** It is a gate, not loot. Room under the cap is used first; if there is none, the puzzle makes one extra key, as a named exception to INV-6. A solve grants it at most once in each decay period of the puzzle, for each identity and variant. It grants none while the tear is open for this identity and variant, or while the solver already holds a key of this type. A player who lost the key can earn it again once the puzzle has decayed.
 
 ---
 
 ## 7. Climax Rooms
 
-A **climax room** is a named room type: a guaranteed delivery *point* for the highest-tier item currently hosted by the player's universe — same precedent as puzzle item rewards (§6) and tear pockets (`12` §3). It draws from the **existing capped spawn pool**, not a new source, so INV-6 holds without special-casing.
+A **climax room** is a named room type: a guaranteed delivery *point* for the highest-tier item currently hosted by the player's universe — same precedent as ordinary puzzle rewards (§6) and tear pockets (`12` §3). The exception for chain-tear keys in §6 never applies to this slot. It draws from the **existing capped spawn pool**, not a new source, so INV-6 holds without special-casing.
 
 **"Guaranteed" means guaranteed-if-available.** Under the hosting model (`04` §4): a unique surfaces there if one is currently hosted by that universe; otherwise a rare; otherwise the room is empty. It is the *priority delivery target*, not a mint.
 
@@ -135,3 +137,4 @@ A climax room may sit anywhere in the layout, including an optional branch — i
 | 2026-08-01 | Initial — sensor kit, hiding, trap/lock resolved for A-I | Claude, rev. pending |
 | 2026-08-02 | v2: **M-5 resolved** (switch-locked doors = Session tier); M-1 added (noise model still an inferred default); audio-fairness cross-ref to P-5; A-I closed | Claude, rev. pending |
 | 2026-08-02 | v3: **§7 Climax Rooms added** (D-21) — guaranteed delivery point for the highest-tier hosted item, capped one per archetype; resolves the Clearance Chit testability gap raised against `14` | Claude, rev. @DennieSeth |
+| 2027-01-01 | **T-0522, after the review of PR 526:** §6 says when a puzzle grants a chain-tear key, also above the cap; §7 is not affected (DL-38; basis DL-13 and DL-17) | Claude, rev. pending |

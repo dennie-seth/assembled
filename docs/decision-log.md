@@ -2067,7 +2067,7 @@ identity-stability cap from DL-31)
 | `player_crouch_hide_sheet_v1` | 0.4486 | 0.8750 | fails |
 | `player_die_sheet_v1` | 0.4067 | 0.1875 | fails |
 
-These are not near-misses on either measure. [T-0419](T-0419) also *regenerated* the three v2
+These are not near-misses on either measure. T-0419 also *regenerated* the three v2
 sheets on GPU (39 jobs) and they came back worse on pose fidelity — "generate better ones" was
 already tried and failed empirically, not merely assumed to be hopeless.
 
@@ -2076,8 +2076,8 @@ already tried and failed empirically, not merely assumed to be hopeless.
 They were pipeline artifacts, never shipped game assets.
 
 **The poses are not abandoned.** Every P0 successor already `depends_on: ['T-0338']` and
-names it as the replacement: [T-0260](T-0260)/[T-0261](T-0261) (hide/action),
-[T-0267](T-0267)/[T-0268](T-0268)/[T-0269](T-0269) (sitting) — `move` is T-0338's own primary
+names it as the replacement: T-0260/T-0261 (hide/action),
+T-0267/T-0268/T-0269 (sitting) — `move` is T-0338's own primary
 deliverable.
 
 ### Precedent
@@ -2086,7 +2086,7 @@ Commit `70a0f0a7` removed LoRA checkpoints from `assets/final/lora/` for the ide
 an asset that should not be a *final* asset is moved out of `assets/final/`, not deleted and not
 patched around in the gate. This is the same move applied to `character/`.
 
-### Why this is not [T-0419](T-0419)'s gate-weakening mistake
+### Why this is not T-0419's gate-weakening mistake
 
 T-0419's reviewer correctly failed a change that deleted `test_frame_consistency` so regenerated
 pixels would pass — editing the *check* to fit the asset. This card does the opposite: the asset
@@ -2540,3 +2540,70 @@ branch board/approval-data", with the note "list pushes to develop end" (message
 
 - Switching CI to read the branch. The push to develop goes on unchanged until the next card.
 - The timer and service units, the 24-hour limit and GitHub settings.
+
+## DL-38 — The chain-tear key: its unlock, and its delivery by the puzzle
+
+**Date:** 2026-12-29
+**Raised by:** T-0522, after DL-13, DL-14 and DL-17 left these points open. Rules 5 to 9 were raised by
+the reviews of PR 526.
+**Decided by:** Claude and Codex, from DL-13 and from the net protocol (`03`): rules 1 to 4 on 29 December
+2026, rules 5 to 9 on 1 January 2027. None of them is a decision of Dennie's. Dennie can reverse any of them.
+**Status:** DECIDED. Takes effect once T-0522 is merged to develop.
+**Applies to:** `03` sections 3 to 5, `04` sections 4, 6 and 7, `07` sections 2 to 4, `08` INV-3, INV-6, INV-7
+and INV-8, `10` sections 3 and 4, `11` sections 6 and 7, `12` sections 3a and 4, `14`, `16` section 2, `19`,
+and the simulator, game code and server cards that follow.
+
+### Decision
+
+The basis is DL-13: the chain-tear key is a rare-tier puzzle reward, a used key is transferred and
+not destroyed, and an opened tear lasts about one week for the same identity and variant.
+
+1. If the week of an open chain tear ends during a run, the tear stays open until that run ends. A
+   collapse of the universe still ends it at once.
+2. Chain tears do not count towards the final race in `10` section 4. That race is about locks that
+   a unique opened. It also does not replace the exit condition in `01` section 5, which needs several
+   uniques held at the same time.
+3. A key used on a lock that is already open is refused. The player keeps the key, and the lock
+   keeps its expiry time. The protocol reason is 3006 `ALREADY_UNLOCKED`, outcome `lost`.
+4. An unlock that spends an item is a transfer of the kind `use`. It goes through `POST /v1/unlocks` only
+   and carries a `transfer_id` from the client. Spending the item, the unlock and the receipt are one
+   transaction. A stored receipt is returned before anything asks whether the lock is open. The receipt
+   keeps the original `expires_at`, on success and on 3006. An unlock without an item carries no
+   `transfer_id`.
+5. **The puzzle always delivers its chain-tear key,** at every population size. The key is a gate, not
+   loot: at P = 1 or 2 the cap for a rare type can be 0, and nobody could go on. Room under the cap is used
+   first. If there is none, one extra key is made. It counts in `count(T)`. This is the only exception
+   to INV-6. The Climax slot is separate (DL-17) and has no exception.
+   *(Claude and Codex, 1 January 2027. Dennie can reverse it.)*
+6. **Repeat keys are limited.** At most one key in each decay period of the puzzle (`11` section 6), for each
+   identity and variant. None while this tear is open for this identity and variant, and none while the
+   solver holds a key of this type. A player who lost the key can earn it again once the puzzle has decayed.
+   *(Claude and Codex, 1 January 2027. Dennie can reverse it.)*
+7. **Extra keys leave the world when they bleed.** A chain-tear key that bleeds while its type is above its
+   cap does not land. Every other transfer moves it as usual, and using it never destroys it (DL-13).
+   *(Claude and Codex, 1 January 2027. Dennie can reverse it.)*
+8. **A solo player's used key comes back.** If there is no other player, a used chain-tear key lands in the
+   user's own universe. *(Claude and Codex, 1 January 2027. Dennie can reverse it.)*
+9. **Hospital's two vials belong to the puzzle** (`19` section 5). They are always there while it is unsolved,
+   and they are not economy items. *(Claude and Codex, 1 January 2027. Dennie can reverse it.)*
+
+**Not built yet.** These rules say how the game must behave. No code does it yet. The server can move a used
+item and write its unlock in one step, but it has no route for it, no receipt with an `expires_at`, and no
+puzzle rewards. The game does not grant either key from a puzzle, and Hospital and its vials are not built. The
+simulator does not know rules 5 to 9. Each needs its own card.
+
+**What limits farming, and what does not.** One identity gets at most one key for each variant in each
+decay period of the puzzle. That limits how fast keys are made. A player can still earn more with other
+variants or a new identity (`09` section 4), after giving the earlier key away. So there is no fixed limit for
+how many keys exist, also because keys that players keep passing on never bleed. The simulator should
+measure this before another limit is added.
+
+### Not decided here
+
+- The exact time that a chain tear stays open. It starts at about one week and has its own setting, separate
+  from the unique-keyed tier.
+- Whether the wait for the puzzle's decay after a lost key is too long. That is for playtests.
+- The wording of `16` section 2 on gates ("the unique-keyed unlock economy") and the closing lines of
+  `docs/DESIGN.md` ("One card each"), which still speak of the chain-tear key as open. Both are
+  outside T-0522's scope.
+- The exact lengths of the Tactical and Session tiers (T-3 in `10`).

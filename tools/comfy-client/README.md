@@ -25,21 +25,21 @@ is reserved for generation *content*: `assets/src/` recipes and
 `assets/final/` curated output). This package is HTTP/orchestration
 tooling with no generation content of its own.
 
-## Why ComfyUI isn't reachable yet
+## Where ComfyUI runs, and how WSL reaches it
 
 ComfyUI (T-0070) runs on the **Windows host** (`F:\ComfyUI`, port 8188,
-`sd_xl_base_1.0` checkpoint) — it needs direct GPU access, so it can't run
-inside WSL. As of this writing WSL cannot reach it: Windows Firewall has
-pre-existing Block rules for `python.exe` that silently drop traffic from
-the WSL vEthernet adapter. See `docs/comfyui-setup.md` for the full
-diagnosis and the exact `New-NetFirewallRule`/`Set-NetFirewallRule` fix
-(a system-setting change, done by hand, not by an agent).
+`sd_xl_base_1.0` checkpoint) — it was installed there before GPU access in
+WSL was confirmed, and it stays there. WSL reaches it at the gateway IP (`docs/comfyui-setup.md`, "Determinism", records a live
+`GET /system_stats` returning 200 from WSL). When T-0070 was written, a Windows Firewall
+Block rule for `python.exe` silently dropped TCP traffic from the WSL vEthernet adapter; the diagnosis
+and the two steps that fix it (the Block rule out of the way, then a rule limited to port 8188) are in `docs/comfyui-setup.md`
+("Reachability", a system-setting change made by hand, not by an agent).
 
 **Consequence for this package:** everything is built and unit-tested
 against a **mocked** ComfyUI HTTP server (`responses` lib) — no live call
 happens in `tests/` or in CI (`.github/workflows/ci-comfy-client.yml`).
 The live path is fully wired and configurable; see "Manual live smoke"
-below for how to actually exercise it once the firewall is open.
+below for how to exercise it.
 
 ## Base-URL resolution (`base_url.py`)
 
@@ -52,8 +52,7 @@ restarts. Resolution order, in `resolve_base_url()`:
    `ip route show default`, combined with `COMFYUI_PORT` (default `8188`).
 
 ```sh
-# fixed override, e.g. once the firewall rule is applied and the gateway
-# IP is known to be stable for this session:
+# fixed override, when the gateway IP is known to be stable for this session:
 export COMFYUI_BASE_URL=http://172.18.192.1:8188
 
 # or just override the port and let the gateway IP resolve live:
@@ -151,10 +150,9 @@ still does.
 conditioning on, once a second or third concept sheet for the same
 archetype needs to stay visually consistent with the first approved one.
 
-## Manual live smoke (not run by this agent -- WSL can't reach ComfyUI yet)
+## Manual live smoke (not run by CI)
 
-Once the firewall rule in `docs/comfyui-setup.md` is applied by hand and
-re-verified reachable, run **one** real generation end to end:
+With ComfyUI reachable (`docs/comfyui-setup.md`), run **one** real generation end to end:
 
 ```sh
 cd tools/comfy-client
