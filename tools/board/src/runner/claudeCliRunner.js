@@ -304,6 +304,11 @@ export class ClaudeCliRunner extends AgentRunner {
       "--verbose",
       "--allowedTools",
       allowedTools.join(" "),
+      // Only what the project itself brings: without these two, claude also loads the user's own
+      // instructions, settings and plugins, CLAUDE.local.md, and the connectors of the user's account.
+      "--setting-sources",
+      "project",
+      "--strict-mcp-config",
       "--settings",
       buildClaudeDirBashHookSettings()
     ];
