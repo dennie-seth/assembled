@@ -560,14 +560,21 @@ export class RunOrchestrator {
    */
   _startHeartbeat(taskId) {
     if (!this.heartbeatIntervalMs || this.heartbeatIntervalMs <= 0) return () => {};
+    let stopped = false;
     const beat = () => {
-      const marker = this._lastRunMarker.get(taskId) ?? { pid: null, runLogPath: null };
+      // The marker is read once, and the write is only allowed while it is still the current one
+      // (T-0525): a beat that was queued before a newer phase, or before the clear at the end of
+      // the run, writes nothing.
+      const current = this._lastRunMarker.get(taskId);
+      const marker = current ?? { pid: null, runLogPath: null, scope: null };
       Promise.resolve(
         this.writeRunStateFn({
           runsDir: this.runsDir,
           taskId,
           pid: marker.pid,
           runLogPath: marker.runLogPath,
+          scope: marker.scope,
+          guard: () => !stopped && this._lastRunMarker.get(taskId) === current,
           now: this.now
         })
       ).catch(() => {});
@@ -576,6 +583,7 @@ export class RunOrchestrator {
     const timer = setInterval(beat, this.heartbeatIntervalMs);
     if (typeof timer.unref === "function") timer.unref();
     return () => {
+      stopped = true;
       clearInterval(timer);
       this._lastRunMarker.delete(taskId);
     };
@@ -609,6 +617,15 @@ export class RunOrchestrator {
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
     }
+    // Guards re-entrancy across the whole runCard span, including the auto-retry loop's
+    // FAIL -> next-attempt gap where the phase-level activeRuns map is momentarily empty
+    // (see _runPhase) but the card is still very much in flight -- activeRuns alone would
+    // let a concurrent call slip through in that window. Checked before the status, which
+    // whoever holds the card may have changed by now.
+    if (this.activeCardIds.has(taskId)) {
+      // The code tells cardLaunch.js that no run has begun, so there is no failed run to report.
+      throw Object.assign(new Error(`Task ${taskId} already has an active run`), { code: "RUN_ALREADY_ACTIVE" });
+    }
     if (task.status !== "ready" && task.status !== "review" && task.status !== "blocked") {
       throw new Error(`Cannot run ${taskId}: status is "${task.status}", expected "ready", "review", or "blocked"`);
     }
@@ -619,13 +636,6 @@ export class RunOrchestrator {
     // gets auto-run.
     if (task.agent === "dispatch") {
       throw new Error(`Cannot run ${taskId}: assigned to "dispatch" -- awaiting human/Dispatch pickup, not eligible for automated runs`);
-    }
-    // Guards re-entrancy across the whole runCard span, including the auto-retry loop's
-    // FAIL -> next-attempt gap where the phase-level activeRuns map is momentarily empty
-    // (see _runPhase) but the card is still very much in flight -- activeRuns alone would
-    // let a concurrent call slip through in that window.
-    if (this.activeCardIds.has(taskId)) {
-      throw new Error(`Task ${taskId} already has an active run`);
     }
 
     const branch = `feature/${taskId}`;
@@ -1635,8 +1645,19 @@ export class RunOrchestrator {
     // `claude` child (see claudeCliRunner.js) survived a board restart with the same pid --
     // overwritten on every phase since the implementer and reviewer are separate child
     // processes within one runCard() span.
-    this._lastRunMarker.set(taskId, { pid, runLogPath: runLog.path });
-    await this.writeRunStateFn({ runsDir: this.runsDir, taskId, pid, runLogPath: runLog.path, now: this.now });
+    // T-0525: the scope goes in with the pid, so what is left of this phase can be stopped through
+    // it. A new phase replaces the whole marker; `guard` lets only the current marker write.
+    const marker = { pid, runLogPath: runLog.path, scope: run.scope ?? null };
+    this._lastRunMarker.set(taskId, marker);
+    await this.writeRunStateFn({
+      runsDir: this.runsDir,
+      taskId,
+      pid,
+      runLogPath: runLog.path,
+      scope: marker.scope,
+      guard: () => this._lastRunMarker.get(taskId) === marker,
+      now: this.now
+    });
 
     const events = [];
     let appendChain = Promise.resolve();

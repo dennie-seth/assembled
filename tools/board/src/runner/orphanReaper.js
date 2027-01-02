@@ -7,11 +7,14 @@ import {
   isRunWedged,
   isPidAlive,
   clearRunState,
-  killPidGroup,
   freshestRunLogMtimeForTask,
+  recordedScope,
+  isSameRecordedPhase,
   DEFAULT_HEARTBEAT_STALE_MS,
   DEFAULT_WEDGED_STALE_MS
 } from "./runState.js";
+import { stopRunScope, isScopeActive, listScopeProcesses, DEFAULT_TIMEOUT_MS as SCOPE_CALL_LIMIT_MS } from "./runScope.js";
+import { hashBody, StaleWriteError } from "../lib/taskStore.js";
 import * as gitOps from "./gitOps.js";
 
 const ORPHAN_RECOVERY_DISABLE_VALUES = new Set(["0", "false", "off", "no"]);
@@ -48,7 +51,31 @@ const RECOVERY_NOTE_TEXT =
 
 const WEDGED_NOTE_TEXT =
   "run's process was alive but its log stopped growing (wedged/hung subprocess, e.g. a headless " +
-  "test that never exited); process group killed, reset to blocked for re-run.";
+  "test that never exited); its scope was stopped, reset to blocked for re-run.";
+
+/**
+ * T-0525: how long the reaper waits for a scope to end after SIGTERM, then after SIGKILL. The limits
+ * include the time of every systemd call made in them, the first one too. One look before and one
+ * list of what is left after them come on top, each with its own limit.
+ */
+const DEFAULT_STOP_GRACE_MS = 10_000;
+const DEFAULT_STOP_LIMIT_MS = 10_000;
+const DEFAULT_STOP_POLL_MS = 500;
+/** How often a card that changes under the reaper is read again before the next sweep takes over. */
+const RELEASE_ATTEMPTS = 3;
+
+function unsafeToStopNote(state) {
+  const pid = typeof state?.pid === "number" ? `recorded process id ${state.pid}` : "no recorded process id";
+  return `no scope was recorded for this run (${pid}), so its processes could not safely be stopped and none was signalled.`;
+}
+
+function unverifiedNote(state, scope) {
+  return (
+    `run's recorded process id ${state.pid} is alive, but it could not be established whether it is in scope ` +
+    `${scope.unit} (the scope could not be read) and the run has shown no sign of life; nothing was signalled, ` +
+    "reset to blocked. Check for leftover processes before starting this card again."
+  );
+}
 
 /** AUTO_RECOVER_ORPHANED_RUNS env var: default ON; set to "0"/"false"/"off"/"no" (any case) to disable orphan recovery. */
 export function orphanRecoveryEnabledFromEnv() {
@@ -97,7 +124,7 @@ async function reapCard(
   task,
   { repoRoot, tasksDir, git, taskStoreKind },
   noteText = RECOVERY_NOTE_TEXT,
-  { logger = console, verdict = null, diagnostics = null, runsDir = null, clearRunStateFn = null } = {}
+  { status = "blocked", logger = console, verdict = null, diagnostics = null, runsDir = null, clearRunStateFn = null } = {}
 ) {
   // Fix-plan item #2 (docs/reviews/2026-09-03-run-lifecycle-state-management.md): every reap
   // emits exactly one canonical line, from the single place a reap can happen, so no future call
@@ -105,10 +132,12 @@ async function reapCard(
   // 2026-09-03 eight fired against live runs and the journal recorded none of them, which is why
   // the defect went undiagnosed for a day and why T-0289 settled on the wrong root cause. A reap
   // rewrites a human-visible card -- it is never allowed to be silent.
-  const updated = await store.update(task.id, {
-    status: "blocked",
-    body: appendNote(task.body, "Recovered", noteText)
-  });
+  // Only onto the card as it was read: an edit or a move made since is never overwritten.
+  const updated = await store.update(
+    task.id,
+    { status, body: appendNote(task.body, "Recovered", noteText) },
+    { expected: { status: task.status, bodyHash: hashBody(task.body) } }
+  );
   logger.log(
     `orphan-reaper: reaped card ${task.id} (was ${task.status}) -- verdict=${verdict ?? "n/a"} ` +
       `[${describeRunStatus(diagnostics)}]`
@@ -163,6 +192,8 @@ export function createOrphanReaper({
   store,
   hub,
   activeCardIds,
+  // Called after a sweep that released the last active card, like the orchestrator's own onIdle.
+  onIdle = () => {},
   enabled = orphanRecoveryEnabledFromEnv(),
   // Cross-process ownership (boardOwnership.js). Defaults true so every existing caller and test
   // is unaffected; boardServer.js passes the real answer. A non-owner reaper is inert -- it never
@@ -180,7 +211,13 @@ export function createOrphanReaper({
   readRunStateFn = readRunState,
   isRunLiveFn = isRunLive,
   isRunWedgedFn = isRunWedged,
-  killPidGroupFn = killPidGroup,
+  stopRunScopeFn = stopRunScope,
+  isScopeActiveFn = isScopeActive,
+  listScopeProcessesFn = listScopeProcesses,
+  delayFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  stopGraceMs = DEFAULT_STOP_GRACE_MS,
+  stopLimitMs = DEFAULT_STOP_LIMIT_MS,
+  stopPollMs = DEFAULT_STOP_POLL_MS,
   clearRunStateFn = clearRunState,
   freshestRunLogMtimeForTaskFn = freshestRunLogMtimeForTask,
   statFn = fs.stat,
@@ -198,6 +235,10 @@ export function createOrphanReaper({
   // A runCard()-tracked card already has that path (runOrchestrator.js's own activeCardIds.delete)
   // and must be left alone here even during a transient stale-runstate window between phases.
   const readoptedCardIds = new Set();
+  // What a clean-up found for a card that was moved meanwhile: { state, note }, for releaseMovedCards
+  // in the same sweep, so that nothing is stopped twice.
+  const cleanedUp = new Map();
+  let releasedAny = false;
   let timer = null;
   let disabledOwnershipLogged = false;
 
@@ -236,10 +277,17 @@ export function createOrphanReaper({
     return Boolean(activeCardIds && activeCardIds.has(taskId) && !readoptedCardIds.has(taskId));
   }
 
+  /** Whether a run record is on disk that names a scope: a finished run has none left. */
+  async function hasUnfinishedRecord(taskId) {
+    const state = runsDir ? await readRunStateFn({ runsDir, taskId }) : null;
+    return Boolean(state && recordedScope(state));
+  }
+
   /** Removes only an id this module readopted. Never evicts an orchestrator-owned run. */
   function releaseReadoption(taskId) {
     if (!readoptedCardIds.has(taskId)) return false;
     readoptedCardIds.delete(taskId);
+    releasedAny = true;
     if (activeCardIds && typeof activeCardIds.delete === "function") activeCardIds.delete(taskId);
     return true;
   }
@@ -287,7 +335,8 @@ export function createOrphanReaper({
    * No runsDir configured (e.g. legacy test callers) preserves the pre-fix behavior: always
    * "dead".
    */
-  async function checkRunStatus(taskId) {
+  async function checkRunStatus(taskId, { callLimit = () => SCOPE_CALL_LIMIT_MS } = {}) {
+    const startedAt = now();
     if (!runsDir) return { verdict: "dead", diagnostics: null };
     const state = await readRunStateFn({ runsDir, taskId });
 
@@ -306,12 +355,272 @@ export function createOrphanReaper({
     }
 
     const diagnostics = await gatherDiagnostics(state);
-    const pidConfirmedAlive = typeof state.pid === "number" && isPidAliveFn(state.pid);
-    const live = await isRunLiveFn({ state, now: now(), heartbeatStaleMs, isPidAliveFn });
-    if (!live) return { verdict: "dead", diagnostics };
-    if (!pidConfirmedAlive) return { verdict: "deferred", diagnostics };
+    // T-0525: for a run with a scope, a living recorded pid counts only if it is in that scope --
+    // a number can be another program's by now. Unreadable = unknown, which is neither alive nor
+    // dead: nothing is taken over or signalled on it.
+    const scope = recordedScope(state);
+    let pidConfirmedAlive = typeof state.pid === "number" && isPidAliveFn(state.pid);
+    let membershipUnknown = false;
+    if (scope && pidConfirmedAlive) {
+      const timeoutMs = callLimit(); // asked only now: reading the run's files took time too
+      const members = timeoutMs > 0 ? await listScopeProcessesFn(scope, { timeoutMs }) : null;
+      if (members === null) {
+        pidConfirmedAlive = false;
+        membershipUnknown = true;
+      } else {
+        pidConfirmedAlive = members.includes(state.pid);
+      }
+    }
+    const pidAliveForLiveness = scope ? () => pidConfirmedAlive : isPidAliveFn;
+    const live = await isRunLiveFn({ state, now: now(), heartbeatStaleMs, isPidAliveFn: pidAliveForLiveness });
+    if (!live) return { verdict: membershipUnknown ? "unverified" : "dead", diagnostics, state, scope, startedAt };
+    if (!pidConfirmedAlive) return { verdict: "deferred", diagnostics, state, scope };
     const wedged = await isRunWedgedFn({ state, now: now(), wedgedStaleMs });
-    return { verdict: wedged ? "wedged" : "alive", diagnostics };
+    return { verdict: wedged ? "wedged" : "alive", diagnostics, state, scope };
+  }
+
+  /** Whether the run state on disk still describes the phase `state` was read from. */
+  async function samePhase(taskId, state) {
+    if (!runsDir) return true;
+    const current = await readRunStateFn({ runsDir, taskId });
+    return state ? isSameRecordedPhase(state, current) : !current;
+  }
+
+  /** What is left of `totalMs` since `startedAt`: slow calls count, and so does each wait. */
+  function timeBudget(totalMs, startedAt = now()) {
+    let waited = 0;
+    const left = () => Math.max(0, totalMs - Math.max(waited, now() - startedAt));
+    return {
+      left,
+      /** The limit for one systemd call: its own, or what is left if that is less. */
+      callLimit: () => Math.min(SCOPE_CALL_LIMIT_MS, left()),
+      async wait() {
+        const step = Math.min(stopPollMs, left());
+        if (step === 0) return;
+        await delayFn(step);
+        waited += step;
+      }
+    };
+  }
+
+  /**
+   * Waits (in `delayFn` steps, so a test can drive it) until the scope is surely gone. Starts no
+   * call once the time is up. Resolves "gone", "changed" (the recorded phase is no longer the one this clean-up was decided
+   * for) or "active" (still there, or not knowable, when the time ran out).
+   */
+  async function waitUntilGone(taskId, state, scope, budget) {
+    for (let timeoutMs = budget.callLimit(); timeoutMs > 0; timeoutMs = budget.callLimit()) {
+      if ((await isScopeActiveFn(scope, { timeoutMs })) === false) return "gone";
+      await budget.wait();
+      if (!(await samePhase(taskId, state))) return "changed";
+    }
+    return "active";
+  }
+
+  /**
+   * One failed look at a scope proves nothing: looks at the whole run again until the time limit,
+   * counted from the start of that first look (`status.startedAt`).
+   * Resolves the newer status, still "unverified" if nothing could be found out, or null when the
+   * recorded phase changed.
+   */
+  async function retryUnverified(taskId, first) {
+    const budget = timeBudget(stopLimitMs, first.startedAt);
+    let current = first;
+    for (;;) {
+      await budget.wait();
+      if (budget.left() === 0) return current;
+      current = await checkRunStatus(taskId, { callLimit: budget.callLimit });
+      if (!isSameRecordedPhase(first.state, current.state)) return null;
+      if (current.verdict !== "unverified") return current;
+    }
+  }
+
+  /**
+   * T-0525: ends what is left of a run through its scope, for the phase `state` describes.
+   * SIGTERM, wait, then SIGKILL, independent of whether `claude` itself is still there. A sent
+   * signal proves nothing: only `isScopeActive() === false` counts as ended. Resolves
+   * `{ result: "ended" | "changed" | "not-ended", note? }`; never throws.
+   */
+  async function endScope(taskId, state, scope) {
+    try {
+      if ((await isScopeActiveFn(scope)) === false) return { result: "ended" };
+      for (const [signal, waitMs] of [
+        ["SIGTERM", stopGraceMs],
+        ["SIGKILL", stopLimitMs]
+      ]) {
+        // A stop never goes to a newer phase than the one that was found dead or wedged.
+        if (!(await samePhase(taskId, state))) return { result: "changed" };
+        const budget = timeBudget(waitMs);
+        const sent = await stopRunScopeFn(scope, { signal, timeoutMs: budget.callLimit() });
+        if (sent?.state === "gone") return { result: "ended" };
+        if (sent?.state === "failed") {
+          logger.error(`assembled-board: ${signal} to scope ${scope.unit} for ${taskId} failed: ${sent.error?.message ?? sent.error}`);
+        }
+        const waited = await waitUntilGone(taskId, state, scope, budget);
+        if (waited === "gone") return { result: "ended" };
+        if (waited === "changed") return { result: "changed" };
+      }
+      const left = await listScopeProcessesFn(scope);
+      const what =
+        left === null
+          ? "the list of its processes could not be read"
+          : left.length
+            ? `processes still in it: ${left.join(", ")}`
+            : "it could not be established that it ended";
+      return {
+        result: "not-ended",
+        note: `scope ${scope.unit} was sent SIGTERM and SIGKILL but is not known to have ended (${what}); reset to blocked. Stop its processes by hand before starting this card again.`
+      };
+    } catch (err) {
+      logger.error(`assembled-board: failed to stop scope ${scope.unit} for ${taskId}: ${err.message}`);
+      return { result: "not-ended", note: `scope ${scope.unit} could not be stopped (${err.message}); reset to blocked.` };
+    }
+  }
+
+  /**
+   * Everything that has to happen before a card is released: stop the leftovers, then re-check
+   * who owns the run. Resolves the note to write, or null when the card must be left alone this
+   * sweep (the phase changed, or the orchestrator has the run).
+   */
+  async function prepareRelease(task, status) {
+    const { verdict, diagnostics, state, scope } = status;
+    if (suppressedByOwnership(task.id, verdict, diagnostics)) return null;
+    let note = verdict === "wedged" ? WEDGED_NOTE_TEXT : RECOVERY_NOTE_TEXT;
+    let unsafe = true; // whether something of the run may be left
+    if (verdict === "unverified") {
+      const current = await retryUnverified(task.id, status);
+      if (!current || current.verdict === "deferred") return null;
+      if (current.verdict === "alive") {
+        readopt(task.id);
+        return null;
+      }
+      if (current.verdict !== "unverified") return prepareRelease(task, current);
+      note = unverifiedNote(state, scope);
+    } else if (scope) {
+      const ended = await endScope(task.id, state, scope);
+      if (ended.result === "changed") {
+        logger.log(`orphan-reaper: card ${task.id}'s recorded phase changed during the clean-up -- given up, will look again next sweep`);
+        return null;
+      }
+      if (ended.result === "not-ended") note = ended.note;
+      else unsafe = false;
+    } else if (runsDir) {
+      const why = unsafeToStopNote(state);
+      note = verdict === "wedged" ? `${WEDGED_NOTE_TEXT.replace("its scope was stopped, ", "")} Also: ${why}` : `${RECOVERY_NOTE_TEXT} ${why}`;
+    }
+    // Directly before the card is changed and its run state cleared: still the same phase, and
+    // still not the orchestrator's (a run the reaper took over included).
+    if (!(await samePhase(task.id, state))) return null;
+    if (suppressedByOwnership(task.id, verdict, diagnostics)) return null;
+    return { note, unsafe };
+  }
+
+  /**
+   * prepareRelease, then reapCard. Resolves whether the card was released. Never throws: one card's
+   * failed write must not keep the sweep from the others, and the next sweep tries again.
+   */
+  async function releaseCard(task, info) {
+    if (suppressedByOwnership(task.id, info.verdict, info.diagnostics)) return false;
+    // From here until the card is written it counts as active, taken over by this module: no run can
+    // start on it, by hand or by itself, and so no new phase can begin. If it is not released now,
+    // it stays taken over and every later sweep looks at it.
+    readopt(task.id);
+    const prepared = await prepareRelease(task, info);
+    if (prepared === null) return false;
+    // Kept for releaseMovedCards: if the card is moved before it is written, nothing is stopped twice.
+    cleanedUp.set(task.id, { state: info.state, note: prepared.unsafe ? prepared.note : null });
+    for (let attempt = 1; attempt <= RELEASE_ATTEMPTS; attempt += 1) {
+      const result = await writeRelease(task, info, prepared);
+      if (result !== "stale") return result === "released";
+    }
+    logger.log(`orphan-reaper: card ${task.id} kept changing while it was to be released -- left alone, will look again next sweep`);
+    return false;
+  }
+
+  /** One try of the write that releases a card. Resolves "released", "left" or "stale" (it changed meanwhile). */
+  async function writeRelease(task, info, { note }) {
+    // Stopping a scope takes a while: write to the card as it is now, not as the sweep first read it.
+    const current = typeof store.get === "function" ? await store.get(task.id) : task;
+    // Somebody moved the card meanwhile: releaseMovedCards, at the end of each sweep.
+    if (!current || !ORPHANABLE_STATUSES.has(current.status)) return "left";
+    if (!(await samePhase(task.id, info.state))) return "left";
+    if (suppressedByOwnership(task.id, info.verdict, info.diagnostics)) return "left";
+    return blockAndRelease(current, info, note);
+  }
+
+  /**
+   * Blocks `card` with `note` (or writes only the note, if `status` is the card's own), and only
+   * then stops counting it as active. Resolves "released", "left" (the write failed, the next sweep tries again) or "stale" (the card changed).
+   */
+  async function blockAndRelease(card, info, note, status = "blocked") {
+    try {
+      await reapCard(store, hub, card, { repoRoot, tasksDir, git, taskStoreKind }, note, {
+        status,
+        logger,
+        verdict: info.verdict,
+        diagnostics: info.diagnostics,
+        runsDir,
+        // The write to the card takes time too: a record that a new run has made since stays.
+        clearRunStateFn: async (args) => {
+          if (!(await samePhase(card.id, info.state)) || orchestratorOwns(card.id)) return;
+          await clearRunStateFn(args);
+        }
+      });
+      releaseReadoption(card.id);
+      cleanedUp.delete(card.id);
+      return "released";
+    } catch (err) {
+      if (err instanceof StaleWriteError) return "stale";
+      logger.error(`orphan-reaper: card ${card.id} could not be released: ${err.message} -- will try again next sweep`);
+      return "left";
+    }
+  }
+
+  /**
+   * A card this module took over can be moved by somebody before its run ends. Its status is then
+   * theirs, but it must not count as active for ever: that would hold back every other run. Each
+   * sweep looks at it until its run is over. If something of the run may be left, it stops counting
+   * all the same, with a note on the card; one that was set to ready, which the board would start
+   * again by itself, is blocked. That write is conditional, so the status it goes by is the newest.
+   */
+  async function releaseMovedCards() {
+    const get = async (id) => (typeof store.get === "function" ? store.get(id) : (await store.list()).find((task) => task.id === id));
+    for (const id of [...readoptedCardIds]) {
+      const before = cleanedUp.get(id);
+      cleanedUp.delete(id);
+      if (ORPHANABLE_STATUSES.has((await get(id))?.status)) continue;
+      const found = before && (await samePhase(id, before.state)) ? { ...before, info: { verdict: "dead", diagnostics: null, state: before.state } } : await lookAtMoved(id);
+      if (!found || !(await samePhase(id, found.state))) continue;
+      const { note, info, state } = found;
+      let card = null;
+      let result = "stale";
+      for (let attempt = 1; note && result === "stale" && attempt <= RELEASE_ATTEMPTS; attempt += 1) {
+        card = await get(id);
+        if (!card || ORPHANABLE_STATUSES.has(card.status)) break; // deleted, or moved back: the next sweep's ordinary path
+        const text = note.replace("reset to blocked", card.status === "ready" ? "set from ready to blocked" : "the card was moved meanwhile and keeps its status");
+        result = await blockAndRelease(card, info, text, card.status === "ready" ? "blocked" : card.status);
+      }
+      if (note && card) continue;
+      // Nothing of the run is left (or the card is gone), so a new one may start as soon as this is released.
+      releaseReadoption(id);
+      await clearRunStateFn({ runsDir, taskId: id }); // queued before anything a new run could write
+      logger.log(
+        `orphan-reaper: card ${id} was moved while its run was tracked; no longer counted as active ` +
+          `(${recordedScope(state)?.unit ?? "no scope"})`
+      );
+    }
+  }
+
+  /** What is left of a moved card's run, stopped if need be. Resolves { state, note, info }, or null to look again next sweep. */
+  async function lookAtMoved(id) {
+    let info = await checkRunStatus(id);
+    if (info.verdict === "unverified") info = await retryUnverified(id, info);
+    if (!info || info.verdict === "alive" || info.verdict === "deferred") return null;
+    const { verdict, state, scope } = info;
+    if (verdict === "unverified") return { state, info, note: unverifiedNote(state, scope) };
+    if (!scope) return { state, info, note: runsDir ? `${unsafeToStopNote(state)} reset to blocked.` : null };
+    const ended = await endScope(id, state, scope);
+    return ended.result === "changed" ? null : { state, info, note: ended.note ?? null };
   }
 
   /** Raw liveness inputs for a card's recorded run, gathered once per checkRunStatus call so a reap decision can log exactly what it saw. Never throws -- a diagnostics gap must never block a reap decision. */
@@ -334,19 +643,9 @@ export function createOrphanReaper({
     return { pid, pidAlive, logAgeMs, heartbeatAgeMs };
   }
 
-  /** Best-effort: a kill failure must never crash the sweep/startup pass itself. */
-  async function killWedgedRun(taskId) {
-    const state = await readRunStateFn({ runsDir, taskId });
-    if (!state || typeof state.pid !== "number") return;
-    try {
-      await killPidGroupFn({ pid: state.pid });
-    } catch (err) {
-      logger.error(`assembled-board: failed to kill wedged run for ${taskId} (pid ${state.pid}): ${err.message}`);
-    }
-  }
-
   function readopt(taskId) {
     orphanSince.delete(taskId);
+    if (orchestratorOwns(taskId)) return; // claimed while its liveness was being checked
     readoptedCardIds.add(taskId);
     if (activeCardIds && typeof activeCardIds.add === "function") {
       activeCardIds.add(taskId);
@@ -358,8 +657,14 @@ export function createOrphanReaper({
     const tasks = await store.list();
     const reaped = [];
     for (const task of tasks) {
-      if (!ORPHANABLE_STATUSES.has(task.status)) continue;
-      const { verdict, diagnostics } = await checkRunStatus(task.id);
+      if (!ORPHANABLE_STATUSES.has(task.status)) {
+        // Moved before the restart while its run was still tracked: what is left of that run must
+        // not run beside a new one. The first sweep looks at it.
+        if (await hasUnfinishedRecord(task.id)) readopt(task.id);
+        continue;
+      }
+      const status = await checkRunStatus(task.id);
+      const { verdict, diagnostics } = status;
       if (verdict === "alive") {
         readopt(task.id);
         logger.log(`assembled-board: card ${task.id} still has a live run (survived restart) -- re-adopted, not reaped`);
@@ -379,30 +684,16 @@ export function createOrphanReaper({
         continue;
       }
       if (verdict === "wedged") {
-        if (suppressedByOwnership(task.id, verdict, diagnostics)) continue;
-        await killWedgedRun(task.id);
-        await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, WEDGED_NOTE_TEXT, {
-          logger,
-          verdict,
-          diagnostics,
-          runsDir,
-          clearRunStateFn
-        });
+        if (!(await releaseCard(task, status))) continue;
         reaped.push(task.id);
         logger.log(
           `assembled-board: card ${task.id}'s recorded pid was alive but its run log was stale on startup -- ` +
-            `killed and reset to blocked (was ${task.status}) [${describeRunStatus(diagnostics)}]`
+            `its scope was stopped (or, with no scope recorded, nothing was signalled) and it was reset to blocked ` +
+            `(was ${task.status}) [${describeRunStatus(diagnostics)}]`
         );
         continue;
       }
-      if (suppressedByOwnership(task.id, verdict, diagnostics)) continue;
-      await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, RECOVERY_NOTE_TEXT, {
-        logger,
-        verdict,
-        diagnostics,
-        runsDir,
-        clearRunStateFn
-      });
+      if (!(await releaseCard(task, status))) continue;
       reaped.push(task.id);
       logger.log(
         `assembled-board: recovered orphaned card ${task.id} on startup (was ${task.status}) [${describeRunStatus(diagnostics)}]`
@@ -411,7 +702,17 @@ export function createOrphanReaper({
     return reaped;
   }
 
-  async function sweepOnce() {
+  let sweepInFlight = null;
+
+  /** Stopping a scope can outlast the interval: a call during a sweep joins that sweep. */
+  function sweepOnce() {
+    sweepInFlight ??= performSweep().finally(() => {
+      sweepInFlight = null;
+    });
+    return sweepInFlight;
+  }
+
+  async function performSweep() {
     if (!reapingAllowed("sweepOnce")) return [];
     if (!enabled) return [];
     const tasks = await store.list();
@@ -431,22 +732,34 @@ export function createOrphanReaper({
         // fired yet. Only the process is killed here, never the card's status -- once the kill
         // lands, the owning runCard()'s own `_runPhase` observes the real exit and finishes the
         // card through its normal crash-handling path, exactly like any other process death.
-        if (runsDir) {
-          const { verdict, diagnostics } = await checkRunStatus(task.id);
-          if (verdict === "wedged") {
-            await killWedgedRun(task.id);
-            logger.log(
-              `assembled-board: card ${task.id} has a live pid but a stale run log while still tracked as active -- ` +
-                `treated as wedged, process group killed (its own run will observe the exit and finish handling it) ` +
-                `[${describeRunStatus(diagnostics)}]`
-            );
+        if (runsDir || readoptedCardIds.has(task.id)) {
+          const status = await checkRunStatus(task.id);
+          const { verdict, diagnostics } = status;
+          if (verdict === "wedged" && orchestratorOwns(task.id)) {
+            // T-0525: only through the recorded scope of this very phase, never by a bare pid.
+            // The status stays with the orchestrator either way.
+            if (status.scope) {
+              const ended = await endScope(task.id, status.state, status.scope);
+              logger.log(
+                `assembled-board: card ${task.id} has a live pid but a stale run log while still tracked as active -- ` +
+                  `treated as wedged, its scope was stopped (${ended.result}); its own run will observe the exit and finish ` +
+                  `handling it [${describeRunStatus(diagnostics)}]`
+              );
+            } else {
+              logger.log(
+                `assembled-board: card ${task.id} has a live pid but a stale run log while still tracked as active -- ` +
+                  `wedged, but no scope is recorded, so no signal was sent [${describeRunStatus(diagnostics)}]`
+              );
+            }
           } else if (verdict === "dead" && orchestratorOwns(task.id)) {
             // Our inference says "dead" for a card the orchestrator owns -- that is this module
             // being wrong (a since-exited pid from the previous phase alongside a quiet log), not
             // a dead run. Suppress, and say so loudly: a silently suppressed reap is as invisible
             // as a silently fired one, and both cost us a day.
             suppressedByOwnership(task.id, verdict, diagnostics);
-          } else if (verdict === "dead" && readoptedCardIds.has(task.id)) {
+          } else if (["dead", "wedged", "unverified"].includes(verdict) && readoptedCardIds.has(task.id)) {
+            // T-0525: a wedged one comes here too. No runCard() of this process would see its exit,
+            // so after the stop (or without one, if no scope is recorded) the reaper releases it.
             // Backstop for a card that reached activeCardIds via readopt() (a confirmed-alive
             // pid at readopt time -- legitimate at the time) whose run has since genuinely ended
             // with no runCard() in this process ever tracking it to notice: a readopted card's
@@ -461,18 +774,11 @@ export function createOrphanReaper({
             // between runOrchestrator.js's per-phase writeRunState calls (e.g. mid PR-open,
             // which can legitimately run past DEFAULT_HEARTBEAT_STALE_MS) when the runstate on
             // disk can transiently hold a since-exited child's pid alongside a stale-looking log.
-            releaseReadoption(task.id);
-            await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, RECOVERY_NOTE_TEXT, {
-              logger,
-              verdict,
-              diagnostics,
-              runsDir,
-              clearRunStateFn
-            });
+            if (!(await releaseCard(task, status))) continue;
             reaped.push(task.id);
             logger.log(
               `assembled-board: card ${task.id} was tracked as active (likely re-adopted after a confirmed-alive pid ` +
-                `check that has since gone dead) but its run is now confirmed dead -- reaped [${describeRunStatus(diagnostics)}]`
+                `check) but its run is now ${verdict} -- reaped [${describeRunStatus(diagnostics)}]`
             );
           }
         }
@@ -498,7 +804,8 @@ export function createOrphanReaper({
       }
 
       if (waited >= graceMs) {
-        const { verdict: runStatus, diagnostics } = await checkRunStatus(task.id);
+        const status = await checkRunStatus(task.id);
+        const { verdict: runStatus, diagnostics } = status;
         if (runStatus === "alive") {
           readopt(task.id);
           stillCandidate.delete(task.id);
@@ -517,31 +824,17 @@ export function createOrphanReaper({
           continue;
         }
         if (runStatus === "wedged") {
-          if (suppressedByOwnership(task.id, runStatus, diagnostics)) continue;
-          await killWedgedRun(task.id);
-          await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, WEDGED_NOTE_TEXT, {
-            logger,
-            verdict: runStatus,
-            diagnostics,
-            runsDir,
-            clearRunStateFn
-          });
+          if (!(await releaseCard(task, status))) continue;
           orphanSince.delete(task.id);
           reaped.push(task.id);
           logger.log(
             `assembled-board: card ${task.id}'s recorded pid was alive but its run log was stale -- ` +
-              `killed and reset to blocked [${describeRunStatus(diagnostics)}]`
+              `its scope was stopped (or, with no scope recorded, nothing was signalled) and it was reset to blocked ` +
+              `[${describeRunStatus(diagnostics)}]`
           );
           continue;
         }
-        if (suppressedByOwnership(task.id, runStatus, diagnostics)) continue;
-        await reapCard(store, hub, task, { repoRoot, tasksDir, git, taskStoreKind }, RECOVERY_NOTE_TEXT, {
-          logger,
-          verdict: runStatus,
-          diagnostics,
-          runsDir,
-          clearRunStateFn
-        });
+        if (!(await releaseCard(task, status))) continue;
         orphanSince.delete(task.id);
         reaped.push(task.id);
         logger.log(
@@ -549,6 +842,10 @@ export function createOrphanReaper({
         );
       }
     }
+
+    await releaseMovedCards();
+    if (releasedAny && activeCardIds?.size === 0) onIdle();
+    releasedAny = false;
 
     for (const id of orphanSince.keys()) {
       if (!stillCandidate.has(id)) orphanSince.delete(id);
@@ -577,6 +874,7 @@ export function createOrphanReaper({
     sweepOnce,
     start,
     stop,
+    orchestratorOwns,
     get enabled() {
       return enabled;
     }

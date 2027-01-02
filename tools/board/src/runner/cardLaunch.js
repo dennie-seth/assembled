@@ -546,6 +546,9 @@ export async function launchCardRun({
 
   runCardPromise.catch(async (err) => {
     logger.error(`Agent Runner: run failed for ${id}:`, err);
+    // Refused because the card became active after the check above (the orphan reaper cleans up after
+    // its last run, or another start won). The card's status belongs to whoever holds it.
+    if (err?.code === "RUN_ALREADY_ACTIVE") return;
     try {
       const current = await orchestrator.store.get(id);
       if (current) {

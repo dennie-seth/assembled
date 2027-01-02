@@ -5,6 +5,7 @@ import path from "node:path";
 import { createOrphanReaper, orphanRecoveryEnabledFromEnv, ORPHANABLE_STATUSES } from "../../src/runner/orphanReaper.js";
 import { writeRunState } from "../../src/runner/runState.js";
 import { rmTemp } from "../helpers/rmTemp.js";
+import { recordSignals } from "../helpers/recordSignals.js";
 
 function makeTask(overrides = {}) {
   return {
@@ -641,7 +642,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const hub = makeHub();
       const logPath = await writeStaleLog("T-0050", 60 * 60_000);
       await writeRunState({ runsDir, taskId: "T-0050", pid: 12345, runLogPath: logPath, now: () => new Date(Date.now() - 30 * 60_000) });
-      const killPidGroupFn = vi.fn(async () => {});
+      const signals = recordSignals();
       const reaper = createOrphanReaper({
         store,
         hub,
@@ -650,7 +651,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         runsDir,
         isPidAliveFn: (pid) => pid === 12345,
         wedgedStaleMs: 45 * 60_000,
-        killPidGroupFn
+        stopRunScopeFn: signals.stopRunScopeFn
       });
 
       const reaped = await reaper.reapOnStartup();
@@ -658,7 +659,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       expect(reaped).toEqual(["T-0050"]);
       expect(store._byId.get("T-0050").status).toBe("blocked");
       expect(store._byId.get("T-0050").body).toMatch(/wedge|stale|hung/i);
-      expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12345 }));
+      expect(signals.sent).toEqual([]); // T-0525: no scope recorded, so no signal
     });
 
     it("does NOT treat a pid-alive card as wedged when its run log is still fresh, and re-adopts it", async () => {
@@ -666,7 +667,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const hub = makeHub();
       const logPath = await writeStaleLog("T-0051", 1000);
       await writeRunState({ runsDir, taskId: "T-0051", pid: 12346, runLogPath: logPath, now: () => new Date(Date.now() - 30 * 60_000) });
-      const killPidGroupFn = vi.fn(async () => {});
+      const signals = recordSignals();
       const activeCardIds = new Set();
       const reaper = createOrphanReaper({
         store,
@@ -676,14 +677,14 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         runsDir,
         isPidAliveFn: (pid) => pid === 12346,
         wedgedStaleMs: 45 * 60_000,
-        killPidGroupFn
+        stopRunScopeFn: signals.stopRunScopeFn
       });
 
       const reaped = await reaper.reapOnStartup();
 
       expect(reaped).toEqual([]);
       expect(store._byId.get("T-0051").status).toBe("in-progress");
-      expect(killPidGroupFn).not.toHaveBeenCalled();
+      expect(signals.sent).toEqual([]);
       expect(activeCardIds.has("T-0051")).toBe(true);
     });
   });
@@ -694,7 +695,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const hub = makeHub();
       const logPath = await writeStaleLog("T-0052", 60 * 60_000);
       await writeRunState({ runsDir, taskId: "T-0052", pid: 12347, runLogPath: logPath, now: () => new Date(Date.now() - 30 * 60_000) });
-      const killPidGroupFn = vi.fn(async () => {});
+      const signals = recordSignals();
       // Starts from a real epoch timestamp (not a small fake-clock offset like other tests
       // here use) since isRunWedged compares this `now()` against the log file's *real*
       // mtime -- mixing a tiny fake clock with a real mtime would make every staleness check
@@ -709,7 +710,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         runsDir,
         isPidAliveFn: (pid) => pid === 12347,
         wedgedStaleMs: 45 * 60_000,
-        killPidGroupFn,
+        stopRunScopeFn: signals.stopRunScopeFn,
         now: () => clock
       });
 
@@ -719,7 +720,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
 
       expect(reaped).toEqual(["T-0052"]);
       expect(store._byId.get("T-0052").status).toBe("blocked");
-      expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12347 }));
+      expect(signals.sent).toEqual([]); // T-0525: no scope recorded, so no signal
     });
 
     it(
@@ -730,7 +731,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         const hub = makeHub();
         const logPath = await writeStaleLog("T-0053", 60 * 60_000);
         await writeRunState({ runsDir, taskId: "T-0053", pid: 12348, runLogPath: logPath, now: () => new Date(Date.now() - 30 * 60_000) });
-        const killPidGroupFn = vi.fn(async () => {});
+        const signals = recordSignals();
         const activeCardIds = new Set(["T-0053"]);
         const reaper = createOrphanReaper({
           store,
@@ -740,7 +741,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
           runsDir,
           isPidAliveFn: (pid) => pid === 12348,
           wedgedStaleMs: 45 * 60_000,
-          killPidGroupFn
+          stopRunScopeFn: signals.stopRunScopeFn
         });
 
         const reaped = await reaper.sweepOnce();
@@ -748,7 +749,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         expect(reaped).toEqual([]);
         expect(store._byId.get("T-0053").status).toBe("validation");
         expect(hub.broadcast).not.toHaveBeenCalled();
-        expect(killPidGroupFn).toHaveBeenCalledWith(expect.objectContaining({ pid: 12348 }));
+        expect(signals.sent).toEqual([]); // T-0525: no scope recorded, so no signal
         expect(activeCardIds.has("T-0053")).toBe(true);
       }
     );
@@ -758,7 +759,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const hub = makeHub();
       const logPath = await writeStaleLog("T-0054", 1000);
       await writeRunState({ runsDir, taskId: "T-0054", pid: 12349, runLogPath: logPath, now: () => new Date(Date.now() - 30 * 60_000) });
-      const killPidGroupFn = vi.fn(async () => {});
+      const signals = recordSignals();
       const activeCardIds = new Set(["T-0054"]);
       const reaper = createOrphanReaper({
         store,
@@ -768,12 +769,12 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         runsDir,
         isPidAliveFn: (pid) => pid === 12349,
         wedgedStaleMs: 45 * 60_000,
-        killPidGroupFn
+        stopRunScopeFn: signals.stopRunScopeFn
       });
 
       await reaper.sweepOnce();
 
-      expect(killPidGroupFn).not.toHaveBeenCalled();
+      expect(signals.sent).toEqual([]);
       expect(store._byId.get("T-0054").status).toBe("validation");
     });
 
@@ -781,7 +782,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const store = makeStore([makeTask({ id: "T-0055", status: "in-progress" })]);
       const hub = makeHub();
       await writeRunState({ runsDir, taskId: "T-0055", pid: 12350, runLogPath: path.join(runsDir, "T-0055.jsonl"), now: () => new Date(Date.now() - 30 * 60_000) });
-      const killPidGroupFn = vi.fn(async () => {});
+      const signals = recordSignals();
       let clock = Date.now();
       const reaper = createOrphanReaper({
         store,
@@ -791,7 +792,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
         graceMs: 15_000,
         runsDir,
         isPidAliveFn: () => false,
-        killPidGroupFn,
+        stopRunScopeFn: signals.stopRunScopeFn,
         now: () => clock
       });
 
@@ -800,7 +801,7 @@ describe("wedged-run cross-check (pid alive but run log stale — T-0185)", () =
       const reaped = await reaper.sweepOnce();
 
       expect(reaped).toEqual(["T-0055"]);
-      expect(killPidGroupFn).not.toHaveBeenCalled();
+      expect(signals.sent).toEqual([]);
     });
   });
 });

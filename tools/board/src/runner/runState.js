@@ -40,14 +40,63 @@ export function runStatePath(runsDir, taskId) {
  * ago". Reading it is therefore sound, and the old trap -- a field that looks like a heartbeat but
  * is never consulted -- is resolved by making it genuinely both.
  */
-export async function writeRunState({ runsDir, taskId, pid, runLogPath, now = () => new Date() }) {
+export async function writeRunState({ runsDir, taskId, pid, runLogPath, scope = null, guard = null, now = () => new Date() }) {
+  return serialized(() => runStatePath(runsDir, taskId), async (file) => {
+    try {
+      // T-0525: a heartbeat built from an earlier phase asks "am I still current?" here, inside the
+      // queue, right before it writes -- so it can neither overwrite a newer phase nor bring back
+      // state that a clear removed after it was queued.
+      if (typeof guard === "function" && !guard()) return;
+      await fs.mkdir(runsDir, { recursive: true });
+      const state = { pid, runLogPath, scope: recordedScope({ scope }), updatedAt: now().toISOString() };
+      // Whole file or nothing: written beside the target and renamed over it, so a reader sees the
+      // old content or the new, never half.
+      const tmp = `${file}.${process.pid}.${++tmpCounter}.tmp`;
+      try {
+        await fs.writeFile(tmp, JSON.stringify(state), "utf8");
+        await fs.rename(tmp, file);
+      } catch (err) {
+        await fs.unlink(tmp).catch(() => {});
+        throw err;
+      }
+    } catch {
+      // best-effort -- see docstring above
+    }
+  });
+}
+
+let tmpCounter = 0;
+const queues = new Map();
+
+/** Runs `fn(file)` after every earlier write or clear of the same file has finished. Never rejects. */
+function serialized(fileOf, fn) {
+  let file;
   try {
-    await fs.mkdir(runsDir, { recursive: true });
-    const state = { pid, runLogPath, updatedAt: now().toISOString() };
-    await fs.writeFile(runStatePath(runsDir, taskId), JSON.stringify(state), "utf8");
+    file = fileOf();
   } catch {
-    // best-effort -- see docstring above
+    return Promise.resolve(); // no usable runs directory: best-effort, as before
   }
+  const previous = queues.get(file) ?? Promise.resolve();
+  const run = previous.then(() => fn(file)).catch(() => {});
+  queues.set(file, run);
+  run.then(() => {
+    if (queues.get(file) === run) queues.delete(file);
+  });
+  return run;
+}
+
+const UNIT_RE = /^[A-Za-z0-9:_.-]+\.scope$/;
+
+/** T-0525: the `{ unit }` a run state records, or null when it has none (also for files from before). */
+export function recordedScope(state) {
+  const unit = state?.scope?.unit;
+  return typeof unit === "string" && UNIT_RE.test(unit) && !unit.startsWith("-") ? { unit } : null;
+}
+
+/** T-0525: whether two reads of a run state describe the same phase of the same run. */
+export function isSameRecordedPhase(a, b) {
+  if (!a || !b) return false;
+  return a.pid === b.pid && a.runLogPath === b.runLogPath && recordedScope(a)?.unit === recordedScope(b)?.unit;
 }
 
 /** Returns null (never throws) when the runstate file is missing, unreadable, or malformed. */
@@ -61,11 +110,13 @@ export async function readRunState({ runsDir, taskId }) {
 }
 
 export async function clearRunState({ runsDir, taskId }) {
-  try {
-    await fs.unlink(runStatePath(runsDir, taskId));
-  } catch {
-    // already gone -- nothing to clean up
-  }
+  return serialized(() => runStatePath(runsDir, taskId), async (file) => {
+    try {
+      await fs.unlink(file);
+    } catch {
+      // already gone -- nothing to clean up
+    }
+  });
 }
 
 /**
