@@ -160,19 +160,25 @@ off) and installed under `~/.config/systemd/user/`, enabled with
 `systemctl --user enable --now <timer>`.
 
 `check-comfyui-regime.timer`'s unit files are new as of T-0322
-(`tools/board/ops/systemd/check-comfyui-regime.{service,timer}`) and, unlike
-every other file in this table, have not yet been deployed to the live box --
-no agent working T-0322 has had shell access to the WSL box outside this
-repo checkout's own Node/npm/git tools, so `cp` to `~/.local/bin` /
-`~/.config/systemd/user` and `systemctl --user enable --now
-check-comfyui-regime.timer` (the same "Deploying changes" step below) are
-still an open step for whoever next has that access. Until then, the only
-live check is the manual `npm run check:comfyui-regime` invocation.
+(`tools/board/ops/systemd/check-comfyui-regime.service` and
+`tools/board/ops/systemd/check-comfyui-regime.timer`). When T-0322 was
+written they had not been deployed: no agent had shell access to the WSL box
+outside the repo checkout's own Node/npm/git tools. The installation has
+happened since: the timer is installed and enabled (seen on the live machine
+on 31 December 2026, when it had run that day). The commands (`cp` to
+`~/.local/bin` / `~/.config/systemd/user`, then `systemctl --user enable --now
+check-comfyui-regime.timer`, the same "Deploying changes" step below) stay as
+the way to install it again. `npm run check:comfyui-regime` still runs the
+check by hand.
 
-`board-vet-and-ready.timer`'s unit files are new as of T-0384 and are
-**deliberately not installed or enabled** -- see "Nightly vet-and-ready
-(T-0384)" below for why this one is different from every other row in this
-table (not just "nobody has had the access yet").
+`board-vet-and-ready.timer`'s unit files are new as of T-0384
+(`tools/board/ops/systemd/board-vet-and-ready.service` and
+`tools/board/ops/systemd/board-vet-and-ready.timer`). They were
+**deliberately not installed or enabled** at first -- see "Nightly
+vet-and-ready (T-0384)" below for why this one was different from every other
+row in this table. The installation has happened since: the timer is installed
+and enabled (seen on the live machine on 31 December 2026, when it had run
+that day).
 
 ## Nightly vet-and-ready (T-0384)
 
@@ -388,12 +394,12 @@ an apply run where every single candidate was refused at write time -- the
 same "reports success and exits 0" shape Codex's P2 #1 objected to on the
 write path itself, just moved to the exit code. A dry run and an ordinary
 selection-time skip are not write-time events and always exit `0`, so the
-live nightly dry run (which currently skips every eligible card) stays a
-green systemd unit; see `board-vet-and-ready.service`'s own comment and
+nightly job stays a green systemd unit when it skips cards (the job runs
+`vetAndReady.sh`, which passes `--apply`, so it is not a dry run); see `board-vet-and-ready.service`'s own comment and
 `vetAndReady.sh`'s header comment for the same table.
 
 Every run prints its full decision table to stdout (captured by
-`journalctl --user -u board-vet-and-ready.service` once installed, since
+`journalctl --user -u board-vet-and-ready.service`, since
 systemd captures a oneshot unit's own stdout automatically -- `vetAndReady.sh`
 does not redirect it away) and also writes it to
 `$BOARD_VET_LOG_DIR/latest.md` (default
@@ -577,10 +583,12 @@ lint` clean.
 
 ### Installing (not done by this card, on purpose)
 
-This card's acceptance is the script, its tests, and these committed unit
-files -- **not** a live, enabled timer. The external `nightly-infra-prep`
-scheduled task stays enabled until this WSL timer is proven; installing this
-one is a separate, later, human step:
+This card's acceptance was the script, its tests, and these committed unit
+files -- **not** a live, enabled timer. The installation has happened since:
+`board-vet-and-ready.timer` is installed and enabled (seen on the live machine
+on 31 December 2026, when it had run that day). The external
+`nightly-infra-prep` scheduled task stayed enabled until this WSL timer was
+proven; installing was a separate, later, human step, and the commands stay:
 
 ```sh
 cp tools/board/ops/vetAndReady.sh ~/.local/bin/board-vet-and-ready.sh
@@ -639,13 +647,46 @@ no hard barrier: a process of the same Linux user can still find the session
   the unit's cgroup). From the first moment of shutdown no new child starts,
   then the board waits (up to 10 s) until every child and its process group
   are gone, with SIGKILL to the group after the grace period.
+- **Stopping a run (T-0527):** each scope has a unique name,
+  `assembled-run-<card>-<random>.scope` (`--unit=`), known before `claude`
+  starts. A cancel, a timeout, a shutdown and the leftovers of a finished run
+  send SIGTERM, then SIGKILL after the grace period, with
+  `systemctl --user kill --signal=… --kill-whom=all <unit>` (`runScope.js`,
+  `stopRunScope`). Only that run's processes are in the scope, so no other
+  program can be hit, and a child that started a process group of its own is
+  reached too. A scope that no longer exists is "gone" and nothing is done. A
+  `systemctl` call that fails or hangs is logged once, with the run's name, and
+  is cut off after 3 s. Whatever part of the runner first sees a run is gone
+  marks it, and none of `kill()`, the end-of-run cleanup or the limit of
+  `stopAll()` signals it afterwards.
+- **A stop while the scope is still being made.** Right after the spawn systemd
+  does not know the unit yet. While the leader lives, "not loaded" therefore
+  means "not yet", never "gone": the live leader's own group gets the signal
+  and the escalation goes on. "Gone" counts only for a question asked after
+  the leader ended; an answer that was still on its way is asked again.
+  `ESRCH` from the group never marks a run with a scope as gone.
+- **When a scope is gone:** `systemctl --user show` of `LoadState`,
+  `ActiveState` and `ControlGroup` says so only for `not-found`, or `inactive`
+  / `failed` with an empty `ControlGroup`. `deactivating`, `failed` with a
+  control group and an unreadable answer all go on. A kill answer means "gone"
+  only if it says of exactly this unit that it is not loaded or not found
+  (`systemctl` runs with `LC_ALL=C`); exit code 5 alone does not.
+- **What is left, without a scope:** a run started without `systemd-run`
+  (CI, no user session) is still stopped by process group number, with the
+  shared "gone" mark. Such a run is not fully safe: if its group ends and Linux
+  gives the number to another group before the board looks again, the board can
+  take that group for the run's and signal it. It normally looks every 50 ms, but a
+  busy board can take longer. A run in a scope does not have this gap.
+- **Two stops at once:** a second `stopAll()` joins the one under way. There is
+  one set of signals and one time limit, the first call's. After it the board
+  starts no further signal; one already handed to systemd may still arrive.
 - **Recognise a run that hit the limit:** the reliable sign is the scope's
   out-of-memory line in the journal: `journalctl --user | grep -i oom` shows
-  `run-u<N>.scope: A process of this unit has been killed by the OOM killer`.
+  `assembled-run-<card>-<random>.scope: A process of this unit has been killed by the OOM killer`.
   Usually a tool process is killed and `claude` goes on, so the run may not end
   at all. When `claude` itself is killed, the board reports the run as ended by
   `signal SIGKILL`. The board stays up either way. `systemd-cgls` lists live
-  scopes as `run-u<N>.scope`.
+  scopes as `assembled-run-<card>-<random>.scope`.
 
 ## Scheduled approval-snapshot publication (T-0434, T-0520, T-0521)
 
@@ -680,9 +721,12 @@ Accept the deletion: `git rm tools/board/approval-ledger.json`, then commit the 
 
 ### Installing
 
-Same posture as `board-vet-and-ready.timer`: this card's acceptance is the
+Same posture as `board-vet-and-ready.timer`: this card's acceptance was the
 script, its tests, and these committed unit files -- not a live, enabled
-timer on the actual box. Installing is a separate, later, human step:
+timer on the actual box. The installation has happened since:
+`board-ledger-export.timer` is installed and enabled (seen on the live machine
+on 31 December 2026; it ran at 16:00 that day). Installing was a separate,
+later, human step, and the commands stay:
 
 ```sh
 cp tools/board/ops/board-ledger-export.sh ~/.local/bin/board-ledger-export.sh

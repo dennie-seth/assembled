@@ -1,5 +1,15 @@
 # Game Project — Environment Inventory
 
+> **A dated snapshot, 2026-07-31. It is not kept up to date.** It was taken before the Ubuntu
+> distro, Godot, the dev Postgres compose file and the GPU setup existed, so the "missing" rows
+> below describe that day, not today. For the current setup see
+> [client/README.md](../client/README.md) (Godot, SCons, GDExtension),
+> [server/README.md](../server/README.md) (Ubuntu 24.04, apt packages, `docker compose` Postgres on 5433),
+> [comfyui-setup.md](comfyui-setup.md) (ComfyUI and the GPU on the Windows host),
+> [lora-training-env.md](lora-training-env.md) (GPU inside WSL),
+> [ace-step-setup.md](ace-step-setup.md) and [stable-audio-setup.md](stable-audio-setup.md) (audio models),
+> and [PLAN.md](PLAN.md) "Environment Notes".
+
 Read-only probe of the Windows host and WSL side, ahead of setting up the monorepo (Kanban web tool, C++/Drogon/Postgres server, Godot 4 + godot-cpp client, Docker dev Postgres, later GPU art/audio).
 
 **Date:** 2026-07-31

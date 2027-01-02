@@ -4,8 +4,9 @@
 **Date:** 2026-08-03
 **Host:** Windows 11 (not WSL — needs direct GPU access), RTX 3070 Ti Laptop
 GPU, 8 GB VRAM. Same host-placement rationale as `docs/comfyui-setup.md`
-(T-0070) and `docs/ace-step-setup.md` (T-0080) — WSL has no GPU passthrough
-here.
+(T-0070) and `docs/ace-step-setup.md` (T-0080) — WSL had no GPU passthrough
+when this was written (2026-08-03). It has since: `docs/lora-training-env.md` records CUDA
+PyTorch working inside WSL (re-checked 2026-08-12). This install stays on the Windows host.
 
 Installed Stable Audio Open (texture-SFX generation model) so the
 AudioAgent (T-0082) can drive it for **textures only** — entity
@@ -247,7 +248,7 @@ New-NetFirewallRule -DisplayName "Stable Audio Open 8002 (WSL)" -Direction Inbou
 if it ever changes across a WSL restart.) Re-verify after applying with:
 
 ```sh
-wsl -d Ubuntu-24.04 -u dennieseth -- bash -lc "curl -s http://172.18.192.1:8002/health"
+wsl -d Ubuntu-24.04 -- bash -lc "curl -s http://172.18.192.1:8002/health"
 ```
 
 ### Manual live smoke (not run by this agent — WSL can't reach this port yet)

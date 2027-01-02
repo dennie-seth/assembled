@@ -20,9 +20,10 @@ Repo-local git-flow config (`git config --get-regexp gitflow`):
 
 ## Phase 0 exception
 
-Phase 0 is consolidated into a single `feature/phase-0-foundation` branch and
-one PR into `develop`, rather than branch-per-task. Strict branch-per-task
-resumes starting Phase 1.
+**History only: it no longer applies.** Phase 0 was consolidated into a single
+`feature/phase-0-foundation` branch and one PR into `develop`. Branch-per-task
+has been the rule since Phase 1: one `feature/T-NNNN-short-slug` branch per card,
+cut from `develop`, in the card's own worktree (`.claude/rules/conduct.md`, git-flow).
 
 ## Card status <-> git state
 

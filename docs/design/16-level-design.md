@@ -30,7 +30,7 @@ Gate and Hazard are **author-facing**: they describe what a level designer put i
 
 ## 2. Placement Budget
 
-- **Tear — exactly one per archetype** (`12` §3), unconditional. **This is why a run's "1–3 tears" (`12` §2) lines up with exactly 3 archetypes per run** (`01` §7): every archetype offers one tear opportunity; crossing all three, some, or none is player choice, not a supply variable. **Chain vs. pocket** (`12` §3a): archetypes 1–2 in the run's sequence carry a chain tear (unique-keyed, connects onward); archetype 3 carries a free pocket tear (terminal, foreign reward). Only the terminal archetype's tear content is thematically foreign — chain crossings stay home-palette.
+- **Tear — exactly one per archetype** (`12` §3), unconditional. **This is why a run's "1–3 tears" (`12` §2) lines up with exactly 3 archetypes per run** (`01` §7): every archetype offers one tear opportunity; crossing all three, some, or none is player choice, not a supply variable: the puzzles deliver the keys for the first two at every population size (DL-38). A player without a key for a closed tear may have to wait until the puzzle has decayed. **Chain vs. pocket** (`12` §3a): archetypes 1–2 in the run's sequence carry a chain tear (opened with a rare-tier key, DL-13; connects onward); archetype 3 carries a free pocket tear (terminal, foreign reward). Only the terminal archetype's tear content is thematically foreign — chain crossings stay home-palette.
 - **Climax — at most one per archetype** (`11` §7).
 - **Gate — no hard minimum**, but an archetype with zero gates contributes nothing to the unique-keyed unlock economy (`10` §3). Recommended at least one.
 - **Hazard — no cap.** Expected to be the majority of an archetype's rooms — Signal Tower is 3 of 8.
@@ -109,3 +109,4 @@ Full detail for Hospital and Long Descent lives in their own docs (`19`, `20`).
 |---|---|---|
 | 2026-08-03 | Initial — room-type taxonomy (Climax/Gate/Hazard/Tear/Transit), placement budget, entity-slot vs. entity-instance rule, variant authoring rules (fixed vs. free), worked example against `14` | Claude, rev. @DennieSeth |
 | 2026-08-03 | v2: Tear budget updated for chain vs. pocket (`12` §3a); worked example expanded to the full 3-archetype chain (Signal Tower → Hospital → Long Descent); Signal Tower revised to 7 rooms | Claude, rev. @DennieSeth |
+| 2026-12-31 | **T-0522: §2 Tear line** — a chain tear is opened with a rare-tier key (DL-13), not a unique-keyed unlock. Climax rooms are independent of the key (DL-17). **1 January 2027, after the review of PR 526:** the keys for the first two crossings come at every population size (DL-38) | Claude, rev. pending |
