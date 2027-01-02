@@ -21,7 +21,9 @@ WARN-only too: a person decides what belongs in the list (T-0413).
 import json
 import os
 import random
+import resource
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -49,6 +51,12 @@ SAMPLE_SIZE = int(os.environ.get("INTEGRITY_SAMPLE_SIZE", "15"))
 FRESHNESS_MAX_AGE_HOURS = float(os.environ.get("INTEGRITY_FRESHNESS_MAX_AGE_HOURS", "2"))
 BACKUP_DELTA_MIN = int(os.environ.get("INTEGRITY_BACKUP_DELTA_MIN", "10"))
 BACKUP_DELTA_PCT = float(os.environ.get("INTEGRITY_BACKUP_DELTA_PCT", "0.1"))
+
+# Limits for the report of checkModelInventory.js, so that a broken script cannot fill memory or the log.
+MODEL_REPORT_TIMEOUT = 60
+MODEL_REPORT_KILL_WAIT = 5
+MODEL_REPORT_MAX_BYTES = 1024 * 1024
+MODEL_REPORT_MAX_DETAILS = 1000
 
 LOG_DIR = Path(os.environ.get("INTEGRITY_LOG_DIR", str(HOME / ".local" / "state" / "board-integrity-check")))
 LOG_FILE = LOG_DIR / "check.log"
@@ -330,18 +338,83 @@ def check_pipeline_freshness():
     return CheckResult(name, "PASS", f"index.json fresh ({age_hours:.2f}h) and task_count matches live", details)
 
 
+def read_limited(args, max_bytes, timeout):
+    """Runs args and returns what it printed. Raises if it prints more than max_bytes, runs longer
+    than timeout seconds or fails. It never waits without a limit, not even for a script that it has
+    killed: one that is stuck in the kernel ends only later.
+    The output goes to a file, and the system itself refuses to let
+    the script, or a child of it, write a file beyond the limit."""
+    def limit_files():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes + 1, max_bytes + 1))
+
+    # If the caller ignores SIGCHLD, the exit code of a child is lost and a failure looks like success.
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                preexec_fn=limit_files)
+        try:
+            code = proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(MODEL_REPORT_KILL_WAIT)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"it ran longer than {timeout} seconds and could not be ended") from None
+            raise
+        # Before the exit code: a script that reached the limit also fails because of it.
+        if os.fstat(out.fileno()).st_size > max_bytes:
+            raise ValueError(f"it printed more than {max_bytes} bytes")
+        if code:
+            raise subprocess.CalledProcessError(code, args)
+        out.seek(0)
+        return out.read(max_bytes).decode("utf-8")
+
+
+def text_problem(value):
+    """Why a value cannot be logged as text, or None."""
+    if not isinstance(value, str):
+        return f"is not a string (got {type(value).__name__})"
+    try:
+        value.encode("utf-8")  # JSON can carry half a surrogate pair, which the log file cannot store
+    except UnicodeEncodeError:
+        return "contains invalid Unicode"
+    return None
+
+
 def check_model_inventory():
     name = "model_inventory"
     script = BOARD_REPO_ROOT / "tools" / "board" / "scripts" / "checkModelInventory.js"
     try:
-        run = subprocess.run(["node", str(script), "--json"], capture_output=True, text=True, timeout=60, check=True)
-        report = json.loads(run.stdout)
+        report = json.loads(read_limited(["node", str(script), "--json"], MODEL_REPORT_MAX_BYTES, MODEL_REPORT_TIMEOUT))
     except Exception as e:
         return CheckResult(name, "WARN", f"could not run {script}: {e}")
-    if report["status"] == "SKIP":
+    # This check may only ever warn, so a report of the wrong shape is a WARN, never a crash or FAIL.
+    if not isinstance(report, dict):
+        return CheckResult(name, "WARN", f"{script} did not print a JSON object (got {type(report).__name__})")
+    for key in ("status", "summary", "details"):
+        if key not in report:
+            return CheckResult(name, "WARN", f"{script} report has no {key}")
+    status, summary, details = report["status"], report["summary"], report["details"]
+    if not isinstance(status, str) or status not in ("PASS", "WARN", "SKIP"):
+        return CheckResult(name, "WARN", f"{script} report has an unknown status: {repr(status)[:100]}")
+    if not isinstance(details, list):
+        return CheckResult(name, "WARN", f"{script} report details is not a list (got {type(details).__name__})")
+    # Before any status is handled, SKIP included: a malformed report never counts as PASS.
+    problem = text_problem(summary)
+    if problem:
+        return CheckResult(name, "WARN", f"{script} report summary {problem}")
+    if len(details) > MODEL_REPORT_MAX_DETAILS:
+        return CheckResult(name, "WARN", f"{script} report has too many details "
+                                         f"({len(details)}, at most {MODEL_REPORT_MAX_DETAILS})")
+    for i, detail in enumerate(details):
+        problem = text_problem(detail)
+        if problem:
+            return CheckResult(name, "WARN", f"{script} report details[{i}] {problem}")
+    if status == "SKIP":
         # An unmounted drive says nothing about the list, so it is not a drift warning.
-        return CheckResult(name, "PASS", f"skipped: {report['summary']}")
-    return CheckResult(name, report["status"], report["summary"], report["details"])
+        return CheckResult(name, "PASS", f"skipped: {summary}")
+    return CheckResult(name, status, summary, details)
 
 
 CHECKS = [
