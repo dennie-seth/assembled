@@ -357,6 +357,76 @@ export async function diffNamesBetween({ worktreeDir, from, to }) {
     .filter(Boolean);
 }
 
+/** The folder's name in any spelling: on a drive that ignores upper and lower case they are all the same folder. */
+const inClaudeDir = (file) => file.toLowerCase().split("/").includes(".claude");
+
+/** An untracked or ignored file that came with an installed package, such as `node_modules/x/.claude/y`. */
+const fromPackage = (code, file) => {
+  const parts = file.split("/");
+  const at = parts.indexOf("node_modules");
+  return (code === "??" || code === "!!") && at !== -1 && at < parts.findIndex((part) => part.toLowerCase() === ".claude");
+};
+
+/** True when `file` is a regular file in `root` and no folder on the way to it is a link. */
+async function isPlainFile(root, file) {
+  const parts = file.split("/");
+  for (let n = 1; n <= parts.length; n += 1) {
+    const stat = await fs.lstat(path.join(root, ...parts.slice(0, n))).catch(() => null);
+    if (!(n < parts.length ? stat?.isDirectory() : stat?.isFile())) return false;
+  }
+  return true;
+}
+
+/**
+ * Every path named `.claude` (in any spelling) or under a folder of that name that differs from baseBranch in the
+ * branch's commits or on disk. Unlike `diffNames` it also sees what never reaches a diff or is
+ * listed there under another name: both sides of a rename, names git would quote, untracked and
+ * ignored files, and tracked files whose content on disk git does not look at or sees through a
+ * filter. Rejects when the worktree is not on `branch`: that branch is what a push publishes.
+ * During a merge of develop that is not committed yet, `merging` is the commit being merged: then
+ * the folder must be exactly as it is there.
+ */
+export async function claudeDirChanges({ worktreeDir, baseBranch = "develop", branch, merging }) {
+  // Ignored files below node_modules are listed too, so the lists can be far longer than Node's usual limit.
+  const ask = (args) => execFileAsync("git", args, { cwd: worktreeDir, maxBuffer: 256 * 1024 * 1024 });
+  const run = async (args) => (await ask(args)).stdout;
+  const list = async (args) => (await run(args)).split("\0").filter(Boolean);
+  const current = (await run(["symbolic-ref", "HEAD"])).trim();
+  if (current !== `refs/heads/${branch}`) throw new Error(`the worktree is on ${current}, not on ${branch}`);
+
+  let against = ["--cached", merging];
+  if (!merging) {
+    // Like resolveBaseRef, but only a ref that does not exist leads to the local base: git lists
+    // nothing for it. For one that it can't read it lists nothing either, and complains.
+    let ref = `refs/remotes/origin/${baseBranch}`;
+    const { stdout: found, stderr: complaint } = await ask(["for-each-ref", "--format=%(refname)", ref]);
+    if (complaint) throw new Error(complaint.trim());
+    if (found.trim() !== ref) ref = `refs/heads/${baseBranch}`;
+    against = [`${(await run(["rev-parse", "--verify", ref])).trim()}...HEAD`];
+  }
+  const specs = ["--", ":(top,glob,icase)**/.claude", ":(top,glob,icase)**/.claude/**"];
+  const committed = await list(["diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", ...against, ...specs]);
+
+  // "XY path"; without renames there is no second path. An ignored folder that is a repository of
+  // its own (a build's download) is listed as a whole, whatever the pathspec says.
+  const status = ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=traditional"];
+  const onDisk = (await list(["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", ...status, ...specs]))
+    .map((entry) => [entry.slice(0, 2), entry.slice(3)])
+    .filter(([code, file]) => inClaudeDir(file) && !fromPackage(code, file) && !(merging && code[1] === " "))
+    .map(([, file]) => file);
+
+  // "mode id stage<tab>path": each tracked file must be on disk byte for byte, not behind a link.
+  const differing = [];
+  for (const entry of await list(["ls-files", "-s", "-z", ...specs])) {
+    const [meta, file] = [entry.slice(0, entry.indexOf("\t")), entry.slice(entry.indexOf("\t") + 1)];
+    const [mode, id] = meta.split(" ");
+    const plain = mode.startsWith("100") && (await isPlainFile(worktreeDir, file));
+    const same = plain && (await run(["hash-object", "--no-filters", "--", path.join(worktreeDir, file)])).trim() === id;
+    if (!same) differing.push(file);
+  }
+  return [...new Set([...committed, ...onDisk, ...differing])].sort();
+}
+
 /** File paths changed relative to baseBranch (develop; its origin ref when there is one), for reviewer path-rule resolution. */
 export async function diffNames({ worktreeDir, baseBranch = "develop" }) {
   const base = await resolveBaseRef({ worktreeDir, baseBranch });
