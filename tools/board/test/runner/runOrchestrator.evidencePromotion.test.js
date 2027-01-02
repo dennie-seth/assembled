@@ -6,7 +6,10 @@ import { tmpdir } from "node:os";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { rmTemp } from "../helpers/rmTemp.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 /**
  * T-0314: `_handlePass` promotes an asset run's decisive attempt frames into
  * `docs/assets/evidence/<card>/` -- automatically, from the card's own worktree, before that
@@ -149,11 +152,6 @@ function makeOrchestrator({ store, git, runner, worktreesDir }) {
     readVerdictEntriesFn: async () => [],
     appendVerdictEntryFn: async () => {}
   });
-}
-
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 15000 });
-  return runner.spawnedChildren[n - 1];
 }
 
 async function runToPass(orchestrator, runner, id) {

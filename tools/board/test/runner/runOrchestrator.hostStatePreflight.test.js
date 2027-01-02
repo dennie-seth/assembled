@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "assets", model: "sonnet", body: "# assets\nGenerates curated 2D art." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -193,12 +196,12 @@ describe("RunOrchestrator -- host-state preflight (T-0323), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 15000 });
+    const implChild = await nthChild(runner, 1);
 
     const finalTask = await store.get("T-0001");
     expect(finalTask.status).not.toBe("blocked");
 
-    runner.spawnedChildren[0].kill();
+    implChild.kill();
     await runPromise.catch(() => {});
   });
 });

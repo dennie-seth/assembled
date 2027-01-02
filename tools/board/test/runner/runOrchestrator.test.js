@@ -15,7 +15,10 @@ import {
 } from "../../src/runner/runOrchestrator.js";
 import { crossCheckVerdict } from "../../src/runner/verdictCrossCheck.js";
 
+import { nthChild, TEST_LIMIT_MS, WAIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -188,11 +191,6 @@ function makeRunner() {
   return { start, kill, spawnedChildren };
 }
 
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 15000 });
-  return runner.spawnedChildren[n - 1];
-}
-
 /** Concatenated text of every archived verdict entry for a card (see makeOrchestrator's testVerdictArchives). */
 function archivedText(orchestrator, taskId) {
   return (orchestrator.testVerdictArchives.get(taskId) ?? []).map((e) => e.text).join("\n");
@@ -216,7 +214,6 @@ describe("RunOrchestrator.runCard — happy path (PASS)", () => {
     const implChild = await nthChild(runner, 1);
     expect((await store.get("T-0001")).status).toBe("in-progress");
     implChild.stdout.emit("data", ndjson(assistantEvent("implementing...")));
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -284,7 +281,6 @@ describe("RunOrchestrator.runCard — harness-side verdict cross-check (real cro
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -319,7 +315,6 @@ describe("RunOrchestrator.runCard — harness-side verdict cross-check (real cro
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -347,7 +342,6 @@ describe("RunOrchestrator.runCard — harness-side verdict cross-check (real cro
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -380,7 +374,6 @@ describe("RunOrchestrator.runCard — copies node_modules after worktree creatio
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -422,7 +415,6 @@ describe("RunOrchestrator.runCard — routes the reviewer's changed paths throug
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -446,7 +438,6 @@ describe("RunOrchestrator.runCard — routes the reviewer's changed paths throug
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -470,7 +461,6 @@ describe("RunOrchestrator.runCard — routes the reviewer's changed paths throug
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -493,7 +483,6 @@ describe("RunOrchestrator.runCard — FAIL validation triggers a bounded auto-re
     const runPromise = orchestrator.runCard("T-0001");
 
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -526,7 +515,6 @@ describe("RunOrchestrator.runCard — auto-retry loop on reviewer FAIL (bounded)
   /** Drives the nth implementer+reviewer cycle to a FAIL verdict; assumes the implementer has already been spawned or is about to be. */
   async function driveFailCycle(runner, n) {
     const implChild = await nthChild(runner, n * 2 - 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, n * 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("FAIL", `issue round ${n}`))));
@@ -747,7 +735,6 @@ describe("RunOrchestrator.runCard — auto-retry loop on reviewer FAIL (bounded)
     const implChild = await nthChild(runner, 1);
     // Reset to 0, then this attempt bumps it to 1 -- not left at (or incremented past) 5.
     expect((await store.get("T-0001")).attempts).toBe(1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -817,7 +804,6 @@ describe("RunOrchestrator.runCard — runner failures become blocked, not a grad
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.emit("exit", 1, null);
@@ -836,7 +822,6 @@ describe("RunOrchestrator.runCard — runner failures become blocked, not a grad
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent("I reviewed it but forgot the verdict block.")));
@@ -947,7 +932,6 @@ describe("RunOrchestrator.runCard — phase-level timeout (hung child protection
     const runPromise = orchestrator.runCard("T-0001");
     await vi.advanceTimersByTimeAsync(0);
     const implChild = runner.spawnedChildren[0];
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
     expect(runner.start).toHaveBeenCalledTimes(2);
@@ -977,7 +961,6 @@ describe("RunOrchestrator.runCard — phase-level timeout (hung child protection
     const runPromise = orchestrator.runCard("T-0001");
     await vi.advanceTimersByTimeAsync(0);
     const implChild = runner.spawnedChildren[0];
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
     const reviewChild = runner.spawnedChildren[1];
@@ -1067,7 +1050,6 @@ describe("RunOrchestrator.runCard — inactivity watchdog (stdin-hang hardening,
     const runPromise = orchestrator.runCard("T-0001");
     await vi.advanceTimersByTimeAsync(0);
     const implChild = runner.spawnedChildren[0];
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
     const reviewChild = runner.spawnedChildren[1];
@@ -1119,8 +1101,6 @@ describe("RunOrchestrator.runCard — inactivity watchdog (stdin-hang hardening,
     await vi.advanceTimersByTimeAsync(0);
     expect(runner.kill).not.toHaveBeenCalled();
     expect(runner.start).toHaveBeenCalledTimes(1);
-
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
 
     implChild.emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
@@ -1214,7 +1194,6 @@ describe("RunOrchestrator.runCard — guardrails", () => {
     await expect(orchestrator.runCard("T-0001")).rejects.toThrow(/active run|status is "in-progress"/i);
 
     const implChild = runner.spawnedChildren[0];
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -1230,7 +1209,6 @@ describe("RunOrchestrator.runCard — guardrails", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -1252,7 +1230,6 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -1327,7 +1304,6 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -1348,7 +1324,6 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "all green"))));
@@ -1373,7 +1348,6 @@ describe("RunOrchestrator.runCard — re-run continues existing work instead of 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -1397,7 +1371,6 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed the blocker"))));
@@ -1446,7 +1419,6 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "clean start"))));
@@ -1466,7 +1438,6 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -1491,7 +1462,6 @@ describe("RunOrchestrator.runCard — blocked cards re-run continues existing wo
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "fixed"))));
@@ -1514,7 +1484,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1539,7 +1508,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1569,7 +1537,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1596,7 +1563,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1619,7 +1585,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
     const runPromise = orchestrator.runCard("T-0001");
     for (let n = 1; n <= MAX_AUTO_RETRY_ATTEMPTS; n++) {
       const implChild = await nthChild(runner, n * 2 - 1);
-      await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
       implChild.emit("exit", 0, null);
       const reviewChild = await nthChild(runner, n * 2);
       // Distinct notes per attempt -- this test exercises the auto-retry cap itself, not
@@ -1647,7 +1612,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1668,7 +1632,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "npm test: 611 passed"))));
@@ -1691,7 +1654,6 @@ describe("RunOrchestrator.runCard — finalize: auto-open PR on PASS", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1711,7 +1673,6 @@ describe("RunOrchestrator.runCard — finalize: PR-open resilience (retry + REST
   // `review` with `pr: null` until a human noticed. REST stayed up throughout.
   async function driveToPass(runner) {
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -1882,7 +1843,6 @@ describe("RunOrchestrator.runCard — finalize: merge origin/develop into the br
 
   async function driveToPass(runner) {
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "suite green"))));
@@ -2184,7 +2144,6 @@ describe("RunOrchestrator.runCard — auto-capture uncommitted implementer work 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     // The reviewer phase must not start until the capture commit has been attempted.
@@ -2221,7 +2180,6 @@ describe("RunOrchestrator.runCard — auto-capture uncommitted implementer work 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -2243,7 +2201,6 @@ describe("RunOrchestrator.runCard — auto-capture uncommitted implementer work 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -2265,7 +2222,6 @@ describe("RunOrchestrator.runCard — auto-capture uncommitted implementer work 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -2302,7 +2258,6 @@ describe("RunOrchestrator.runCard — auto-capture uncommitted implementer work 
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "ok"))));
@@ -2363,7 +2318,8 @@ describe("RunOrchestrator.cancelRun", () => {
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await nthChild(runner, 1);
+    // This child has ended before the run listens: nobody will wait for its exit event.
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: WAIT_MS });
     const outcome = await Promise.race([
       orchestrator.cancelRun("T-0001").then(() => "done"),
       new Promise((r) => setTimeout(() => r("hung"), 1500))
@@ -2450,7 +2406,6 @@ describe("RunOrchestrator.runCard — unassigned cards (agent: null) route throu
 
     // Phase 2: generic implementer
     const implChild = await nthChild(runner, 2);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     // Phase 3: reviewer
@@ -2675,7 +2630,6 @@ describe("RunOrchestrator.runCard — unassigned cards (agent: null) route throu
     plannerChild.emit("exit", 0, null);
 
     const implChild = await nthChild(runner, 2);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 3);
@@ -2713,7 +2667,6 @@ describe("RunOrchestrator.runCard — a card explicitly assigned agent: 'generic
 
     const implChild = await nthChild(runner, 1);
     expect((await store.get("T-0001")).status).toBe("in-progress");
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -2828,7 +2781,6 @@ describe("RunOrchestrator — broadcasts an authoritative status change immediat
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -2853,7 +2805,6 @@ describe("RunOrchestrator — broadcasts an authoritative status change immediat
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -2906,8 +2857,6 @@ describe("RunOrchestrator.hasActiveRuns / onIdle -- restart-safety window", () =
     const implChild = await nthChild(runner, 1);
     expect(orchestrator.hasActiveRuns()).toBe(true);
     expect(onIdle).not.toHaveBeenCalled();
-
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
 
     implChild.emit("exit", 0, null);
 
@@ -3006,7 +2955,6 @@ describe("RunOrchestrator — persists run liveness state for the orphan reaper"
 
     const implChild = await nthChild(runner, 1);
     implChild.stdout.emit("data", ndjson(assistantEvent("implementing...")));
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
 
     const reviewChild = await nthChild(runner, 2);
@@ -3068,7 +3016,7 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     const runPromise = orchestrator.runCard("T-0001");
     await nthChild(runner, 1);
 
-    await vi.waitFor(() => expect(git.commitTaskFile).toHaveBeenCalled());
+    await vi.waitFor(() => expect(git.commitTaskFile).toHaveBeenCalled(), { timeout: WAIT_MS });
     expect(git.commitTaskFile).toHaveBeenCalledWith(
       expect.objectContaining({
         repoRoot: "/repo",
@@ -3079,7 +3027,6 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
 
     const implChild = runner.spawnedChildren[0];
     implChild.stdout.emit("data", ndjson(assistantEvent("implementing...")));
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(`Reviewed. ${verdictBlock("PASS", "all green")}`)));
@@ -3100,7 +3047,6 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     const runPromise = orchestrator.runCard("T-0001");
     for (let attempt = 1; attempt <= MAX_AUTO_RETRY_ATTEMPTS; attempt += 1) {
       const implChild = await nthChild(runner, attempt * 2 - 1);
-      await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
       implChild.emit("exit", 0, null);
       const reviewChild = await nthChild(runner, attempt * 2);
       // Distinct notes per attempt -- this test exercises the commit-on-every-status-write
@@ -3144,7 +3090,6 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
     const implChild = await nthChild(runner, 1);
     expect((await store.get("T-0001")).status).toBe("in-progress");
     implChild.stdout.emit("data", ndjson(assistantEvent("implementing...")));
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(`Reviewed. ${verdictBlock("PASS", "all green")}`)));
@@ -3164,7 +3109,6 @@ describe("RunOrchestrator — commits every in-run status write to repoRoot", ()
 
     const runPromise = orchestrator.runCard("T-0001");
     const implChild = await nthChild(runner, 1);
-    await vi.waitFor(() => expect(implChild.listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     implChild.emit("exit", 0, null);
     const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(`Reviewed. ${verdictBlock("PASS", "all green")}`)));
@@ -3308,7 +3252,6 @@ describe("RunOrchestrator per-agent phase budgets", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     await vi.advanceTimersByTimeAsync(0);
-    await vi.waitFor(() => expect(runner.spawnedChildren[0].listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     runner.spawnedChildren[0].emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
     const reviewChild = runner.spawnedChildren[1];
@@ -3531,7 +3474,6 @@ describe("RunOrchestrator per-agent inactivity budgets", () => {
 
     const runPromise = orchestrator.runCard("T-0001");
     await vi.advanceTimersByTimeAsync(0);
-    await vi.waitFor(() => expect(runner.spawnedChildren[0].listenerCount("exit")).toBeGreaterThan(0), { timeout: 15000 });
     runner.spawnedChildren[0].emit("exit", 0, null);
     await vi.advanceTimersByTimeAsync(0);
     const reviewChild = runner.spawnedChildren[1];

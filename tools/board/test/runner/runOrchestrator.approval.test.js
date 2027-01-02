@@ -3,7 +3,10 @@ import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 import { ApprovalRequiredError, isApprovalMarker } from "../../src/lib/approvalGate.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 /**
  * The runner half of the human direction-approval gate (docs/board-invariants.md §10).
  *
@@ -144,11 +147,6 @@ function makeOrchestrator({ store, git, runner, hub } = {}) {
     readVerdictEntriesFn: async () => [],
     appendVerdictEntryFn: async () => {}
   });
-}
-
-async function nthChild(runner, n) {
-  await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(n), { timeout: 15000 });
-  return runner.spawnedChildren[n - 1];
 }
 
 /** Drives a card through a full implementer + reviewer PASS run. */

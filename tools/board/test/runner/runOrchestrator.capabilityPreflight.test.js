@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { RunOrchestrator } from "../../src/runner/runOrchestrator.js";
 
+import { nthChild, TEST_LIMIT_MS } from "../helpers/nthChild.js";
 import { ORDINARY_BRANCH_GIT } from "../helpers/ordinaryBranchGit.js";
+
+vi.setConfig({ testTimeout: TEST_LIMIT_MS });
 const IMPLEMENTER_DEF = { name: "infra", model: "sonnet", body: "# infra\nImplements board tooling." };
 const REVIEWER_DEF = { name: "reviewer", model: "opus", body: "# reviewer\nRead-only VALIDATION gate." };
 
@@ -213,14 +216,9 @@ describe("RunOrchestrator -- capability preflight (§23-b), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 15000 });
-
-    const implChild = runner.spawnedChildren[0];
+    const implChild = await nthChild(runner, 1);
     implChild.emit("exit", 0, null);
-    const reviewChild = await vi.waitFor(() => {
-      expect(runner.start).toHaveBeenCalledTimes(2);
-      return runner.spawnedChildren[1];
-    }, { timeout: 15000 });
+    const reviewChild = await nthChild(runner, 2);
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "all good"))));
     reviewChild.emit("exit", 0, null);
     await runPromise;
@@ -243,13 +241,13 @@ describe("RunOrchestrator -- capability preflight (§23-b), runs before the impl
     const orchestrator = makeOrchestrator({ store, git, runner });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 15000 });
+    const implChild = await nthChild(runner, 1);
 
     const finalTask = await store.get("T-0001");
     expect(finalTask.status).not.toBe("blocked");
 
     // Clean up the still-running implementer phase so the test doesn't leak a pending run.
-    runner.spawnedChildren[0].kill();
+    implChild.kill();
     await runPromise.catch(() => {});
   });
 });
