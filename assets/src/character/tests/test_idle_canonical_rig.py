@@ -334,14 +334,34 @@ class TestFeetDoNotDrift:
 
 
 class TestFigureHeightMatchesSharedScale:
-    """`figure_height()` (char_gen.character_scale) is computed purely from the hip
-    y, the ground plane and the head/attach geometry -- none of which this card's
-    shoulder/hip-point or lateral-offset additions touch, so the already-approved
-    standing idle's own measured height must come out EXACTLY as it did before this
-    card (38.906...px), still within the project's own established tolerance for
-    this check (`test_sitting_idle_cycle.py`'s `test_standing_still_reads_at_roughly_
-    its_own_approved_height`: 0.9x-1.1x of FIGURE_PX, not a tighter absolute bound
-    this card has no mechanism to move closer to)."""
+    """Two different heights, each measuring something else.
+
+    * The COMPUTED height, 38.906 px: `figure_height()` (char_gen.character_scale) from
+      the joints and the ground line -- the hip y, the ground plane and the
+      head/attach geometry. None of those is touched by this card's shoulder/hip-point
+      or lateral-offset additions, so it must come out exactly as before (38.906...px),
+      within the tolerance `test_sitting_idle_cycle.py`'s
+      `test_standing_still_reads_at_roughly_its_own_approved_height` uses (0.9x-1.1x of
+      FIGURE_PX). It is a number from the rig, not from any picture.
+    * The DRAWN height: the visible pixels (alpha above 0) of the committed sheet
+      `idle_canonical_rig.png`, frame by frame. `test_drawn_figure_height_...` requires
+      each of the 12 frames to be within 1 px of FIGURE_PX (the item "within 1 cell px
+      of the project's ~40px target"); the drawn figure is 40 px high in every frame.
+
+    No scale and no pose is changed by either."""
+
+    def test_drawn_figure_height_in_the_committed_sheet_is_within_1px_of_the_target(self):
+        from PIL import Image
+
+        alpha = np.asarray(Image.open(_REPO / _SHEET).convert("RGBA"))[:, :, 3]
+        cell = alpha.shape[0]
+        assert alpha.shape[1] == 12 * cell, "expected 12 square frames in one row"
+        for i in range(12):
+            ys, _xs = np.nonzero(alpha[:, i * cell:(i + 1) * cell] > 0)
+            drawn = int(ys.max() - ys.min() + 1)
+            assert abs(drawn - FIGURE_PX) <= 1, (
+                f"frame {i}: drawn figure is {drawn}px high, target {FIGURE_PX}px"
+            )
 
     def test_figure_height_matches_the_shared_scale_target(self):
         result = idle_cycle.render_frames(frame_count=12)
@@ -463,9 +483,22 @@ _EXPECTED_CHECKS = {
 }
 
 
-def report_problems(report: dict) -> list[str]:
-    """Everything wrong with a report as evidence-only for the T-0437 sheet."""
+def report_problems(
+    report: dict, sheet_sha: str | None = None, record_sha: str | None = None
+) -> list[str]:
+    """Everything wrong with a report as evidence-only for the T-0437 sheet.
+
+    With `sheet_sha` (the SHA-256 of the committed sheet) and `record_sha` (the
+    `sheet_sha256` in its record), the reason text of `evidence_sheet_sha256` must
+    also name both values -- a report made for an older sheet of the same name says
+    another value there, although all its checks say passed."""
     problems = []
+    if sheet_sha is not None or record_sha is not None:
+        reason = checks_reason(report, "evidence_sheet_sha256")
+        if sheet_sha is not None and f"file is {sheet_sha}" not in reason:
+            problems.append("evidence_sheet_sha256 does not name this sheet's SHA-256")
+        if record_sha is not None and f"sidecar records {record_sha}" not in reason:
+            problems.append("evidence_sheet_sha256 does not name the record's sheet_sha256")
     if report.get("evidence_only") is not True:
         problems.append("evidence_only is not true")
     if report.get("sheet") != _SHEET:
@@ -476,6 +509,10 @@ def report_problems(report: dict) -> list[str]:
     if not all(c.get("passed") is True for c in checks.values()):
         problems.append("a check did not pass")
     return problems
+
+
+def checks_reason(report: dict, check: str) -> str:
+    return str(report.get("checks", {}).get(check, {}).get("reason", ""))
 
 
 def final_tree_problems(final_root: Path, *contents: bytes, names: tuple) -> list[str]:
@@ -503,6 +540,28 @@ class TestGateReportIsEvidenceOnly:
     def test_sheet_is_the_reviewed_blob(self):
         sha = hashlib.sha256((_REPO / _SHEET).read_bytes()).hexdigest()
         assert sha == "3ced2018ae91d32f30e613917ad07feab4231fbfa4df6c510f2fee12cb7000df"
+
+    def _shas(self) -> tuple[str, str]:
+        sheet_sha = hashlib.sha256((_REPO / _SHEET).read_bytes()).hexdigest()
+        record = json.loads((_REPO / _EVIDENCE / "idle_canonical_rig.provenance.json").read_text())
+        return sheet_sha, record["sheet_sha256"]
+
+    def test_report_belongs_to_this_sheet_not_an_older_one_of_the_same_name(self):
+        sheet_sha, record_sha = self._shas()
+        assert sheet_sha == record_sha
+        assert report_problems(self._report(), sheet_sha, record_sha) == []
+
+    def test_control_report_made_for_another_sheet_fails_although_all_checks_passed(self):
+        sheet_sha, record_sha = self._shas()
+        report = self._report()
+        other = "0" * 64
+        check = report["checks"]["evidence_sheet_sha256"]
+        check["reason"] = check["reason"].replace(sheet_sha, other)
+        assert all(c["passed"] is True for c in report["checks"].values())
+        assert report_problems(report) == []  # the old test could not see it
+        problems = report_problems(report, sheet_sha, record_sha)
+        assert "evidence_sheet_sha256 does not name this sheet's SHA-256" in problems
+        assert "evidence_sheet_sha256 does not name the record's sheet_sha256" in problems
 
     def test_nothing_under_assets_final_is_the_sheet_or_report_or_names_them(self):
         contents = ((_REPO / _SHEET).read_bytes(), _REPORT.read_bytes())
