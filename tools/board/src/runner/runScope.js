@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { promisify } from "node:util";
 
 // T-0527: stopping a run through its own systemd scope. Only processes of that run are in the
@@ -98,6 +99,52 @@ export async function isScopeActive(
     if (props.LoadState === "not-found") return false;
     if ((props.ActiveState === "inactive" || props.ActiveState === "failed") && props.ControlGroup === "") return false;
     return true;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * T-0525: the process ids that are in the scope right now, for a reader that must not trust a bare
+ * number. Resolves an array (empty for a scope without a cgroup: it is gone), or null when the
+ * list cannot be read (no valid unit, systemctl failing or silent, the cgroup file unreadable).
+ * Never throws; the whole call, systemctl and file read together, has its own time limit.
+ */
+export async function listScopeProcesses(
+  record,
+  {
+    systemctl = "systemctl",
+    execFileFn = execFileP,
+    readFileFn = (file) => readFile(file, "utf8"),
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    env = process.env,
+    cgroupRoot = "/sys/fs/cgroup"
+  } = {}
+) {
+  if (!validUnit(record)) return null;
+  try {
+    return await withLimit(
+      (async () => {
+        const res = await execFileFn(systemctl, ["--user", "show", "--property=ControlGroup", record.unit], {
+          env: systemctlEnv(env),
+          timeout: timeoutMs
+        });
+        const line = String(res?.stdout ?? "")
+          .split("\n")
+          .find((l) => l.startsWith("ControlGroup="));
+        if (line === undefined) return null;
+        const group = line.slice("ControlGroup=".length).trim();
+        if (group === "") return [];
+        if (!group.startsWith("/") || group.split("/").includes("..")) return null;
+        const text = String(await readFileFn(`${cgroupRoot}${group}/cgroup.procs`));
+        const pids = text
+          .split("\n")
+          .filter((l) => l.trim() !== "")
+          .map(Number);
+        return pids.every((n) => Number.isInteger(n) && n > 0) ? pids : null;
+      })(),
+      timeoutMs
+    );
   } catch {
     return null;
   }

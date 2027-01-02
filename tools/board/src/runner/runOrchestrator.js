@@ -560,14 +560,21 @@ export class RunOrchestrator {
    */
   _startHeartbeat(taskId) {
     if (!this.heartbeatIntervalMs || this.heartbeatIntervalMs <= 0) return () => {};
+    let stopped = false;
     const beat = () => {
-      const marker = this._lastRunMarker.get(taskId) ?? { pid: null, runLogPath: null };
+      // The marker is read once, and the write is only allowed while it is still the current one
+      // (T-0525): a beat that was queued before a newer phase, or before the clear at the end of
+      // the run, writes nothing.
+      const current = this._lastRunMarker.get(taskId);
+      const marker = current ?? { pid: null, runLogPath: null, scope: null };
       Promise.resolve(
         this.writeRunStateFn({
           runsDir: this.runsDir,
           taskId,
           pid: marker.pid,
           runLogPath: marker.runLogPath,
+          scope: marker.scope,
+          guard: () => !stopped && this._lastRunMarker.get(taskId) === current,
           now: this.now
         })
       ).catch(() => {});
@@ -576,6 +583,7 @@ export class RunOrchestrator {
     const timer = setInterval(beat, this.heartbeatIntervalMs);
     if (typeof timer.unref === "function") timer.unref();
     return () => {
+      stopped = true;
       clearInterval(timer);
       this._lastRunMarker.delete(taskId);
     };
@@ -1635,8 +1643,19 @@ export class RunOrchestrator {
     // `claude` child (see claudeCliRunner.js) survived a board restart with the same pid --
     // overwritten on every phase since the implementer and reviewer are separate child
     // processes within one runCard() span.
-    this._lastRunMarker.set(taskId, { pid, runLogPath: runLog.path });
-    await this.writeRunStateFn({ runsDir: this.runsDir, taskId, pid, runLogPath: runLog.path, now: this.now });
+    // T-0525: the scope goes in with the pid, so what is left of this phase can be stopped through
+    // it. A new phase replaces the whole marker; `guard` lets only the current marker write.
+    const marker = { pid, runLogPath: runLog.path, scope: run.scope ?? null };
+    this._lastRunMarker.set(taskId, marker);
+    await this.writeRunStateFn({
+      runsDir: this.runsDir,
+      taskId,
+      pid,
+      runLogPath: runLog.path,
+      scope: marker.scope,
+      guard: () => this._lastRunMarker.get(taskId) === marker,
+      now: this.now
+    });
 
     const events = [];
     let appendChain = Promise.resolve();

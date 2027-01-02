@@ -51,7 +51,7 @@ function fakeScope(units, events = []) {
       calls.push({ unit: record.unit, signal });
       events.push(`stop:${signal}`);
       const s = world.get(record.unit);
-      if (!s || s.gone) return { state: "gone" };
+      if (!s) return { state: "gone" }; // not loaded at all; an ended scope with an unreadable state is not "gone" to the caller
       if (s.stopFails) return { state: "failed", error: new Error("boom") };
       if (signal === "SIGKILL" || !s.ignoresTerm) {
         s.members = [];
@@ -67,8 +67,9 @@ function fakeScope(units, events = []) {
     }),
     listScopeProcesses: vi.fn(async (record) => {
       const s = world.get(record.unit);
-      if (!s || s.gone) return [];
+      if (!s) return [];
       if (s.listable === false) return null;
+      if (s.gone) return [];
       return [...s.members];
     })
   };
