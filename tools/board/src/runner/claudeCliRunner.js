@@ -156,6 +156,18 @@ function validateModel(model) {
   return trimmed;
 }
 
+/** For every agent: loading a skill of the project, and ending a command it started in the background. */
+const TOOLS_FOR_ALL = ["Skill", "TaskStop"];
+
+/**
+ * The built-in tools that exist for a run at all: those its agent's file names, and the two above.
+ * `--allowedTools` only decides what runs without asking, and claude does not ask for every tool.
+ * So this is a list of what stays: a tool that a later version of claude brings is not there.
+ */
+function availableTools(allowedTools) {
+  return [...new Set([...allowedTools.map((tool) => tool.split("(")[0].trim()), ...TOOLS_FOR_ALL])].filter(Boolean);
+}
+
 /**
  * Spawns the headless Claude CLI (`claude -p --output-format stream-json`)
  * per card run. Argv construction and env isolation are pure (buildInvocation);
@@ -304,6 +316,8 @@ export class ClaudeCliRunner extends AgentRunner {
       "--verbose",
       "--allowedTools",
       allowedTools.join(" "),
+      "--tools",
+      availableTools(allowedTools).join(","),
       // Only what the project itself brings: without these two, claude also loads the user's own
       // instructions, settings and plugins, CLAUDE.local.md, and the connectors of the user's account.
       "--setting-sources",

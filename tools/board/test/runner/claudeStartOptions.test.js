@@ -115,9 +115,20 @@ describe("how the board starts claude", () => {
       // unchanged: the guard for shell commands, the list of tools, no other mode, the memory limit
       expect(JSON.parse(after("--settings")).hooks.PreToolUse[0].hooks[0].command, phase).toContain("claudeDirBashHook.js");
       expect(after("--allowedTools"), phase).toContain("Read");
+      // only what the phase's agent has in its own file, and the two tools for all
+      const own = after("--allowedTools").match(/\b(Read|Write|Edit|Grep|Glob|Bash)\b(?=\(| |$)/g);
+      expect(after("--tools").split(",").sort(), phase).toEqual([...new Set([...own, "Skill", "TaskStop"])].sort());
       expect(line.filter((arg) => /permission/i.test(arg)), phase).toEqual([]);
       expect(line[0], phase).toBe("systemd-run");
       expect(line.some((arg) => arg.startsWith("--property=MemoryMax=")), phase).toBe(true);
+    }
+  });
+
+  it("gives no agent a tool other than the six for files and commands", async () => {
+    for (const name of await fs.readdir(AGENTS)) {
+      const tools = resolveAllowedTools(name.replace(/\.md$/, ""), { agentsDir: AGENTS }).map((tool) => tool.split("(")[0].trim());
+      // A new name here needs a look first: does claude run it without asking, and what does it reach?
+      expect(tools.filter((tool) => !["Read", "Write", "Edit", "Grep", "Glob", "Bash"].includes(tool)), name).toEqual([]);
     }
   });
 

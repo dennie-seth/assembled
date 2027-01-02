@@ -46,6 +46,15 @@ describe("ClaudeCliRunner argv construction", () => {
     expect(args).not.toContain("--mcp-config");
   });
 
+  it.each([
+    ["each tool once, without what its commands are limited to", ["Bash(git:*)", "Bash(node a.js:*)", "Read"], "Bash,Read,Skill,TaskStop"],
+    ["none of its own when the agent has none, and not claude's default set", [], "Skill,TaskStop"]
+  ])("makes only the agent's own tools available: %s", (_what, allowedTools, tools) => {
+    const runner = new ClaudeCliRunner({ spawnFn: vi.fn(), hostEnv: {} });
+    const { args } = runner.buildInvocation({ task: TASK, prompt: "x", allowedTools, worktreeDir: "/wt" });
+    expect(args[args.indexOf("--tools") + 1]).toBe(tools);
+  });
+
   it("constructs the exact argv for a task run -- the prompt is never one of its elements (T-0291: argv has a MAX_ARG_STRLEN ceiling; the prompt travels over stdin instead, see start())", () => {
     const runner = new ClaudeCliRunner({ spawnFn: vi.fn(), hostEnv: {} });
     const invocation = runner.buildInvocation({
@@ -63,6 +72,8 @@ describe("ClaudeCliRunner argv construction", () => {
       "--verbose",
       "--allowedTools",
       "Read Write Bash(git:*)",
+      "--tools",
+      "Read,Write,Bash,Skill,TaskStop",
       "--setting-sources",
       "project",
       "--strict-mcp-config",
