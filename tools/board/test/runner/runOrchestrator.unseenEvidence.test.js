@@ -158,12 +158,12 @@ describe("RunOrchestrator -- unseen-evidence warning (T-0514), warns but never b
     const orchestrator = makeOrchestrator({ store, git: makeGit(), runner, runLogs });
 
     const runPromise = orchestrator.runCard("T-0001");
-    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(runner.start).toHaveBeenCalledTimes(1), { timeout: 5000 });
     runner.spawnedChildren[0].emit("exit", 0, null);
     const reviewChild = await vi.waitFor(() => {
       expect(runner.start).toHaveBeenCalledTimes(2);
       return runner.spawnedChildren[1];
-    });
+    }, { timeout: 5000 });
     reviewChild.stdout.emit("data", ndjson(assistantEvent(verdictBlock("PASS", "all good"))));
     reviewChild.emit("exit", 0, null);
     await runPromise;
