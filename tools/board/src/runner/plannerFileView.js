@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { parseTask, serializeTask } from "../lib/taskParser.js";
+import { REQUIRES_APPROVAL_FIELD, approvalConditions } from "../lib/approvalGate.js";
 import { checkPlannerDiffGuard } from "../lib/plannerDiffGuard.js";
 
 const execFileAsync = promisify(execFile);
@@ -199,7 +200,7 @@ export async function diffPlannerFileView({ tasksDir, before }) {
   for (const [id, task] of after) {
     const file = `tasks/${id}.md`;
     if (!before.has(id)) {
-      changes.push({ file, status: "added" });
+      changes.push({ file, status: "added", newRaw: serializeTask(task) });
     } else {
       changes.push({
         file,
@@ -235,7 +236,9 @@ export async function diffPlannerFileView({ tasksDir, before }) {
       }
     }
     if (Object.keys(patch).length > 0) {
-      updates.push({ id, patch });
+      // T-0564: a gate is added to the card as the planner saw it. If it was ended since, it is refused.
+      const expected = REQUIRES_APPROVAL_FIELD in patch ? { expected: approvalConditions(prior) } : {};
+      updates.push({ id, patch, ...expected });
     }
   }
 
@@ -250,8 +253,8 @@ export async function applyPlannerFileViewDiff({ store, plan }) {
     await store.create(task);
     createdIds.push(task.id);
   }
-  for (const { id, patch } of plan.updates) {
-    await store.update(id, patch);
+  for (const { id, patch, expected } of plan.updates) {
+    await store.update(id, patch, { expected });
     updatedIds.push(id);
   }
   return { createdIds, updatedIds };

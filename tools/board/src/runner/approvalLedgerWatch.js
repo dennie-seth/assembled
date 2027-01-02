@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createCard as createCardDefault } from "./cardCreation.js";
+import { approvalConditions, needsApproval } from "../lib/approvalGate.js";
 import { APPROVAL_DATA_BRANCH, SNAPSHOT_FILE, checkSnapshotCommit } from "../lib/approvalSnapshotSource.js";
 
 /**
@@ -345,9 +346,12 @@ export function createApprovalLedgerWatch({
       if (stopped()) return null;
 
       if (evaluation.retire) {
-        if (open) {
+        // T-0564: a person may have put the approval gate on the alert. Then a person ends it.
+        if (open && !needsApproval(open)) {
           if (stopped()) return null;
-          const updated = await trackWrite(store.update(open.id, { status: "retired" }));
+          const updated = await trackWrite(
+            store.update(open.id, { status: "retired" }, { expected: approvalConditions(open) })
+          );
           if (taskStoreKind === "db" && hub && typeof hub.broadcast === "function") {
             hub.broadcast({ type: "changed", id: open.id, task: updated });
           }

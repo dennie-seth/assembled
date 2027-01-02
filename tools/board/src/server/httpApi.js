@@ -26,6 +26,8 @@ import {
   approvalRecord,
   approvalRecordedComment,
   approvalVerdict,
+  addsGateToEndedCard,
+  approvalConditions,
   isAgentActor,
   isApprovalMarker,
   isNamelessActor,
@@ -468,6 +470,13 @@ function eventActorOption(actor) {
   return actor ? { actor } : {};
 }
 
+/** T-0564: anything else used to count as "no gate" on a new card, without a word. */
+function assertApprovalFlagIsBoolean(body) {
+  if (REQUIRES_APPROVAL_FIELD in body && typeof body[REQUIRES_APPROVAL_FIELD] !== "boolean") {
+    throw new HttpError(400, `${REQUIRES_APPROVAL_FIELD} must be true or false`);
+  }
+}
+
 async function handleCreateTask(store, idAllocator, req, res, repoRoot, tasksDir, taskStoreKind, hub) {
   const body = requireJsonObject(await readJsonBody(req));
   if (typeof body.title !== "string" || body.title.length === 0) {
@@ -475,6 +484,11 @@ async function handleCreateTask(store, idAllocator, req, res, repoRoot, tasksDir
   }
   if (typeof body.phase !== "number" || !Number.isInteger(body.phase)) {
     throw new HttpError(400, "phase is required and must be an integer");
+  }
+
+  assertApprovalFlagIsBoolean(body);
+  if (addsGateToEndedCard(null, body)) {
+    throw new HttpError(409, `A card with ${REQUIRES_APPROVAL_FIELD} cannot be created as ${body.status}: create it open`);
   }
 
   const id = await idAllocator.allocate();
@@ -627,23 +641,28 @@ async function applyApprovalGateToPatch({ store, id, body, actor, observed }) {
     );
   }
 
+  assertApprovalFlagIsBoolean(body);
+
   const movesToTerminal = body.status === "done" || body.status === "retired";
   const touchesGate = REQUIRES_APPROVAL_FIELD in body;
   if (!movesToTerminal && !touchesGate) return;
 
   const task = await store.get(id);
-  // A missing card is store.update's 404 to report, not this gate's -- fall through untouched.
-  if (!task) return;
+  // T-0564: refused here. A card that is created after this read must not be changed unchecked.
+  if (!task) throw new HttpError(404, `Task ${id} not found`);
 
   // T-0564: what this decision was made on. The caller turns it into a condition of the write, so a
-  // card that gained a gate (or was approved) after this read is refused, not moved past it.
-  if (movesToTerminal && observed) {
-    Object.assign(observed, {
-      status: task.status,
-      [REQUIRES_APPROVAL_FIELD]: task[REQUIRES_APPROVAL_FIELD],
-      approved_by: task.approved_by,
-      approved_at: task.approved_at
-    });
+  // card that changed after this read (gained a gate, was approved, was ended) is refused. This goes
+  // for a request that touches the gate as well as for one that ends the card.
+  if (observed) Object.assign(observed, approvalConditions(task));
+
+  // T-0564: the mirror of T-0495's rule below. Whoever asks, a gate is added to an open card only.
+  if (addsGateToEndedCard(task, body)) {
+    throw new HttpError(
+      409,
+      `Cannot set ${REQUIRES_APPROVAL_FIELD} on ${id} and leave it ${body.status ?? task.status}: ` +
+        `the card would be finished without an approval. Set the gate while the card is open.`
+    );
   }
 
   const nameless = isNamelessActor(actor);

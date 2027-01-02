@@ -518,12 +518,16 @@ export class RunOrchestrator {
     }
 
     const updated = await this.store.update(taskId, patch);
+    return this._broadcastAndCommit(taskId, updated, Object.keys(patch).filter((key) => key !== "id"));
+  }
+
+  /** What follows every write of the orchestrator: the event, and in file mode the commit of the card. */
+  async _broadcastAndCommit(taskId, updated, changedFields) {
     this.hub.broadcast({ type: "changed", id: taskId, task: updated });
 
     if (this.taskStoreKind !== "db" && this.repoRoot && this.tasksDir && this.git.autoCommitCardsOnCreateFromEnv()) {
       try {
         const relativePath = path.relative(this.repoRoot, path.join(this.tasksDir, `${taskId}.md`));
-        const changedFields = Object.keys(patch).filter((key) => key !== "id");
         const message =
           changedFields.length > 0
             ? `chore(board): update card ${taskId} (${changedFields.join(", ")})`
@@ -2352,8 +2356,7 @@ export class RunOrchestrator {
   async _appendComment(taskId, author, text) {
     // T-0564: one atomic append on the comments as they are when it is written.
     const updated = await this.store.addComment(taskId, { author, text, timestamp: this.now().toISOString() });
-    this.hub.broadcast({ type: "changed", id: taskId, task: updated });
-    return updated;
+    return this._broadcastAndCommit(taskId, updated, ["comments"]);
   }
 
   /**
