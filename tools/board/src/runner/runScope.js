@@ -9,7 +9,8 @@ import { promisify } from "node:util";
 
 const execFileP = promisify(execFile);
 
-const DEFAULT_TIMEOUT_MS = 3000;
+/** Time limit of one systemd call. */
+export const DEFAULT_TIMEOUT_MS = 3000;
 const UNIT_RE = /^[A-Za-z0-9:_.-]+\.scope$/;
 
 /** True only for a message that says of exactly this unit that it is not loaded or not found. */

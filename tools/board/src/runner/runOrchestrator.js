@@ -617,6 +617,15 @@ export class RunOrchestrator {
     if (!task) {
       throw new Error(`Task ${taskId} not found`);
     }
+    // Guards re-entrancy across the whole runCard span, including the auto-retry loop's
+    // FAIL -> next-attempt gap where the phase-level activeRuns map is momentarily empty
+    // (see _runPhase) but the card is still very much in flight -- activeRuns alone would
+    // let a concurrent call slip through in that window. Checked before the status, which
+    // whoever holds the card may have changed by now.
+    if (this.activeCardIds.has(taskId)) {
+      // The code tells cardLaunch.js that no run has begun, so there is no failed run to report.
+      throw Object.assign(new Error(`Task ${taskId} already has an active run`), { code: "RUN_ALREADY_ACTIVE" });
+    }
     if (task.status !== "ready" && task.status !== "review" && task.status !== "blocked") {
       throw new Error(`Cannot run ${taskId}: status is "${task.status}", expected "ready", "review", or "blocked"`);
     }
@@ -627,13 +636,6 @@ export class RunOrchestrator {
     // gets auto-run.
     if (task.agent === "dispatch") {
       throw new Error(`Cannot run ${taskId}: assigned to "dispatch" -- awaiting human/Dispatch pickup, not eligible for automated runs`);
-    }
-    // Guards re-entrancy across the whole runCard span, including the auto-retry loop's
-    // FAIL -> next-attempt gap where the phase-level activeRuns map is momentarily empty
-    // (see _runPhase) but the card is still very much in flight -- activeRuns alone would
-    // let a concurrent call slip through in that window.
-    if (this.activeCardIds.has(taskId)) {
-      throw new Error(`Task ${taskId} already has an active run`);
     }
 
     const branch = `feature/${taskId}`;

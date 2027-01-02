@@ -181,10 +181,15 @@ export async function startBoardServer({
   const boardIdentityPath = taskStoreKind === "db" ? resolveDbPath() : path.join(tasksDir, ".board");
   const ownership = await acquireBoardOwnership({ lockPath: boardOwnerLockPath(boardIdentityPath) });
 
+  // The reaper's own view refuses only what the orchestrator owns. `activeCardIds` also holds the
+  // cards the reaper took over itself, and those it must be able to block while they still count as
+  // active: releasing one first would let a new run start during the write.
+  const reaperStore = createRunAwareTaskStore({ store, isRunLive: (taskId) => orphanReaper.orchestratorOwns(taskId) });
   const orphanReaper = createOrphanReaper({
-    store: guardedStore,
+    store: reaperStore,
     hub,
     activeCardIds: orchestrator.activeCardIds,
+    onIdle: () => orchestrator.onIdle(), // a restart that waits for the last active card waits for the reaper's too
     runsDir: path.join(tasksDir, ".runs"),
     repoRoot: REPO_ROOT,
     tasksDir,

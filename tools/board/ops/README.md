@@ -687,7 +687,8 @@ no hard barrier: a process of the same Linux user can still find the session
   - counts a living recorded pid only if it is in that scope
     (`listScopeProcesses`, 3 s limit). If the scope cannot be read, the run is
     neither taken over nor signalled; a fresh heartbeat or log still defers it.
-    Once both are stale the reaper keeps looking for 10 s, and only if the scope
+    Once both are stale the reaper keeps looking for 10 s, counted from the start
+    of the first look and with no call begun after it, and only if the scope
     stays unreadable the card is blocked with a note that names the scope.
   - stops a scope that is still there when `claude` is dead (SIGTERM, then SIGKILL
     after the grace period, whether or not `claude` is alive) before it blocks the
@@ -705,6 +706,16 @@ no hard barrier: a process of the same Linux user can still find the session
     `systemd-run`, or a run state from before T-0525). Such a run is only reported:
     when it is due to be ended the card is blocked with a note naming the recorded
     pid and saying its processes could not safely be stopped.
+  - writes a card only as it read it (`expected`: status and body). If the card was
+    changed meanwhile, it reads it again, at most three times, then leaves it to the
+    next sweep. From the start of the clean-up until that write the card counts as
+    active, so no run can start on it. The reaper's view of the store therefore
+    refuses only cards the orchestrator owns, not those the reaper took over.
+  - keeps looking at a run it took over whose card somebody moved, until that run is
+    over. The card keeps its status, except that `ready` becomes `blocked` with a
+    note when the run cannot be shown to have ended; in every other status the card
+    gets the note alone. After a restart it also looks at a card in another status
+    whose run record still names a scope.
 - **Two stops at once:** a second `stopAll()` joins the one under way. There is
   one set of signals and one time limit, the first call's. After it the board
   starts no further signal; one already handed to systemd may still arrive.
