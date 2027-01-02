@@ -54,6 +54,7 @@ BACKUP_DELTA_PCT = float(os.environ.get("INTEGRITY_BACKUP_DELTA_PCT", "0.1"))
 
 # Limits for the report of checkModelInventory.js, so that a broken script cannot fill memory or the log.
 MODEL_REPORT_TIMEOUT = 60
+MODEL_REPORT_KILL_WAIT = 5
 MODEL_REPORT_MAX_BYTES = 1024 * 1024
 MODEL_REPORT_MAX_DETAILS = 1000
 
@@ -339,7 +340,9 @@ def check_pipeline_freshness():
 
 def read_limited(args, max_bytes, timeout):
     """Runs args and returns what it printed. Raises if it prints more than max_bytes, runs longer
-    than timeout seconds or fails. The output goes to a file, and the system itself refuses to let
+    than timeout seconds or fails. It never waits without a limit, not even for a script that it has
+    killed: one that is stuck in the kernel ends only later.
+    The output goes to a file, and the system itself refuses to let
     the script, or a child of it, write a file beyond the limit."""
     def limit_files():
         resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes + 1, max_bytes + 1))
@@ -348,12 +351,22 @@ def read_limited(args, max_bytes, timeout):
     if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
         signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     with tempfile.TemporaryFile() as out:
-        run = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
-                             timeout=timeout, preexec_fn=limit_files)
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                                preexec_fn=limit_files)
+        try:
+            code = proc.wait(timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(MODEL_REPORT_KILL_WAIT)
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f"it ran longer than {timeout} seconds and could not be ended") from None
+            raise
         # Before the exit code: a script that reached the limit also fails because of it.
         if os.fstat(out.fileno()).st_size > max_bytes:
             raise ValueError(f"it printed more than {max_bytes} bytes")
-        run.check_returncode()
+        if code:
+            raise subprocess.CalledProcessError(code, args)
         out.seek(0)
         return out.read(max_bytes).decode("utf-8")
 
