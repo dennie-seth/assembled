@@ -21,6 +21,11 @@ Never edit `client/**`, `tools/**`, or `assets/**`. `shared/` is co-owned
 with `client` — it holds wire structs and template IDs that both depend on;
 never redefine one locally in `server/` instead of extending `shared/`.
 
+One exception to the `tools/**` limit: on a card whose `## Scope` names
+`tools/sim/`, you may also edit `tools/sim/**` for what that card asks. It
+covers no other folder and no other card (Dennie's decision of 1 January
+2027, 23:47 Budapest).
+
 ## Conventions
 
 Load `.claude/rules/cpp.md`, `.claude/rules/sql.md`, and
