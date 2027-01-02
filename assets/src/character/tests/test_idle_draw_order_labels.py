@@ -80,29 +80,34 @@ class TestBoxesDoNotCollideAndStayInside:
 
     def test_a_moved_label_has_a_line_to_its_anchor_and_an_unmoved_one_sits_on_it(self, layout):
         labels, _s, _size, _o = layout
-        assert any(lb["line"] is not None for lb in labels), "expected at least one moved label"
-        for lb in labels:
-            x, y = lb["anchor"]
-            x0, y0, x1, y1 = lb["box"]
-            on_anchor = x0 <= x <= x1 and y0 <= y <= y1
-            if lb["line"] is None:
-                assert on_anchor, f"{lb['name']} has no line but its box is off its anchor"
-            else:
-                start, end = lb["line"]
-                assert end == (x, y), f"{lb['name']} line does not end on the anchor"
-                sx, sy = start
-                assert x0 <= sx <= x1 and y0 <= sy <= y1, f"{lb['name']} line starts off its box"
+        _check_lines(labels)
+
+
+def _check_lines(labels):
+    for lb in labels:
+        x, y = lb["anchor"]
+        x0, y0, x1, y1 = lb["box"]
+        on_anchor = x0 <= x <= x1 and y0 <= y <= y1
+        if lb["line"] is None:
+            assert on_anchor, f"{lb['name']} has no line but its box is off its anchor"
+        else:
+            start, end = lb["line"]
+            assert end == (x, y), f"{lb['name']} line does not end on the anchor"
+            sx, sy = start
+            assert x0 <= sx <= x1 and y0 <= sy <= y1, f"{lb['name']} line starts off its box"
 
 
 class TestLayoutOnCrowdedInput:
-    def test_same_anchor_everywhere_still_gives_disjoint_boxes_inside(self):
+    def test_anchors_a_pixel_apart_still_give_disjoint_boxes_inside_with_lines(self):
         owner = np.full((200, 300), "", dtype=object)
         names = [f"part_{i}" for i in range(6)]
-        for n, (x, y) in zip(names, [(100, 100)] * 6, strict=True):
-            owner[y, x] = n
-            owner[y, x + 1 + names.index(n)] = n  # distinct second pixel per part
+        for i, n in enumerate(names):
+            owner[100, 100 + i] = n  # six anchors on neighbouring pixels
         labels, skipped = gen.layout_labels({n: n for n in names}, owner, (300, 200))
         assert skipped == []
+        assert len(labels) == 6
+        assert any(lb["line"] is not None for lb in labels), "some label had to move"
+        _check_lines(labels)
         for i, a in enumerate(labels):
             x0, y0, x1, y1 = a["box"]
             assert 0 <= x0 < x1 <= 300 and 0 <= y0 < y1 <= 200
