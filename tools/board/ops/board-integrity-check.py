@@ -21,7 +21,7 @@ WARN-only too: a person decides what belongs in the list (T-0413).
 import json
 import os
 import random
-import selectors
+import resource
 import shutil
 import signal
 import sqlite3
@@ -339,46 +339,23 @@ def check_pipeline_freshness():
 
 def read_limited(args, max_bytes, timeout):
     """Runs args and returns what it printed. Raises if it prints more than max_bytes, runs longer
-    than timeout seconds or fails. In every case whatever is left of its process group is ended."""
-    deadline = time.monotonic() + timeout
+    than timeout seconds or fails. The output goes to a file, and the system itself refuses to let
+    the script, or a child of it, write a file beyond the limit."""
+    def limit_files():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (max_bytes + 1, max_bytes + 1))
 
-    def time_left():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError(f"it did not finish within {timeout} seconds")
-        return left
-
-    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, start_new_session=True)
-    try:
-        out = bytearray()
-        with selectors.DefaultSelector() as sel:
-            sel.register(proc.stdout, selectors.EVENT_READ)
-            while True:
-                if not sel.select(time_left()):
-                    continue  # the next time_left() raises
-                chunk = os.read(proc.stdout.fileno(), min(65536, max_bytes + 1 - len(out)))
-                if not chunk:
-                    break
-                out += chunk
-                if len(out) > max_bytes:
-                    raise ValueError(f"it printed more than {max_bytes} bytes")
-        # Look without collecting it: until proc.wait() below, its number and its group stay its own.
-        while (end := os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)) is None:
-            time.sleep(min(0.02, time_left()))
-        if end.si_code != os.CLD_EXITED or end.si_status != 0:
-            raise RuntimeError(f"it failed (exit code or signal {end.si_status})")
-        return out.decode("utf-8")
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass  # stuck in the kernel, for example on a drive that does not answer
-        proc.stdout.close()
+    # If the caller ignores SIGCHLD, the exit code of a child is lost and a failure looks like success.
+    if signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    with tempfile.TemporaryFile() as out:
+        run = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
+                             timeout=timeout, preexec_fn=limit_files)
+        # Before the exit code: a script that reached the limit also fails because of it.
+        if os.fstat(out.fileno()).st_size > max_bytes:
+            raise ValueError(f"it printed more than {max_bytes} bytes")
+        run.check_returncode()
+        out.seek(0)
+        return out.read(max_bytes).decode("utf-8")
 
 
 def text_problem(value):
