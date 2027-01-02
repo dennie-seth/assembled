@@ -4,7 +4,7 @@ import {
   DependencyNotSatisfiedError,
   findMismatchedExpectedFields,
   findUnsatisfiedDependencies,
-  assertBatchIds,
+  assertBatch,
   scalarPatch
 } from "../taskStore.js";
 import { validateTask } from "../taskParser.js";
@@ -234,8 +234,9 @@ export class DbTaskStore extends TaskStore {
   }
 
   /** See TaskStore.applyBatch. One transaction around the ones of create and update: if one throws, all are undone. */
-  async applyBatch({ creates = [], updates = [] }, { actor = DEFAULT_ACTOR } = {}) {
-    assertBatchIds(creates, updates);
+  async applyBatch({ creates = [], updates = [] }, options = {}) {
+    const { actor = DEFAULT_ACTOR } = options;
+    assertBatch(creates, updates, options);
     this.db.transaction(() => {
       for (const task of creates) this._createTransaction(task, actor)();
       for (const { id, patch, expected } of updates) this._updateTransaction(id, patch, { actor, expected })();

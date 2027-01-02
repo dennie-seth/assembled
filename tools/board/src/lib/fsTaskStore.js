@@ -8,7 +8,7 @@ import {
   DependencyLockSetUnstableError,
   findMismatchedExpectedFields,
   findUnsatisfiedDependencies,
-  assertBatchIds,
+  assertBatch,
   scalarPatch
 } from "./taskStore.js";
 import { parseTask, serializeTask } from "./taskParser.js";
@@ -261,8 +261,8 @@ export class FsTaskStore extends TaskStore {
    * See TaskStore.applyBatch. All cards are locked together and checked before the first file is written.
    * If a write fails, the cards are as before. A crash of the process between two cards is not covered.
    */
-  async applyBatch({ creates = [], updates = [] }) {
-    assertBatchIds(creates, updates);
+  async applyBatch({ creates = [], updates = [] }, options) {
+    assertBatch(creates, updates, options);
     const ids = [...creates, ...updates].map(({ id }) => id);
     await this._withLocks(ids, async () => {
       const writes = [];

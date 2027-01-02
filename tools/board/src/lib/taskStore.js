@@ -160,8 +160,14 @@ export function scalarPatch(patch) {
   return scalars;
 }
 
-/** Every card of an `applyBatch` call is named once: two writes of one card could contradict each other. */
-export function assertBatchIds(creates, updates) {
+/**
+ * Every card of an `applyBatch` call is named once: two writes of one card could contradict each other.
+ * `update`'s dependency check does not exist for a batch, so a call that asks for it is refused.
+ */
+export function assertBatch(creates, updates, options = {}) {
+  if ([options, ...updates].some(({ requireDependenciesSatisfied }) => requireDependenciesSatisfied)) {
+    throw new Error("applyBatch does not support requireDependenciesSatisfied; use update");
+  }
   const seen = new Set();
   for (const { id } of [...creates, ...updates]) {
     if (seen.has(id)) throw new Error(`Task ${id} is named twice in one batch`);
