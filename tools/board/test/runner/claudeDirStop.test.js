@@ -63,7 +63,17 @@ const CHANGES = [
   ["a deleted file", (d) => fs.rm(path.join(d, RULE)), [RULE]],
   ["a file moved out", (d) => sh(d, "mv", RULE, "moved.md"), [RULE]],
   ["a name git quotes", (d) => write(d, ".claude/rules/é ü.md", "x"), [".claude/rules/é ü.md"]],
-  ["a nested folder", (d) => write(d, "tools/.claude/x.md", "x"), ["tools/.claude/x.md"]]
+  ["a nested folder", (d) => write(d, "tools/.claude/x.md", "x"), ["tools/.claude/x.md"]],
+  ["the folder's name in another spelling", (d) => write(d, "tools/.Claude/x.md", "x"), ["tools/.Claude/x.md"]],
+  [
+    "another spelling where git ignores upper and lower case",
+    (d) => {
+      sh(d, "config", "core.ignorecase", "true");
+      return write(d, "tools/.CLAUDE/x.md", "x");
+    },
+    ["tools/.CLAUDE/x.md"]
+  ],
+  ["a link with the folder's name", (d) => fs.mkdir(path.join(d, "tools")).then(() => fs.symlink("../shared.txt", path.join(d, "tools/.claude"))), ["tools/.claude"]]
 ];
 const HIDDEN = [
   ["a file .gitignore hides", (d) => write(d, ".claude/a.local.json", "{}"), [".claude/a.local.json"]],
@@ -130,6 +140,60 @@ describe("claudeDirChanges", () => {
     await fs.rename(path.join(repos.worktreeDir, ".claude"), path.join(repos.worktreeDir, "elsewhere"));
     await fs.symlink("elsewhere", path.join(repos.worktreeDir, ".claude"));
     expect(await changes()).toContain(RULE);
+  });
+
+  it("lets only a folder spelled exactly node_modules pass as a package's", async () => {
+    await write(repos.worktreeDir, "node_modules/pkg/.Claude/x.md", "a package's own");
+    expect(await changes()).toEqual([]);
+    await write(repos.worktreeDir, "NODE_MODULES/pkg/.claude/x.md", "x");
+    expect(await changes()).toEqual(["NODE_MODULES/pkg/.claude/x.md"]);
+  });
+
+  it("sees a submodule entry with the folder's name, even if git is set to leave submodules out", async () => {
+    sh(repos.worktreeDir, "config", "diff.ignoreSubmodules", "all");
+    sh(repos.worktreeDir, "update-index", "--add", "--cacheinfo", `160000,${sh(repos.worktreeDir, "rev-parse", "HEAD")},tools/.claude`);
+    expect(await changes()).toEqual(["tools/.claude"]);
+    sh(repos.worktreeDir, "commit", "-q", "-m", "entry");
+    expect(await changes()).toEqual(["tools/.claude"]);
+  });
+
+  it("does not take a file for changed because the drive gives its folder another spelling", async () => {
+    const real = fs.realpath;
+    const spy = vi.spyOn(fs, "realpath").mockImplementation(async (target) => (await real(target)).replace(".claude", ".Claude"));
+    try {
+      expect(await changes()).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("copes with a list of ignored files that is longer than Node's usual limit", async () => {
+    const dir = path.join(repos.worktreeDir, "node_modules/pkg/.claude");
+    await fs.mkdir(dir, { recursive: true });
+    const names = Array.from({ length: 5000 }, (_, n) => `${n}-${"x".repeat(230)}`);
+    for (let at = 0; at < names.length; at += 500) await Promise.all(names.slice(at, at + 500).map((name) => fs.writeFile(path.join(dir, name), "")));
+    expect(await changes()).toEqual([]);
+    await write(repos.worktreeDir, ".claude/a.local.json", "{}");
+    expect(await changes()).toEqual([".claude/a.local.json"]);
+  }, 30000);
+
+  it("asks git nothing that older versions do not know", async () => {
+    // A stand-in for an old git: it has no `show-ref --exists` (added in 2.43).
+    const bin = path.join(repos.root, "bin");
+    const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, "git"), `#!/bin/sh\ncase "$*" in *--exists*) echo "unknown option" >&2; exit 129 ;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
+    try {
+      expect(await changes()).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not fall back to the local base when origin's cannot be read", async () => {
+    await fs.writeFile(path.join(repos.worktreeDir, ".git/refs/remotes/origin/develop"), "broken\n");
+    await expect(changes()).rejects.toThrow();
   });
 
   it("compares with the local base only when origin has none", async () => {
@@ -347,6 +411,45 @@ describe("a run with a change under .claude/", () => {
     expect(h.git.push).toHaveBeenCalledTimes(1); // the reviewed branch, before the merge
     expect(h.task().status).toBe("blocked");
     expect(h.task().body).toContain(".claude/guide.md");
+  });
+
+  it("looks at the worktree the reviewer then starts in, and before it starts", async () => {
+    const order = [];
+    const claudeDirChanges = async (args) => {
+      order.push(`check ${args.worktreeDir}`);
+      return gitOps.claudeDirChanges(args);
+    };
+    const h = harness((name, d) => {
+      order.push(`${name} ${d}`);
+      return name === "implementer" ? work(d) : undefined;
+    }, { claudeDirChanges });
+    await h.run();
+    const at = order.indexOf(`reviewer ${repos.worktreeDir}`);
+    expect(order[at - 1]).toBe(`check ${repos.worktreeDir}`);
+    expect(order[at + 1]).toBe(`check ${repos.worktreeDir}`);
+  });
+
+  it.each([
+    ["a commit that changes the folder", (d) => commitFile(d, RULE, "other\n")],
+    ["a change that is only saved", (d) => write(d, RULE, "other\n")],
+    ["a checkout of something else", (d) => sh(d, "checkout", "-q", "--detach", "HEAD~1")]
+  ])("does not push after %s between the check after the review and the push", async (_what, change) => {
+    let reviewed = false;
+    let checks = 0;
+    const claudeDirChanges = async (args) => {
+      if (reviewed) checks += 1;
+      const result = await gitOps.claudeDirChanges(args);
+      if (checks === 1) await change(args.worktreeDir); // right after that check
+      return result;
+    };
+    const h = harness((name, d) => {
+      if (name === "implementer") return work(d);
+      reviewed = true;
+      return undefined;
+    }, { claudeDirChanges });
+    await h.run();
+    expect(checks).toBeGreaterThan(0);
+    expectBlocked(h, "push to review failed");
   });
 
   it("blocks the card when the folder cannot be checked", async () => {
