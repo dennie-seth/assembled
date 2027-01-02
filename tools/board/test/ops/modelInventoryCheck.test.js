@@ -295,68 +295,72 @@ describe("check_model_inventory()", () => {
       expect(r.summary.length).toBeLessThan(600);
     });
 
-    // A child of the script is collected by init, which can take a moment.
-    const isGone = (id) => {
-      for (let i = 0; i < 40; i++) {
-        try {
-          if (/^State:\s+Z/m.test(fs.readFileSync(`/proc/${id}/status`, "utf8"))) return true;
-        } catch {
-          return true;
-        }
-        execFileSync("sleep", ["0.05"]);
-      }
-      return false;
-    };
-
-    // Each stand-in would go on for 8 seconds. It writes its process ids down, so the test can see
-    // that none of them is left. 5 MB are far above the limit and harmless if nothing stops them.
-    const flood = "head -c 5000000 /dev/zero | tr '\\0' x";
+    // Each stand-in would go on for 8 seconds. It writes its process id down, so the test can see
+    // that it is not left. 5 MB are far above the limit and harmless if nothing stops them.
     it.each([
-      ["keeps running after it printed too much", `echo $$ >> "$PIDS"; ${flood}; exec sleep 8`, /printed more than/],
-      [
-        "has ended, but left a child that prints too much",
-        `sh -c 'echo $$ >> "$PIDS"; ${flood.replaceAll("'", '"')}; exec sleep 8' &`,
-        /printed more than/
-      ],
-      ["prints nothing and does not end", 'echo $$ >> "$PIDS"; exec sleep 8', /did not finish within 1 seconds/],
-      [
-        "closes its output and does not end",
-        'echo $$ >> "$PIDS"; exec sleep 8 >/dev/null',
-        /did not finish within 1 seconds/
-      ],
+      ["prints too much", `head -c 5000000 /dev/zero | tr '\\0' x; exit 0`, /printed more than/],
+      ["prints nothing and does not end", "exec sleep 8", /timed out after/],
+      ["closes its output and does not end", "exec sleep 8 >/dev/null", /timed out after/],
       [
         "prints a little all the time",
-        'echo $$ >> "$PIDS"; i=0; while [ $i -lt 800 ]; do echo x; sleep 0.01; i=$((i+1)); done',
-        /did not finish within 1 seconds/
-      ],
-      [
-        "fails, and left a silent child",
-        `sh -c 'echo $$ >> "$PIDS"; exec sleep 8' >/dev/null & until [ -s "$PIDS" ]; do sleep 0.01; done; exit 3`,
-        /it failed \(exit code or signal 3\)/
+        "i=0; while [ $i -lt 800 ]; do echo x; sleep 0.01; i=$((i+1)); done",
+        /timed out after/
       ]
-    ])("stops a script that %s", (_label, body, re) => {
-      const pids = path.join(dir, "pids");
-      fs.writeFileSync(path.join(dir, "bin", "node"), `#!/bin/sh\nPIDS='${pids}'; export PIDS\n${body}\n`, { mode: 0o755 });
+    ])("ends a script that %s", (_label, body, re) => {
+      const pid = path.join(dir, "pid");
+      fs.writeFileSync(path.join(dir, "bin", "node"), `#!/bin/sh\necho $$ > '${pid}'\n${body}\n`, { mode: 0o755 });
       const started = Date.now();
-      const r = run("", re.source.includes("finish") ? "m.MODEL_REPORT_TIMEOUT = 1" : "");
+      const r = run("", "m.MODEL_REPORT_TIMEOUT = 1");
       expect(r.status).toBe("WARN");
       expect(r.summary).toMatch(re);
       expect(Date.now() - started).toBeLessThan(6000);
-      const ids = fs.readFileSync(pids, "utf8").trim().split("\n").map(Number);
-      expect(ids).toHaveLength(1);
-      expect(isGone(ids[0])).toBe(true);
+      expect(fs.existsSync(`/proc/${fs.readFileSync(pid, "utf8").trim()}`)).toBe(false);
     }, 20000);
-    it("takes a good report and ends a silent child that was left", () => {
-      const pids = path.join(dir, "pids");
+    it("never keeps more than the limit on disk, whatever the script does about the refusal", () => {
+      const size = path.join(dir, "size");
       fs.writeFileSync(
         path.join(dir, "bin", "node"),
-        `#!/bin/sh\n(echo start; exec sleep 8) >'${pids}' &\nuntil [ -s '${pids}' ]; do sleep 0.01; done\necho $! >'${pids}'\ncat "$FAKE_NODE_OUT"\n`,
+        `#!/bin/sh\ntrap '' XFSZ\nfor i in 1 2 3; do head -c 2000000 /dev/zero; done\nexit 0\n`,
         { mode: 0o755 }
       );
+      // The size that the checker itself sees, written down on the way.
+      const setup = [
+        "import os",
+        "fstat = os.fstat",
+        "def note(fd):",
+        "    s = fstat(fd)",
+        `    with open(${JSON.stringify(size)}, 'w') as f: f.write(str(s.st_size))`,
+        "    return s",
+        "os.fstat = note"
+      ].join("\n");
+      expect(run("", setup).summary).toMatch(/printed more than/);
+      expect(Number(fs.readFileSync(size, "utf8"))).toBe(MIB + 1);
+    });
+    it("does not wait for a silent child that the script left", () => {
+      fs.writeFileSync(
+        path.join(dir, "bin", "node"),
+        '#!/bin/sh\nsleep 3 &\ncat "$FAKE_NODE_OUT"\n',
+        { mode: 0o755 }
+      );
+      const started = Date.now();
       expect(run(report("PASS", ["d"]))).toEqual({ status: "PASS", summary: "s", details: ["d"] });
-      const id = fs.readFileSync(pids, "utf8").trim();
-      expect(isGone(id)).toBe(true);
-    }, 20000);
+      expect(Date.now() - started).toBeLessThan(2500);
+    });
+    it("warns about a script that fails after a good report, also when SIGCHLD is ignored", () => {
+      fs.writeFileSync(path.join(dir, "bin", "node"), '#!/bin/sh\ncat "$FAKE_NODE_OUT"\nexit 3\n', { mode: 0o755 });
+      const r = run(report("PASS", ["d"]), "import signal\nsignal.signal(signal.SIGCHLD, signal.SIG_IGN)");
+      expect(r.status).toBe("WARN");
+      expect(r.summary).toMatch(/exit status 3/);
+    });
+    it("signals no process group, also when SIGCHLD is ignored", () => {
+      const setup = [
+        "import os, signal",
+        "signal.signal(signal.SIGCHLD, signal.SIG_IGN)",
+        "def never(*a): raise SystemExit('killpg was called')",
+        "os.killpg = never"
+      ].join("\n");
+      expect(run(report("PASS", ["d"]), setup)).toEqual({ status: "PASS", summary: "s", details: ["d"] });
+    });
   });
 
   it("still warns on invalid JSON", () => {
