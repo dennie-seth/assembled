@@ -6,7 +6,9 @@ followed by `final`, any letter case), and the image file is read once.
 
 from __future__ import annotations
 
+import builtins
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -59,6 +61,37 @@ def _argv(work: Path, image: Path, *, repo_root: Path | None = None):
     return argv, out
 
 
+def _watch_image(monkeypatch, image: Path, *, before_open=None, after_open=None, after_read=None):
+    """Lists every opening and every read of `image`, by whatever name it is opened, and
+    calls the given functions around them. `open()`, `Path` and Pillow all go through here."""
+    log = []
+    real_open = io.open
+
+    class Watched(io.BufferedReader):
+        def read(self, *args):
+            data = super().read(*args)
+            log.append("read")
+            if after_read:
+                after_read()
+            return data
+
+    def watched_open(file, mode="r", *args, **kwargs):
+        if not isinstance(file, (str, os.PathLike)) or Path(file).name != image.name:
+            return real_open(file, mode, *args, **kwargs)
+        assert mode == "rb"
+        if before_open:
+            before_open()
+        handle = Watched(io.FileIO(file, "rb"))
+        log.append("open")
+        if after_open:
+            after_open()
+        return handle
+
+    monkeypatch.setattr(io, "open", watched_open)
+    monkeypatch.setattr(builtins, "open", watched_open)
+    return log
+
+
 # --- shipped images are known by their path alone -----------------------------------
 
 
@@ -98,6 +131,110 @@ def test_symlink_in_assets_final_pointing_outside_is_refused(tmp_path):
     with pytest.raises(ValueError, match="assets/final"):
         main(argv)
     assert not out.exists()
+
+
+def test_folder_link_from_outside_into_assets_final_is_refused(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    image = _render(tmp_path / "elsewhere" / "assets" / "final" / "character")
+    os.symlink(image.parent.parent, work / "link")
+    argv, out = _argv(work, image)
+    argv[1] = str(work / "link" / "character" / image.name)
+    with pytest.raises(ValueError, match="assets/final"):
+        main(argv)
+    assert not out.exists()
+
+
+def test_folder_link_in_assets_final_pointing_outside_is_refused(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    real = _render(tmp_path / "outside" / "character")
+    final = tmp_path / "elsewhere" / "assets" / "final"
+    final.parent.mkdir(parents=True)
+    os.symlink(tmp_path / "outside", final)
+    argv, out = _argv(work, real)
+    argv[1] = str(final / "character" / real.name)
+    with pytest.raises(ValueError, match="assets/final"):
+        main(argv)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("linked", ["file", "folder"])
+def test_link_that_names_assets_final_only_while_it_is_opened_is_refused(
+    tmp_path, monkeypatch, linked
+):
+    """The link names a harmless render before the opening and after it, and a shipped
+    sheet in between. Whenever the path is checked, the file that was read counts."""
+    work = tmp_path / "work"
+    work.mkdir()
+    shipped = _render(tmp_path / "elsewhere" / "assets" / "final")
+    harmless = _render(tmp_path / "outside")
+    link = work / (shipped.name if linked == "file" else "link")
+
+    def point_to(image):
+        link.unlink(missing_ok=True)
+        os.symlink(image if linked == "file" else image.parent, link)
+
+    point_to(harmless)
+    argv, out = _argv(work, shipped)
+    argv[1] = str(link if linked == "file" else link / shipped.name)
+    log = _watch_image(
+        monkeypatch,
+        shipped,
+        before_open=lambda: point_to(shipped),
+        after_open=lambda: point_to(harmless),
+    )
+    with pytest.raises(ValueError, match="assets/final"):
+        main(argv)
+    assert "open" in log
+    assert not out.exists()
+
+
+def test_sheet_name_must_name_the_file_that_was_opened(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    first, second = _render(tmp_path / "first"), _render(tmp_path / "second")
+    link = work / first.name
+
+    def point_to(image):
+        link.unlink(missing_ok=True)
+        os.symlink(image, link)
+
+    point_to(first)
+    argv, out = _argv(work, first)
+    argv[1] = str(link)
+    _watch_image(
+        monkeypatch,
+        first,
+        before_open=lambda: point_to(second),
+        after_open=lambda: point_to(first),
+    )
+    with pytest.raises(ValueError, match="is not the file read"):
+        main([*argv, "--sheet-name", str(first)])
+    assert not out.exists()
+
+
+def test_without_proc_the_path_checks_still_work(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    work.mkdir()
+    shipped = _render(tmp_path / "elsewhere" / "assets" / "final")
+    harmless = _render(tmp_path / "outside")
+    os.symlink(shipped, work / "link.png")
+    real_readlink = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if str(path).startswith("/proc/"):
+            raise FileNotFoundError(path)
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    argv, out = _argv(work, shipped)
+    argv[1] = str(work / "link.png")
+    with pytest.raises(ValueError, match="assets/final"):
+        main(argv)
+    assert not out.exists()
+    argv, _ = _argv(work, harmless)
+    assert main([*argv, "--sheet-name", str(harmless)]) == 0
 
 
 def test_repo_root_assets_final_is_still_refused(tmp_path):
@@ -141,31 +278,15 @@ def test_file_is_read_once_and_checksum_and_image_agree(tmp_path, monkeypatch):
     replacement = tmp_path / "replacement.png"
     _render(tmp_path, widths=(5, 8, 8), name="replacement.png")  # a different picture
 
-    real_read = Path.read_bytes
-    real_open = Image.open
-    reads = []
+    other = replacement.read_bytes()
 
-    def _swap_once():
-        if not reads:
-            reads.append(1)
-            image.write_bytes(real_read(replacement))
+    def replace():  # in place, so a second read of the same open file would see it too
+        with os.fdopen(os.open(image, os.O_WRONLY | os.O_TRUNC), "wb") as file:
+            file.write(other)
 
-    def read_then_replace(self):
-        data = real_read(self)
-        if self.resolve() == image.resolve():
-            _swap_once()
-        return data
-
-    def open_then_replace(fp, *a, **kw):
-        result = real_open(fp, *a, **kw)
-        if isinstance(fp, (str, os.PathLike)) and Path(fp).resolve() == image.resolve():
-            _swap_once()
-        return result
-
-    monkeypatch.setattr(Path, "read_bytes", read_then_replace)
-    monkeypatch.setattr(Image, "open", open_then_replace)
+    log = _watch_image(monkeypatch, image, after_read=replace)
     assert main(argv) == 0  # the first content's measurements match its sidecar
-    assert reads == [1]
+    assert log == ["open", "read"]
     report = json.loads(out.read_text())
     assert report["pixel_delta_summary"]["counts"] == [6, 6, 0]
     assert first_sha in json.dumps(report)
