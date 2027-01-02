@@ -333,6 +333,254 @@ describe("T-0525 the reaper stops what is left of a run through its scope", () =
     expect(killPidGroupFn).not.toHaveBeenCalled();
     expect(scope.stopRunScope).not.toHaveBeenCalled();
   });
+
+  describe("a taken-over run (no runCard of this process finishes it)", () => {
+    /** Healthy at startup, so the reaper takes it over; then its log goes quiet. */
+    async function takenOver({ scope = { unit: UNIT_A }, world, extra = {} }) {
+      const store = makeStore([makeTask()]);
+      const activeCardIds = new Set();
+      const log = await staleLog(1000);
+      await record({ scope, log });
+      const reaper = makeReaper({ store, scope: world, activeCardIds, alive: (pid) => pid === 4242, extra });
+      await reaper.reapOnStartup();
+      expect(activeCardIds.has("T-0001")).toBe(true);
+      return { store, activeCardIds, reaper, quietFor: (ms) => fs.utimes(log, new Date(Date.now() - ms), new Date(Date.now() - ms)) };
+    }
+
+    it("wedged, without a scope: blocked with the note, released, nothing signalled", async () => {
+      const world = fakeScope({});
+      const { store, activeCardIds, reaper, quietFor } = await takenOver({ scope: null, world });
+      await quietFor(60 * 60_000);
+
+      expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
+
+      expect(world.stopRunScope).not.toHaveBeenCalled();
+      expect(activeCardIds.has("T-0001")).toBe(false);
+      expect(store._byId.get("T-0001").status).toBe("blocked");
+      expect(store._byId.get("T-0001").body).toMatch(/4242.*could not safely be stopped/is);
+    });
+
+    it("wedged, with a scope that does not end: blocked with the note that names it, released", async () => {
+      const world = fakeScope({ [UNIT_A]: { members: [4242, 5001] } });
+      world.stopRunScope.mockImplementation(async () => ({ state: "sent" }));
+      const { store, activeCardIds, reaper, quietFor } = await takenOver({ world });
+      await quietFor(60 * 60_000);
+
+      expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
+
+      expect(activeCardIds.has("T-0001")).toBe(false);
+      expect(store._byId.get("T-0001").status).toBe("blocked");
+      expect(store._byId.get("T-0001").body).toContain(UNIT_A);
+    });
+
+    it("quiet for some minutes, and one look at its scope fails: left alone, still taken over", async () => {
+      const world = fakeScope({ [UNIT_A]: { members: [4242] } });
+      const { store, activeCardIds, reaper, quietFor } = await takenOver({ world });
+      await quietFor(5 * 60_000);
+      world.listScopeProcesses.mockResolvedValueOnce(null);
+
+      expect(await reaper.sweepOnce()).toEqual([]);
+
+      expect(world.stopRunScope).not.toHaveBeenCalled();
+      expect(activeCardIds.has("T-0001")).toBe(true);
+      expect(store._byId.get("T-0001").status).toBe("in-progress");
+    });
+
+    it("its scope stays unreadable until the time limit: blocked with the note, released, no signal", async () => {
+      const world = fakeScope({ [UNIT_A]: { members: [4242] } });
+      const { store, activeCardIds, reaper, quietFor } = await takenOver({ world });
+      await quietFor(5 * 60_000);
+      world.listScopeProcesses.mockResolvedValue(null);
+
+      expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
+
+      expect(world.stopRunScope).not.toHaveBeenCalled();
+      expect(world.listScopeProcesses.mock.calls.length).toBeGreaterThan(2);
+      expect(activeCardIds.has("T-0001")).toBe(false);
+      expect(store._byId.get("T-0001").body).toContain(UNIT_A);
+    });
+  });
+
+  it("slow systemd calls count towards the time limit", async () => {
+    let clock = Date.now();
+    const store = makeStore([makeTask()]);
+    const scope = fakeScope({ [UNIT_A]: { members: [5001], readable: false, listable: false } });
+    const look = scope.isScopeActive.getMockImplementation();
+    scope.isScopeActive.mockImplementation(async (r) => {
+      clock += 3000;
+      return look(r);
+    });
+    await record();
+    const reaper = makeReaper({ store, scope, extra: { now: () => clock, delayFn: async (ms) => void (clock += ms) } });
+    const before = clock;
+
+    expect(await reaper.sweepOnce()).toEqual(["T-0001"]);
+
+    expect(clock - before).toBeLessThan(40_000); // twice 10 s, each at most one call over
+  });
+
+  it("a card edited while its scope is being stopped keeps the edit, and one that was moved is not touched", async () => {
+    for (const patch of [{ body: "## Context\n\nedited\n" }, { status: "ready" }]) {
+      const store = makeStore([makeTask()]);
+      store.get = async (id) => store._byId.get(id) ?? null;
+      const scope = fakeScope({ [UNIT_A]: { members: [5001] } });
+      await record();
+      const reaper = makeReaper({ store, scope, extra: { delayFn: async () => {} } });
+      const stop = scope.stopRunScope.getMockImplementation();
+      scope.stopRunScope.mockImplementation(async (...a) => {
+        store._byId.set("T-0001", { ...store._byId.get("T-0001"), ...patch });
+        return stop(...a);
+      });
+
+      await reaper.sweepOnce();
+
+      if (patch.body) expect(store._byId.get("T-0001").body).toContain("edited");
+      expect(store._byId.get("T-0001").status).toBe(patch.status ?? "blocked");
+    }
+  });
+
+  it("the timer starts no second sweep while one is still stopping a scope", async () => {
+    const store = makeStore([makeTask()]);
+    const list = vi.spyOn(store, "list");
+    let end;
+    const scope = fakeScope({ [UNIT_A]: { members: [5001] } });
+    scope.isScopeActive.mockImplementation(() => new Promise((resolve) => (end = () => resolve(false))));
+    await record();
+    const reaper = makeReaper({ store, scope, extra: { intervalMs: 5 } });
+    reaper.start();
+    try {
+      await vi.waitFor(() => expect(scope.isScopeActive).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(list).toHaveBeenCalledTimes(1);
+    } finally {
+      reaper.stop();
+      end();
+    }
+  });
+
+  it("a run that shows life again while its scope is looked at once more is left alone", async () => {
+    const store = makeStore([makeTask()]);
+    const scope = fakeScope({ [UNIT_A]: { members: [4242], listable: false, readable: false } });
+    const log = await record();
+    const delayFn = vi.fn(async () => {
+      await fs.utimes(log, new Date(), new Date());
+    });
+    const reaper = makeReaper({ store, scope, alive: () => true, extra: { delayFn } });
+
+    expect(await reaper.sweepOnce()).toEqual([]);
+
+    expect(store._byId.get("T-0001").status).toBe("in-progress");
+    expect(scope.stopRunScope).not.toHaveBeenCalled();
+  });
+
+  it("a card the orchestrator claims while its scope is looked at is not taken over by the reaper", async () => {
+    const store = makeStore([makeTask()]);
+    const scope = fakeScope({ [UNIT_A]: { members: [4242] } });
+    const log = await record({ log: await staleLog(1000) });
+    const activeCardIds = new Set();
+    let pid = true;
+    const reaper = makeReaper({ store, scope, activeCardIds, alive: () => pid });
+    scope.listScopeProcesses.mockImplementationOnce(async () => {
+      activeCardIds.add("T-0001");
+      return [4242];
+    });
+    await reaper.sweepOnce();
+    pid = false; // the phase's claude has ended, the orchestrator is between two phases
+    await fs.utimes(log, OLD(), OLD());
+
+    expect(await reaper.sweepOnce()).toEqual([]);
+
+    expect(activeCardIds.has("T-0001")).toBe(true);
+    expect(store._byId.get("T-0001").status).toBe("in-progress");
+  });
+
+  describe("a new phase is recorded late in the clean-up", () => {
+    const newPhase = () => writeRunState({ runsDir, taskId: "T-0001", pid: 9999, runLogPath: path.join(runsDir, "T-0001-y.jsonl"), scope: { unit: UNIT_B } });
+    const scopeNow = async () => (await readRunState({ runsDir, taskId: "T-0001" }))?.scope;
+
+    it.each([["with", true], ["without", false]])("while the card is read again, %s an earlier record: the card is not blocked", async (_label, recorded) => {
+      const store = makeStore([makeTask()]);
+      store.get = async (id) => {
+        await newPhase();
+        return store._byId.get(id);
+      };
+      if (recorded) await record();
+      const reaper = makeReaper({ store, scope: fakeScope({}) });
+
+      expect(await reaper.sweepOnce()).toEqual([]);
+
+      expect(store._byId.get("T-0001").status).toBe("in-progress");
+      expect(await scopeNow()).toEqual({ unit: UNIT_B });
+    });
+
+    it("while the card is written: the new record is not cleared", async () => {
+      const store = makeStore([makeTask()]);
+      const update = store.update;
+      store.update = async (...a) => {
+        await newPhase();
+        return update(...a);
+      };
+      await record();
+      const reaper = makeReaper({ store, scope: fakeScope({}) });
+
+      await reaper.sweepOnce();
+
+      expect(await scopeNow()).toEqual({ unit: UNIT_B });
+    });
+  });
+
+  it("a taken-over card that was moved during the stop no longer counts as an active run", async () => {
+    const store = makeStore([makeTask()]);
+    store.get = async (id) => store._byId.get(id) ?? null;
+    const scope = fakeScope({ [UNIT_A]: { members: [4242] } });
+    const log = await record({ log: await staleLog(1000) });
+    const activeCardIds = new Set();
+    const reaper = makeReaper({ store, scope, activeCardIds, alive: () => true });
+    await reaper.reapOnStartup();
+    await fs.utimes(log, OLD(), new Date(Date.now() - 60 * 60_000));
+    const stop = scope.stopRunScope.getMockImplementation();
+    scope.stopRunScope.mockImplementation(async (...a) => {
+      store._byId.set("T-0001", { ...store._byId.get("T-0001"), status: "ready" });
+      await stop(...a);
+      scope.isScopeActive.mockResolvedValue(null); // no later look succeeds
+      return { state: "gone" };
+    });
+
+    await reaper.sweepOnce();
+
+    expect(store._byId.get("T-0001").status).toBe("ready");
+    expect(activeCardIds.has("T-0001")).toBe(false);
+  });
+
+  it("a record without a process id and without a scope: the note says so", async () => {
+    const store = makeStore([makeTask()]);
+    await record({ pid: null, scope: null });
+    await makeReaper({ store, scope: fakeScope({}) }).sweepOnce();
+    expect(store._byId.get("T-0001").status).toBe("blocked");
+    expect(store._byId.get("T-0001").body).toMatch(/no recorded process id.*could not safely be stopped/is);
+  });
+
+  it("a second call during a sweep joins it, also after stop() and start()", async () => {
+    const store = makeStore([makeTask()]);
+    const list = vi.spyOn(store, "list");
+    let end;
+    const scope = fakeScope({ [UNIT_A]: { members: [5001] } });
+    scope.isScopeActive.mockImplementation(() => new Promise((resolve) => (end = () => resolve(false))));
+    await record();
+    const reaper = makeReaper({ store, scope, extra: { intervalMs: 5 } });
+    const first = reaper.sweepOnce();
+    await vi.waitFor(() => expect(scope.isScopeActive).toHaveBeenCalled());
+    reaper.start();
+    reaper.stop();
+    reaper.start();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    reaper.stop();
+    const second = reaper.sweepOnce();
+    end();
+    expect(await first).toEqual(["T-0001"]);
+    expect(await second).toEqual(["T-0001"]);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("T-0525 the run state records the scope and is written in order", () => {
