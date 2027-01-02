@@ -57,6 +57,71 @@ export function runTaskStoreContractTests(label, setup) {
     });
   });
 
+  // T-0564: a planner run's new cards and changes are saved together or not at all.
+  describe(`${label} applyBatch`, () => {
+    const gate = (id) => ({
+      id,
+      patch: { requires_approval: true },
+      expected: { status: "backlog", requires_approval: false, approved_by: null, approved_at: null }
+    });
+
+    beforeEach(async () => {
+      await store.create(makeTask());
+      await store.create(makeTask({ id: "T-0002", title: "Second" }));
+    });
+
+    it("saves new cards and changes, and a change may depend on a new card", async () => {
+      await store.applyBatch({
+        creates: [makeTask({ id: "T-0003", title: "New" })],
+        updates: [{ id: "T-0001", patch: { title: "Changed", depends_on: ["T-0003"] } }, gate("T-0002")]
+      });
+      expect(await store.get("T-0003")).toMatchObject({ title: "New" });
+      expect(await store.get("T-0001")).toMatchObject({ title: "Changed", depends_on: ["T-0003"] });
+      expect(await store.get("T-0002")).toMatchObject({ title: "Second", requires_approval: true });
+    });
+
+    it.each([
+      ["a condition no longer holds", { updates: [gate("T-0002")] }, /Refusing to update T-0002/],
+      ["a card is gone", { updates: [{ id: "T-0009", patch: { title: "x" } }] }, /T-0009 not found/],
+      ["a change is not valid", { updates: [{ id: "T-0002", patch: { status: "nonsense" } }] }, /status/],
+      ["a change names another id", { updates: [{ id: "T-0002", patch: { id: "T-0008" } }] }, /change a task's id/],
+      ["a new card is there already", { creates: [makeTask({ id: "T-0002" })] }, /T-0002 already exists/],
+      ["a new card is not valid", { creates: [makeTask({ id: "T-0004", status: "nonsense" })] }, /status/],
+      ["a card is named twice", { updates: [{ id: "T-0001", patch: { title: "again" } }] }, /T-0001 is named twice/]
+    ])("saves nothing if %s", async (_label, bad, message) => {
+      await store.update("T-0002", { status: "done" });
+      const before = await store.list();
+      await expect(
+        store.applyBatch({
+          creates: [makeTask({ id: "T-0003", title: "New" }), ...(bad.creates ?? [])],
+          updates: [{ id: "T-0001", patch: { title: "Changed" } }, ...(bad.updates ?? [])]
+        })
+      ).rejects.toThrow(message);
+      expect(await store.list()).toEqual(before);
+    });
+
+    it("says which field of which card changed", async () => {
+      await store.update("T-0002", { status: "retired" });
+      const error = await store.applyBatch({ updates: [gate("T-0002")] }).catch((err) => err);
+      expect(error).toBeInstanceOf(StaleWriteError);
+      expect(error).toMatchObject({ id: "T-0002", changedFields: ["status"], statusCode: 409 });
+    });
+
+    it.each(["batch first", "other write first"])("never adds a gate to a card that ends at the same moment (%s)", async (order) => {
+      const batch = () =>
+        store.applyBatch({ creates: [makeTask({ id: "T-0003" })], updates: [gate("T-0002")] }).then(() => true, () => false);
+      const end = () =>
+        store
+          .update("T-0002", { status: "done" }, { expected: { status: "backlog", requires_approval: false } })
+          .then(() => true, () => false);
+      const results = await Promise.all(order === "batch first" ? [batch(), end()] : [end(), batch()]);
+      expect(results).toEqual([true, false]);
+      const saved = order === "batch first";
+      expect(await store.get("T-0002")).toMatchObject({ status: saved ? "backlog" : "done", requires_approval: saved });
+      expect((await store.get("T-0003")) !== null).toBe(saved);
+    });
+  });
+
   describe(`${label} CRUD`, () => {
     it("creates a task and reads it back", async () => {
       const task = makeTask();

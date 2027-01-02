@@ -92,6 +92,28 @@ describe("runAwareTaskStore -- blocks a non-owner blocked-write on a live card (
   });
 });
 
+// T-0564
+describe("runAwareTaskStore -- applyBatch", () => {
+  const blocked = (id) => ({ id, patch: { status: "blocked" } });
+
+  it("rejects a batch that blocks a live card, and passes nothing on", async () => {
+    const { store, inner } = guarded([card(), card({ id: "T-0002" })], ["T-0002"]);
+    inner.applyBatch = vi.fn();
+    await expect(store.applyBatch({ updates: [blocked("T-0001"), blocked("T-0002")] })).rejects.toBeInstanceOf(
+      LiveRunTransitionError
+    );
+    expect(inner.applyBatch).not.toHaveBeenCalled();
+  });
+
+  it("passes any other batch on with its options", async () => {
+    const { store, inner } = guarded([card(), card({ id: "T-0002" })], ["T-0002"]);
+    inner.applyBatch = vi.fn();
+    const batch = { creates: [card({ id: "T-0003" })], updates: [blocked("T-0001"), { id: "T-0002", patch: { title: "x" } }] };
+    await store.applyBatch(batch, { actor: "someone" });
+    expect(inner.applyBatch).toHaveBeenCalledExactlyOnceWith(batch, { actor: "someone" });
+  });
+});
+
 describe("runAwareTaskStore -- legitimate transitions still work", () => {
   it("allows blocked when NO run is live for that card", async () => {
     const { store, inner } = guarded([card()], []); // nothing live
