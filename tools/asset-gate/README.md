@@ -68,8 +68,11 @@ render kept as evidence for a review (for example under `docs/assets/evidence/`)
 The figure is read from alpha (non-zero alpha counts, hidden colour under zero
 alpha does not), the sidecar's `sheet_sha256` and `frame_delta_range` are checked
 against the file, and every limit is the unchanged one. Only `motion_class: "idle"`
-and mode `RGBA` are accepted, an image resolving into `assets/final` is refused,
-and `--sheet-name` may only name the file read. The report carries
+and mode `RGBA` are accepted, and `--sheet-name` may only name the file read.
+An image is refused when its path, as given or resolved, has a folder `assets`
+directly followed by `final` in any letter case (wherever it is, whatever
+`--repo-root` is), or when it lies under `--repo-root`'s `assets/final`. The file
+is read once: the checksum and the opened image come from the same bytes. The report carries
 `evidence_only: true`: it is evidence for a review only and never shows that a
 sheet can ship; palette, index and transparency rules are not evaluated.
 
